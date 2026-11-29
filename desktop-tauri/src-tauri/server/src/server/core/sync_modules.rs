@@ -54,6 +54,7 @@ use tar::{Archive, Builder, Header};
 use crate::server::access;
 use crate::server::core::cloud_sync::{sha256_hex, webdav};
 use crate::server::core::memory;
+use crate::server::core::memory::index;
 use crate::server::core::{skills_hub, sync_roots};
 use crate::server::db::Db;
 use crate::server::logging;
