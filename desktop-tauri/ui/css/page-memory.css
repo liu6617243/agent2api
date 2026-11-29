@@ -2965,6 +2965,26 @@
    看起来像渲染坏了 —— 明确给一条更淡但存在的描边。 */
 .mm-quick-row > button:disabled { border-color: var(--hairline); }
 
+/* 号池那一行的常驻警告（「本机删号会同步删他机」）。
+   用警告色而不是正文色：这是四个模块里唯一会**删掉另一台机器上的数据**的通道，
+   颜色必须让它在扫一眼时就跳出来。不用红：红在这里等于「已经出错了」，而它只是
+   一个「你要知道」的前提。 */
+.mm-quick-warn { color: var(--warn); }
+
+/* 「上次失败：…」单独一行。
+   为什么不做成单行截断 + 悬停看全文：失败原因前半段（`HTTP 404` / `401`）就足以
+   判断该去改什么，截掉之后那一行只剩「上次失败：HTTP」，等于没说。允许它折到两行，
+   但封顶两行 —— 再长的栈信息该去日志页看，不该把整张卡撑高。 */
+.mm-quick-fail {
+  font-size: 11px;
+  color: var(--danger);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+
 /* 字段网格在 <640px 收成一列：两列时每格只有 200 出头，「（默认 /agenthub-prompts）」
    这种标签必然折成两行，而它折行后看起来像另一个字段的名字。一列之后标签一行放得下。 */
 @media (max-width: 640px) {

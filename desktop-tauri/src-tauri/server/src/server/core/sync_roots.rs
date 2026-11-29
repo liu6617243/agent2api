@@ -36,25 +36,32 @@ use crate::server::access;
 /// 配置键（kv 保留键，见 `db::schema::RESERVED_KV_KEYS`）
 pub const KV_KEY: &str = "syncModuleRoots";
 
-/// 四个模块的稳定 id。顺序即界面上从左到右、从上到下的顺序。
+/// 四个模块的稳定 id。顺序即界面上从上到下的顺序。
+///
+/// ── 顺序为什么是「用量 → 技能 → 号池 → 记忆」（2026-11-29）──────
+/// 照着 AgentHub 的「快捷同步」卡排的（`用量同步` / `技能同步` /
+/// `号池管家 · 号池同步` / `记忆中枢同步`）。这不是随手排的：它是**数据量从小到大、
+/// 失败概率从高到低**的顺序。用量统计几十行、秒级完成，用户点一下就知道通道通不通；
+/// 技能仓库几百个文件、要打整包；号池带凭据，配错账号会整包解不开；记忆最后，
+/// 因为它最重也最不该被顺手点。照这个顺序往下点，前面的成功会给人继续的底气。
 ///
 /// 为什么用 `&'static str` 而不是 enum：这些 id 会出现在配置 JSON、日志和
 /// 前端的 `data-*` 上，字符串比序列化过的 enum 更好排查；而它们只在编译期
 /// 出现，拼错的代价由 `MODULES` 表本身兜住（没有第 5 个模块）。
 pub const MODULES: &[ModuleDef] = &[
     ModuleDef {
-        id: "skills",
-        label: "技能仓库",
-        default_root: "agent2api-skills",
-        // 目录树 → 走记忆那套文件级三方合并
-        kind: ModuleKind::Tree,
-    },
-    ModuleDef {
         id: "usage",
         label: "用量统计",
         default_root: "agent2api-usage",
         // SQLite 表 → 走快照切片
         kind: ModuleKind::Tables(&["account_usage_records", "request_daily"]),
+    },
+    ModuleDef {
+        id: "skills",
+        label: "技能仓库",
+        default_root: "agent2api-skills",
+        // 目录树 → 走记忆那套文件级三方合并
+        kind: ModuleKind::Tree,
     },
     ModuleDef {
         id: "pool",

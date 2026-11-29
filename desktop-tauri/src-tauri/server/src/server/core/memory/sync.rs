@@ -1075,6 +1075,25 @@ fn last_sync_at() -> i64 {
         .unwrap_or(0)
 }
 
+/// 「上次同步的时刻 + 结论」——只读 kv，不扫目录。
+///
+/// ── 为什么不能直接用 `status()`（2026-11-29）──────────────────
+/// `status()` 会调 `local_manifest()`，那是把整个记忆根目录走一遍算文件清单。
+/// 同步页每次打开、每点一次「立即同步」都会请求一次 `/api/sync-modules`，
+/// 而那里要为记忆中枢取这两个字段 —— 如果它转调 `status()`，就等于**每次渲染
+/// 页面都全量扫一次记忆目录**。记忆库上千条时这一下足够让人感觉「页面卡住」。
+///
+/// 这两个值本来就只是 kv 里的两条记录（`sync_set` 写进去的），所以这里直接读，
+/// 与 `status()` 里的读法逐字一致 —— 字段口径不会漂。
+pub fn last_snapshot() -> (i64, Value) {
+    let at = last_sync_at();
+    let result = index::global()
+        .sync_get(LAST_RESULT_KEY)
+        .and_then(|(raw, _)| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or(Value::Null);
+    (at, result)
+}
+
 /// 生效的自动同步间隔（分钟）。
 ///
 /// schema 里有 `min` / `max`，但 `config.json` 是手可改的文本 —— 用户手写一个

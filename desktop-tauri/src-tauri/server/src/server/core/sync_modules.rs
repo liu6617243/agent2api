@@ -143,13 +143,53 @@ fn merge_state(id: &str, patch: Map<String, Value>) {
 // ── 对外：页面数据 ───────────────────────────────────────────
 
 /// 四个模块的目录 + 各自上次同步的结论。
+///
+/// ── 为什么记忆中枢的状态要在这里补齐（2026-11-29）────────────
+/// 记忆的同步状态本来就存在 `core::memory::sync` 自己的 kv 里（`LAST_KEY` /
+/// `LAST_RESULT_KEY`），不在 `syncModuleState`。早先的做法是前端把记忆那一行
+/// **手写**在最前面，于是「四个模块」在代码里是「一个特例 + 三个循环」。
+///
+/// 那个写法有两个代价，都在对齐 AgentHub 时暴露出来：
+///   · 顺序不能由 `sync_roots::MODULES` 一处决定 —— 想让记忆排在最后得改前端；
+///   · 记忆那一行的「已就绪 / 上次同步」字段来源与另外三行不同（`data.configured`
+///     vs `state.lastAt`），任何一次字段改名都要改两处，漏一处就是那一行静默变空。
+///
+/// 所以这里把记忆的状态**翻译成同一种形状**（`lastAt` / `lastError`），前端就
+/// 只剩一个循环。注意只翻译、不复制：取值仍来自 `memory::sync`，本模块不写它
+/// 的 kv —— 两套引擎各自维护自己的基线，这里只是把读数摊平给页面。
+fn memory_state() -> Value {
+    // 只读 kv，不转调 `memory::sync::status()` —— 那个会全量扫记忆目录，
+    // 而本函数在每次页面渲染时都会被调用（见 `last_snapshot` 的注释）。
+    let (last_at, last_result) = memory::sync::last_snapshot();
+    // 注意 `lastResult` 存的**不是** `Outcome::to_json()` 那个带 `status` 的信封，
+    // 而是成功分支里的 `summary` 本身（见 `sync.rs` 里 `sync_set(LAST_RESULT_KEY,
+    // &summary.to_string())`）。失败时它压根不会被写 —— 所以「上次失败」这件事
+    // 这里读不到，不要试图从 `result.error` 里挖（挖不到，而且会误导下一个人）。
+    let mut state = serde_json::Map::new();
+    if last_at > 0 {
+        state.insert("lastAt".to_string(), json!(last_at));
+    }
+    // `result` 照搬：页面要显示「下行 N / 冲突 N」这类摘要，与另外三个模块
+    // 读的是同一个键。记忆的 summary 字段名（`pulled` / `conflicts` / `deleted`）
+    // 与技能仓库那套一致，前端不用为它单开分支。
+    if last_result.is_object() {
+        state.insert("result".to_string(), last_result);
+    }
+    Value::Object(state)
+}
+
 pub fn overview() -> Value {
     let state = load_state();
     let modules: Vec<Value> = sync_roots::roots()
         .into_iter()
         .map(|row| {
             let id = row.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            let stored = state.get(&id).cloned().unwrap_or_else(|| json!({}));
+            // 记忆中枢的读数来自它自己的引擎；其余三个来自 `syncModuleState`。
+            let stored = if id == "memory" {
+                memory_state()
+            } else {
+                state.get(&id).cloned().unwrap_or_else(|| json!({}))
+            };
             json!({
                 "id": id,
                 "label": row.get("label").cloned().unwrap_or(json!("")),
@@ -186,6 +226,14 @@ pub fn skills_root() -> PathBuf {
 // ── 对外：跑一次 ─────────────────────────────────────────────
 
 /// 立即同步一个模块。`db` 只有表类模块需要。
+///
+/// ── 失败为什么也要落状态（2026-11-29）────────────────────────
+/// 早先只有成功分支写 `lastAt` / `result`，失败直接 `?` 抛给 HTTP。结果是页面
+/// 上那一行在失败之后**什么都不会变** —— 没有时间、没有原因，看起来跟「从没同步过」
+/// 一模一样，用户会以为按钮没生效，然后反复点。
+///
+/// 所以这里兜一层：失败也写 `lastError`（并清掉上一次的 `result`，否则页面会
+/// 同时显示「上次成功：下行 3 个」和「上次失败：401」，自相矛盾）。
 pub fn run(id: &str, db: Option<&Db>) -> Result<Value, String> {
     let Some(module) = sync_roots::find(id) else {
         return Err(format!("未知模块：{id}"));
@@ -194,17 +242,74 @@ pub fn run(id: &str, db: Option<&Db>) -> Result<Value, String> {
         sync_roots::ModuleKind::Memory => {
             // 记忆有自己的引擎与冲突队列，这里只转调 —— 复制一份逻辑会让两处
             // 对「基线 / 冲突 / 批量删除守卫」的口径慢慢漂开。
-            memory::sync::sync_now().to_json()
+            //
+            // 它的失败**不是** `Err`：`sync_now()` 返回 `Outcome`，失败是
+            // `Outcome::Failed(msg)` 这个值。直接 `.to_json()` 交给页面，用户
+            // 只会在 HTTP 200 的响应体里看到 `status: failed` —— 那一行仍然不写
+            // `lastError`，也就仍然显示成「从没同步过」。所以这里把它翻成同一份
+            // 状态，让四行的失败表现一致。
+            let outcome = memory::sync::sync_now();
+            if let Some(error) = outcome_error(&outcome) {
+                record_failure(id, &error);
+            }
+            outcome.to_json()
         }
-        sync_roots::ModuleKind::Tree => run_tree(id, module.label)?,
+        sync_roots::ModuleKind::Tree => match run_tree(id, module.label) {
+            Ok(value) => value,
+            Err(error) => {
+                record_failure(id, &error);
+                return Err(error);
+            }
+        },
         sync_roots::ModuleKind::Tables(tables) => {
             let Some(db) = db else {
-                return Err("数据库不可用，无法同步这张表".to_string());
+                let error = "数据库不可用，无法同步这张表".to_string();
+                record_failure(id, &error);
+                return Err(error);
             };
-            run_tables(id, module.label, tables, db)?
+            match run_tables(id, module.label, tables, db) {
+                Ok(value) => value,
+                Err(error) => {
+                    record_failure(id, &error);
+                    return Err(error);
+                }
+            }
         }
     };
     Ok(json!({ "outcome": outcome, "modules": overview() }))
+}
+
+/// 从 `Outcome` 里取失败原因（不是失败就是 `None`）。
+///
+/// 为什么单独抽出来：`Outcome` 的变体在 `memory::enrich` 里，直接 `match` 会
+/// 让本文件依赖那三个变体的具体形状；而这里只需要「失败了、原因是什么」这一个
+/// 问题。`to_json()` 的输出是稳定契约（`status` / `error`），照它读更不容易漂。
+fn outcome_error(outcome: &memory::enrich::Outcome) -> Option<String> {
+    let value = outcome.to_json();
+    if value.get("status").and_then(Value::as_str) != Some("failed") {
+        return None;
+    }
+    Some(
+        value
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("记忆同步失败")
+            .to_string(),
+    )
+}
+
+/// 记一次失败：`lastError` 写进去，上一次的 `result` 抹掉。
+///
+/// 为什么抹 `result`：那两个字段在页面上是并列渲染的。留着旧的 `result`，用户
+/// 会看到「上次失败：401」下面紧跟着「共 218 个文件 · 12.3MB」，分不清哪个是
+/// 这一轮的结论。`lastAt` 保留 —— 它记的是「上一次跑的时刻」，失败也是一次跑。
+fn record_failure(id: &str, error: &str) {
+    let mut patch = Map::new();
+    patch.insert("lastError".to_string(), json!(error));
+    patch.insert("lastAt".to_string(), json!(logging::now_ms()));
+    // 用 `Value::Null` 覆盖而不是删键：`merge_state` 是逐键覆盖，删不掉。
+    patch.insert("result".to_string(), Value::Null);
+    merge_state(id, patch);
 }
 
 // ── 连接 ─────────────────────────────────────────────────────

@@ -178,6 +178,13 @@ function runBadge(configured: boolean, running: boolean, lastRun: m.Outcome | nu
  * 与 `timeText` 的分工：那个给的是「11-16 19:18」这种绝对时刻 —— 适合「上次同步
  * 发生在哪一天」；这里是「58 分钟前」，适合「那台机器还活不活」。两者都在
  * `title` 里带上对方的形态，悬停就能互换。
+ *
+ * ── 分档为什么是「刚刚 / 分钟 / 小时 / 绝对时刻」（2026-11-29）──
+ * 照 AgentHub 的 `ue()`：**超过 1 天就不再说「N 天前」，直接给完整时刻**。
+ * 原先这里一直说到 30 天才回退，于是「17 天前」这种读起来毫无信息量的说法
+ * 会占满一屏 —— 用户看到「上次同步 17 天前」并不能判断那是哪一天，反而要多算
+ * 一次。给绝对时刻（`2026/10/13 20:44:05`）他扫一眼就知道是不是换过机器。
+ * 一天的边界也符合直觉：今天的说「几小时前」，更早的直接报日期。
  */
 function agoText(timestamp: number | null | undefined): string {
   if (!timestamp) return t('从未同步')
@@ -188,9 +195,21 @@ function agoText(timestamp: number | null | undefined): string {
   if (minutes < 60) return t('{n} 分钟前', { n: minutes })
   const hours = Math.floor(minutes / 60)
   if (hours < 24) return t('{n} 小时前', { n: hours })
-  const days = Math.floor(hours / 24)
-  if (days < 30) return t('{n} 天前', { n: days })
-  return clockText(timestamp)
+  return absoluteText(timestamp)
+}
+
+/**
+ * 「2026/10/13 20:44:05」—— `agoText` 超过一天时用的完整时刻。
+ *
+ * 为什么不用现成的 `clockText`（「11-16 19:18」）：那一串是给**今年最近几天**看的，
+ * 省掉年份是为了短。跨天之后「是哪一年」重新变成有用信息（换机、重装、隔月才开
+ * 一次的场景都会遇到），所以这里带上年份与秒，与 AgentHub 的 `toLocaleString`
+ * 同形。
+ */
+function absoluteText(timestamp: number): string {
+  const at = new Date(timestamp)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${at.getFullYear()}/${pad(at.getMonth() + 1)}/${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`
 }
 
 /**
@@ -233,6 +252,26 @@ function moduleSummary(row: m.SyncModuleRow): string {
     if (conflicts > 0) parts.push(t('冲突 {n} 条', { n: conflicts }))
     return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
   }
+  if (row.id === 'memory') {
+    // 记忆的 summary 来自 `memory/sync.rs`，字段是 `pulled` / `pushed` /
+    // `deleted` / `conflicts` / `merged` / `skipped` / `files` / `packed` /
+    // `bytes` —— 与技能仓库那一套**同形但不完全相同**（多了 `pushed` / `merged`
+    // / `skipped`，少了「共 N 个文件」里的那个语义）。
+    //
+    // 不能落到下面表类分支：那里读 `uploaded` 与 `rows`，记忆两者都没有，于是
+    // 会渲染成「0 行 · 内容无变化」—— 一句彻头彻尾的假话，而且看起来像成功。
+    const pulled = Number(result.pulled ?? 0)
+    const pushed = Number(result.pushed ?? 0)
+    const conflicts = Number(result.conflicts ?? 0)
+    const parts: string[] = []
+    if (pulled > 0) parts.push(t('下行 {n} 条', { n: pulled }))
+    if (pushed > 0) parts.push(t('上传 {n} 条', { n: pushed }))
+    if (conflicts > 0) parts.push(t('冲突 {n} 条', { n: conflicts }))
+    // 什么都没动时说清「跑过了、没变化」—— 否则那一行只剩一个时间，看不出
+    // 是「同步成功但无变化」还是「压根没跑」。
+    if (!parts.length) parts.push(t('无变化'))
+    return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
+  }
   const pulled = Number(result.pulled ?? 0)
   const uploaded = result.uploaded === true
   const rows = (result.rows ?? {}) as Record<string, unknown>
@@ -258,9 +297,27 @@ function moduleHint(id: string): string {
     )
   }
   if (id === 'pool') {
-    return t('传账号本体、限流事件与签到记录 —— 只传账号列表会让另一台机器把账号全判成限流中')
+    // 这里必须说清两件会让用户吃大亏的事，AgentHub 的原话也点了这两点：
+    //   1. 凭据是**加密**搬运的，而密钥是各机自己的 —— 换机后可能解不开；
+    //   2. 整表替换意味着「本机删掉的号，在另一台上也会消失」。
+    // 第二件是破坏性的，只在悬停里说不够，所以下面还有一个常驻的副标题。
+    return t('账号本体、限流事件与签到记录一起传；凭据按密文搬运，两台机器密钥不同时解不开')
   }
-  return t('由记忆中枢自己的同步引擎处理')
+  return t('把 general / projects / profile 打包上传；远端有别人的包时做三方合并')
+}
+
+/**
+ * 号池那一行的常驻副标题（不藏在悬停里）。
+ *
+ * 为什么它不跟别的行一样只写「根目录 /xxx」：号池同步是四个模块里**唯一会删数据**
+ * 的通道 —— 整表替换，本机删掉一个号，下一次同步会把它在另一台机器上也删掉。
+ * 这件事写进悬停等于没说（没人会为一个「立即同步」按钮去悬停），必须画在按钮
+ * 旁边。AgentHub 在同一位置也是这么处理的。
+ *
+ * 其余三个模块没有这一行：它们只增不减，或者删的是自己那一份。
+ */
+function poolNote(): string {
+  return t('本机删号会同步删他机')
 }
 
 /**
@@ -409,6 +466,11 @@ function WebdavSync(): React.ReactElement {
       modules.reload()
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : String(caught))
+      // 失败也要重载模块状态：后端在失败分支写了 `lastError`（见
+      // `sync_modules::record_failure`），不重载的话那一行仍然停在旧样子 ——
+      // 用户看到顶部一条红字，但下面「上次失败：401」迟迟不出现，会以为
+      // 报错和那一行没关系。
+      modules.reload()
     } finally {
       setBusy('')
     }
@@ -441,8 +503,34 @@ function WebdavSync(): React.ReactElement {
    * 四个模块的行。加载失败时给空数组而不是抛出去：这四格是**附加**信息，
    * 读不到只该让这四行消失，不该把整页（凭据 / 冲突 / 日志）一起变成错误页。
    * 老版本后端没有 `/api/sync-modules` 时就是这个情形 —— 页面其余部分照常可用。
+   *
+   * ── 为什么记忆中枢那一行要兜底（2026-11-29）──────────────────
+   * 改成统一循环之后，四行全靠 `/api/sync-modules` 下发。那条接口是 2026-11-28
+   * 才有的：装回旧版服务端、或接口临时报错，整张「快速同步」卡就会**一行都不剩** ——
+   * 而记忆同步本来一直是可用的（它走 `/api/memory/sync/run`）。那等于把一条本来
+   * 能用的通道一起藏掉。
+   *
+   * 所以这里在「接口没给出行」时补一行记忆中枢：只有它能在没有新接口的情况下
+   * 独立工作，目录名与上次同步从本页已有的 `data` 里取。其余三个模块没有这个
+   * 待遇 —— 它们的目录名与状态只存在于新接口。
    */
-  const moduleRows = modules.data?.modules ?? []
+  const moduleRows = React.useMemo<m.SyncModuleRow[]>(() => {
+    const rows = modules.data?.modules ?? []
+    if (rows.length) return rows
+    return [
+      {
+        id: 'memory',
+        label: '记忆中枢',
+        root: data.remoteDir,
+        defaultRoot: 'agent2api-memory',
+        custom: false,
+        selfManaged: false,
+        state: data.lastSyncAt
+          ? { lastAt: data.lastSyncAt, result: data.lastResult ?? undefined }
+          : {},
+      },
+    ]
+  }, [modules.data, data.remoteDir, data.lastSyncAt, data.lastResult])
   const modulesReady = modules.data?.ready ?? ready
 
   /**
@@ -867,7 +955,18 @@ function WebdavSync(): React.ReactElement {
           于是不敢点。分开之后每一行的时间成本是它自己那一份。
 
           页头不放「刷新状态」：每次动作（保存 / 测连接 / 同步）之后 `act()` 已经
-          重载了状态，再给一个手动刷新按钮等于承认「显示的可能过期」—— 而它并不会。 */}
+          重载了状态，再给一个手动刷新按钮等于承认「显示的可能过期」—— 而它并不会。
+
+          ── 为什么现在是「一个循环」而不是「特例 + 循环」（2026-11-29）────
+          早先记忆中枢那一行是手写的（它的目录名与上次同步来自 `/api/memory/sync/status`，
+          另外三个来自 `/api/sync-modules`），其余三个走 `filter(id !== 'memory')`。
+          两个来源、两段渲染，代价是：顺序不能由后端一处决定；任何字段改名都要改
+          两处，漏一处那一行就静默变空。
+
+          现在 `sync_modules::overview()` 把记忆的状态**翻译成同一种形状**下发，
+          于是这里只剩一个循环，顺序完全由 `sync_roots::MODULES` 决定（与 AgentHub
+          的「用量 → 技能 → 号池 → 记忆」一致）。`selfManaged` 仍然区分「点下去
+          调哪个接口」，那是唯一需要分支的地方。 */}
       <section className='mm-cfg-card'>
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>{t('快速同步')}</div>
@@ -876,93 +975,84 @@ function WebdavSync(): React.ReactElement {
           </span>
         </div>
 
-        {/* 记忆中枢这一行**永远**在：即使 `/api/sync-modules` 读不到（老版本后端），
-            记忆同步本身仍然可用 —— 它是这一页原本唯一能跑的那条通道。 */}
-        <div className='mm-quick-row'>
-          <div className='mm-quick-main'>
-            <div className='mm-quick-title'>
-              {t('记忆中枢同步')}
-              <span
-                className='mm-sync-info'
-                title={t('把 general / projects / profile 打包上传；远端有别人的包时做三方合并')}
-              >
-                i
-              </span>
-            </div>
-            <div className='mm-quick-sub'>
-              {t('根目录')} <code>/{data.remoteDir}</code>
-            </div>
-            <div className={ready ? 'mm-quick-ok' : 'mm-quick-off'}>
-              {ready ? t('已就绪') : blocked}
-              {data.lastSyncAt ? (
-                <>
-                  <span className='mm-sync-sep'> · </span>
-                  {t('上次同步 {when}', { when: agoText(data.lastSyncAt) })}
-                </>
-              ) : null}
-            </div>
-          </div>
-          <Button
-            type='button'
-            size='sm'
-            variant='outline'
-            className={ready ? 'mm-quick-run' : undefined}
-            disabled={!ready || running}
-            onClick={() =>
-              void act('run', async () => {
-                const result = await m.runSync()
-                setLastRun(result.outcome)
-              })
-            }
-          >
-            {running ? t('同步中…') : t('立即同步')}
-          </Button>
-        </div>
-
-        {/* 其余三个模块。`memory` 那一行由上面手写了（它要显示 `data.remoteDir`
-            与 `data.lastSyncAt`，字段来源不同），所以这里过滤掉它 —— 否则页面上
-            会出现两个「记忆中枢同步」。 */}
-        {moduleRows
-          .filter(row => row.id !== 'memory')
-          .map(row => {
-            const key = `run:${row.id}`
-            const isBusy = busy === key
-            const summary = moduleSummary(row)
-            return (
-              <div className='mm-quick-row' key={row.id}>
-                <div className='mm-quick-main'>
-                  <div className='mm-quick-title'>
-                    {t(row.label)}
-                    <span className='mm-sync-info' title={moduleHint(row.id)}>
-                      i
-                    </span>
-                  </div>
-                  <div className='mm-quick-sub'>
-                    {t('根目录')} <code>/{row.root}</code>
-                  </div>
-                  <div className={modulesReady ? 'mm-quick-ok' : 'mm-quick-off'}>
-                    {modulesReady ? t('已就绪') : blocked}
-                    {summary ? (
-                      <>
-                        <span className='mm-sync-sep'> · </span>
-                        {summary}
-                      </>
-                    ) : null}
-                  </div>
+        {moduleRows.map(row => {
+          // 记忆中枢走自己的接口（`/api/memory/sync/run`），其余三个走
+          // `/api/sync-modules/run`。除这一处外，四行的渲染完全相同。
+          // 后端字段叫 `selfManaged`（「由 sync_modules 自己管」），**为 false 的
+          // 恰恰是记忆中枢** —— 它有独立引擎。直接沿用这个名字会读反：`if (selfManaged)`
+          // 看起来像「走记忆那条路」，实际是「走本模块的接口」。这里换成按**目标
+          // 接口**命名，读起来就不用再翻后端定义。
+          const viaModuleApi = row.selfManaged !== false
+          const key = viaModuleApi ? `run:${row.id}` : 'run'
+          const isBusy = busy === key
+          const summary = moduleSummary(row)
+          const lastError =
+            typeof row.state?.lastError === 'string' ? row.state.lastError : ''
+          const rowReady = modulesReady
+          return (
+            <div className='mm-quick-row' key={row.id}>
+              <div className='mm-quick-main'>
+                <div className='mm-quick-title'>
+                  {t(row.label)}
+                  <span className='mm-sync-info' title={moduleHint(row.id)}>
+                    i
+                  </span>
                 </div>
+                <div className='mm-quick-sub'>
+                  {t('根目录')} <code>/{row.root}</code>
+                  {/* 号池是唯一会删数据的通道，那句警告必须常驻（见 `poolNote`）。 */}
+                  {row.id === 'pool' ? (
+                    <span className='mm-quick-warn'> · {poolNote()}</span>
+                  ) : null}
+                </div>
+                <div className={rowReady ? 'mm-quick-ok' : 'mm-quick-off'}>
+                  {rowReady ? t('已就绪') : blocked}
+                  {summary ? (
+                    <>
+                      <span className='mm-sync-sep'> · </span>
+                      {summary}
+                    </>
+                  ) : null}
+                </div>
+                {/* 「上次失败」单独一行、不并进上面那句：失败原因往往很长
+                    （HTTP 状态 + 远端回显），塞进同一行会把「已就绪」挤没。 */}
+                {lastError ? (
+                  <div className='mm-quick-fail' title={lastError}>
+                    {t('上次失败：{reason}', { reason: lastError })}
+                  </div>
+                ) : null}
+              </div>
+              {rowReady ? (
                 <Button
                   type='button'
                   size='sm'
                   variant='outline'
-                  className={modulesReady ? 'mm-quick-run' : undefined}
-                  disabled={!modulesReady || isBusy}
-                  onClick={() => void act(key, () => m.runSyncModule(row.id))}
+                  className='mm-quick-run'
+                  disabled={isBusy}
+                  onClick={() =>
+                    void act(key, async () => {
+                      if (viaModuleApi) {
+                        await m.runSyncModule(row.id)
+                      } else {
+                        const result = await m.runSync()
+                        setLastRun(result.outcome)
+                      }
+                    })
+                  }
                 >
                   {isBusy ? t('同步中…') : t('立即同步')}
                 </Button>
-              </div>
-            )
-          })}
+              ) : (
+                /* 没配好就不给一个按下去必然报错的按钮，直接指路到上面那张卡。
+                   AgentHub 在这一格也是「去配置」—— 那是同一个判断：这里缺的是
+                   凭据，不是模块本身。 */
+                <Button type='button' size='sm' variant='outline' onClick={gotoCredentials}>
+                  {t('去配置')}
+                </Button>
+              )}
+            </div>
+          )
+        })}
       </section>
 
       {/* ── 同步行为（总开关 / 自动定时 / 间隔）──
