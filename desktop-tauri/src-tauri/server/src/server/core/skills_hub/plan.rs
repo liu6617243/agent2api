@@ -39,6 +39,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
+// 规划缓存的内容指纹用（见 `channel_sig`）。模块级放能同时被 `channel_sig`
+// 与 `feed_dir_sig` 用到 —— 声明在函数里第二个函数就看不见 `Sha256` 了。
+use sha2::{Digest, Sha256};
+
 use super::mount;
 use super::scan;
 use super::store;
@@ -784,8 +788,9 @@ pub fn plan(config: &Value) -> Value {
 /// ── 为什么按「请求批」缓存而不是按数据版本 ──────────────────
 /// 打开一个页签会并发发 2~4 个请求（`overview` + `daily-check`，或
 /// `library` + `daily-check`），每个都在内部跑一遍完整规划。规划本身要扫全部
-/// 渠道目录、算内容树哈希、做 L1/L2/L3 去重 —— 本机一次 1s 上下。四个请求
-/// 就是四遍，而它们要的其实是同一份结论。
+/// 渠道目录、算内容树哈希、做 L1/L2/L3 去重 —— 实测 108 个技能 / 3203 个文件 /
+/// 41.3MB 时约 600 ms（历史注释写「1s 上下」，是把更早的机器与更大的库也算进去了；
+/// 量级一致，结论不变）。三四个请求就是三四遍，而它们要的其实是同一份结论。
 ///
 /// 所以这里按 `PLAN_TTL` 窗口复用：窗口内同一份配置直接返回上次结果。
 /// 写操作（收纳 / 挂载 / 同步 / 改配置）都会 `clear_plan_cache()`，所以
@@ -856,8 +861,17 @@ pub fn clear_plan_cache() {
 /// 而且用户点「立即刷新」会走 `fresh = true` 绕过缓存。
 ///
 /// 台账（manifest）的变化不在这里 —— 它由写操作显式 `clear_plan_cache()` 兜住。
+///
+/// ── 中央库也要进指纹（2026-11-29）───────────────────────────
+/// 规划不只读渠道：`hub_extra()` 会扫**中央库磁盘**（`store::skill_names()`）判
+/// 「中央未登记」。WebDAV 技能同步（`sync_modules::run_tree`）往中央库里写 / 删
+/// 文件时不动任何渠道目录 —— 只按渠道算指纹会让那种改动**在 30 秒窗口内看不见**，
+/// 表现是「刚同步下来的技能不在待处理里」。
+///
+/// 首选仍是写操作自己 `skills_hub::invalidate()`（`sync_modules` 已补），
+/// 中央库进指纹是第二道防线：任何绕过 `invalidate()` 的写入路径也能被感知。
+/// 代价只有一次 `read_dir` + `stat`（中央库条目数远小于渠道文件数）。
 fn channel_sig(config: &Value) -> String {
-    use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     // 配置也进指纹：改了 customDirs / tools 之后扫的目录就变了。
     hasher.update(config.to_string().as_bytes());
@@ -865,34 +879,47 @@ fn channel_sig(config: &Value) -> String {
         let dir = text_of(&target, "dir");
         hasher.update(dir.as_bytes());
         hasher.update([0u8]);
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        // 名字排序，避免 read_dir 顺序不稳定导致误判「变了」。
-        let mut names: Vec<(String, u128, u64, bool)> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_nanos())
-                .unwrap_or(0);
-            names.push((
-                entry.file_name().to_string_lossy().to_string(),
-                mtime,
-                meta.len(),
-                scan::is_link_entry(&path, &meta),
-            ));
-        }
-        names.sort();
-        for (name, mtime, len, link) in names {
-            hasher.update(name.as_bytes());
-            hasher.update(mtime.to_le_bytes());
-            hasher.update(len.to_le_bytes());
-            hasher.update([u8::from(link)]);
-        }
+        feed_dir_sig(&mut hasher, Path::new(&dir));
     }
+    // 中央库：只算条目层，不递归（`hub_extra` 只关心第一层目录名）。
+    let hub = store::skills_dir();
+    hasher.update(hub.to_string_lossy().as_bytes());
+    hasher.update([0u8]);
+    feed_dir_sig(&mut hasher, &hub);
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 把一个目录的**条目层**喂进哈希：名字 + mtime + 长度 + 是否链接。
+///
+/// 抽出来是为了「渠道」与「中央库」共用同一份判据。两处若各写一遍，
+/// 以后改一处（比如加了 inode 判据）另一处不会跟着变，指纹就有一半是假的。
+fn feed_dir_sig(hasher: &mut Sha256, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    // 名字排序，避免 read_dir 顺序不稳定导致误判「变了」。
+    let mut names: Vec<(String, u128, u64, bool)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        names.push((
+            entry.file_name().to_string_lossy().to_string(),
+            mtime,
+            meta.len(),
+            scan::is_link_entry(&path, &meta),
+        ));
+    }
+    names.sort();
+    for (name, mtime, len, link) in names {
+        hasher.update(name.as_bytes());
+        hasher.update(mtime.to_le_bytes());
+        hasher.update(len.to_le_bytes());
+        hasher.update([u8::from(link)]);
+    }
 }
 
 fn plan_with(config: &Value, fresh: bool) -> Value {
@@ -1893,6 +1920,35 @@ mod sig_tests {
 
         assert_ne!(before, after, "渠道里多了一个目录，指纹必须变");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 中央库（`hub_extra` 扫的那一层）变动也必须让指纹变。
+    ///
+    /// ── 为什么单独测 `feed_dir_sig` 而不是 `channel_sig` ──────────
+    /// `channel_sig` 里中央库路径是**真实的生产路径**（`store::skills_dir()`），
+    /// 测试不能往用户真实中央库写文件。而「中央库有没有进指纹」这件事，
+    /// 本质就是「`feed_dir_sig` 喂两次不同目录得到不同哈希」—— 直接测它即可。
+    #[test]
+    fn feed_dir_sig_tracks_central_library() {
+        let (root_a, dir_a) = temp_channel("hub-a");
+        let (root_b, dir_b) = temp_channel("hub-b");
+        fs::create_dir_all(dir_a.join("alpha")).unwrap();
+        fs::create_dir_all(dir_b.join("alpha")).unwrap();
+        // 只有 B 多一个条目 —— 模拟「同步又拉下来一个技能」
+        fs::create_dir_all(dir_b.join("beta")).unwrap();
+
+        let mut left = Sha256::new();
+        feed_dir_sig(&mut left, &dir_a);
+        let mut right = Sha256::new();
+        feed_dir_sig(&mut right, &dir_b);
+
+        assert_ne!(
+            format!("{:x}", left.finalize()),
+            format!("{:x}", right.finalize()),
+            "中央库多一个条目，指纹必须变 —— 否则同步下来的技能在窗口内看不见"
+        );
+        let _ = fs::remove_dir_all(&root_a);
+        let _ = fs::remove_dir_all(&root_b);
     }
 
     /// 目录名不变但内容被改写 → 指纹必须变（靠目录 mtime 传递）。

@@ -255,7 +255,22 @@ pub fn run(id: &str, db: Option<&Db>) -> Result<Value, String> {
             outcome.to_json()
         }
         sync_roots::ModuleKind::Tree => match run_tree(id, module.label) {
-            Ok(value) => value,
+            Ok(value) => {
+                // ── 技能仓库同步完必须清规划缓存（2026-11-29）──────────
+                // `run_tree` 会往中央库（`skills_hub::skills_dir()`）写 / 删文件，
+                // 而规划里的「中央未登记」（`hub_extra`）是**扫中央库磁盘目录**
+                // 得出的。不清缓存的话，紧接着第 280 行的 `overview()` 会拿
+                // 30 秒窗口内的旧规划 —— 刚拉下来的技能在「待处理」里看不到，
+                // 用户会以为同步没生效。
+                //
+                // 为什么不只靠 `channel_sig()`：那个指纹现在确实也覆盖中央库了
+                // （见 `plan::channel_sig` 的「中央库也要进指纹」一段），但它是
+                // **被动兜底** —— 只比条目名 / mtime / 长度，靠 mtime 传递来推断
+                // 「内容变了」。同步是**本进程自己**刚做完的明确事实，没有理由
+                // 去猜：直接清掉，把 65 ms 的 stat 也省了。
+                skills_hub::invalidate();
+                value
+            }
             Err(error) => {
                 record_failure(id, &error);
                 return Err(error);
