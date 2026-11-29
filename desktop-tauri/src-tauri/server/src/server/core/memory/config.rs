@@ -620,15 +620,16 @@ static SCHEMA: &[Knob] = &[
     // 所以这一组在配置页只留指路。键本身照旧参与校验与落盘（WebDAV 同步页写的就是
     // 这些键），`every_knob_has_a_reader` 也仍然要求每个键都有读取点。
     //
-    // ── `sync.remoteDir` 是唯一例外：它留在配置页（2026-11-25）───────
-    // WebDAV 同步页的凭据卡只放「怎么连」的最小集合（连哪 / 用谁连 / 密码），远端目录
-    // 从那张卡里撤掉了：它看起来是同一个问题的一部分，后果却完全不同 —— 地址
-    // 填错只是连不上，一眼就能发现；目录改错会让两台设备各写一个互不相干的包，
-    // 两边都报「同步成功」却永远看不到对方的数据，且没有任何报错提示。
-    // 它的默认值 `agent2api-memory` 对所有人都对，所以不给它一个「顺手就能改」
-    // 的位置，只在这里留一个明确的入口，要改的人自己会来找。
-    // 注意这里**不能**再标 `owned_by(…, "webdav-sync")`：标了配置页就会把它藏起来并
-    // 指路到 WebDAV 同步页，而它已经没有这个框了 —— 那就成了任何人都改不了。
+    // ── `sync.remoteDir` 的编辑入口已搬到同步页（2026-11-28）───────────
+    // 2026-11-25 时它确实留在这里，因为同步页的凭据卡只放「怎么连」的最小集合
+    // （连哪 / 用谁连 / 密码），远端目录从那张卡里撤掉了：它看起来是同一个问题的
+    // 一部分，后果却完全不同 —— 地址填错只是连不上，一眼就能发现；目录改错会让
+    // 两台设备各写一个互不相干的包，两边都报「同步成功」却永远看不到对方的数据。
+    //
+    // 那个顾虑仍然成立，只是解法变了：现在同步页有「模块根目录」一组四个框，
+    // 记忆中枢那一格就是它的编辑入口，改动走新键 `syncModuleRoots.memory`，
+    // 本键降级为老配置回落（`sync_roots::legacy_root` 读它）。
+    // 细节见下方 `sync.remoteDir` 定义处。
     owned_by(knob("sync.enabled", Kind::Bool, Tier::Basic, "同步", "同步总开关", "true"), "webdav-sync"),
     owned_by(opts(knob_d("sync.provider", Kind::Enum, Tier::Basic, "同步", "存储类型",
         "本仓只实现 WebDAV；S3 需要重写打包与列目录，尚未接入",
@@ -1592,6 +1593,10 @@ mod tests {
             ("redact.rs", include_str!("redact.rs")),
             ("api/memory.rs", include_str!("../../api/memory.rs")),
             ("tool_services/memory_mcp.rs", include_str!("../tool_services/memory_mcp.rs")),
+            // 2026-11-28：`sync.remoteDir` 的读取点从 `sync.rs` 搬到了这里
+            // （模块根目录统一由 `sync_roots` 裁决，记忆只认 `root_of("memory")`），
+            // 漏收录就会把活键误报成死键。
+            ("sync_roots.rs", include_str!("../sync_roots.rs")),
         ];
         // 读取点在前端的旋钮：键 → 仓库内相对路径。后端的职责只是落盘并下发。
         const NON_RUST_READERS: &[(&str, &str)] = &[
