@@ -97,6 +97,31 @@ export function isAmountBearingCreditPack(pack: UsageObject): boolean {
     || usageNumberOrNull(pack.balance) !== null
 }
 
+/** `total` 为 `-1` 是「不限量」，不是「一包会作废的积分」—— 不进到期统计。 */
+export function isUnlimitedCreditPack(pack: UsageObject): boolean {
+  return usageNumberOrNull(pack.total) === -1
+}
+
+/**
+ * 这一条积分包是不是**已经没什么可烧**了（用完 / 作废）。
+ *
+ * 能读出 `remain` 就以它为准；读不出时按剩余比例或 `used >= total` 兜底 ——
+ * 各家字段给得不全，只认 `remain` 会让一批「没写 remain 但已用满」的包
+ * 一直挂在「7 天内到期」里，被当成还能烧的临期积分。
+ *
+ * 判据同时约束三处（桌面「有效期」列、7 天徽标、移动端），以及后端路由的
+ * 同名实现 `account_order::credit_expiries` —— 两边必须同一语义。
+ */
+export function isSpentCreditPack(pack: UsageObject): boolean {
+  const remain = usageNumberOrNull(pack.remain)
+  if (remain !== null) return remain <= 0
+  const total = usageNumberOrNull(pack.total)
+  const used = usageNumberOrNull(pack.used)
+  const percent = usageNumberOrNull(pack.remainingPercent)
+  if (total !== null && used !== null && total > 0 && used >= total) return true
+  return percent !== null && percent <= 0
+}
+
 /** 旧版魔粒明细把钱包余额和已用次数都写成了 remain，兼容时只转换这一种钱包。 */
 export function creditPacksOf(value: unknown): UsageObject[] {
   const usage = object(value)
@@ -315,15 +340,16 @@ export type CreditExpiryBatch = {
 export function creditExpiryBatchOfUsage(value: unknown, now = Date.now()): CreditExpiryBatch | null {
   let best: CreditExpiryBatch | null = null
   for (const pack of creditPacksOf(value)) {
-    if (pack.snapshot === true || pack.record === true || pack.daily === true || pack.unlimited === true) continue
+    if (pack.snapshot === true || pack.record === true || pack.daily === true
+      || pack.rolling === true || pack.unlimited === true) continue
     // 无金额的周期规则条目不是积分包（见 `isAmountBearingCreditPack`）：
     // 少了这一句，Trae 的 `{name:"免费", expireAt: 月末}` 就成「最先到期的批次」，
     // 「有效期」永远停在月末那天 —— 这正是用户报的「一直卡在11月30日」。
-    if (!isAmountBearingCreditPack(pack)) continue
+    // 不限量 / 已用完的包同理：没得烧，不该占「最先到期」这个位置。
+    if (!isAmountBearingCreditPack(pack) || isUnlimitedCreditPack(pack) || isSpentCreditPack(pack)) continue
     const expire = usageNumberOrNull(pack.expireAt)
     if (expire === null || expire <= 0 || expire <= now) continue
     const remain = usageNumberOrNull(pack.remain)
-    if (remain !== null && remain <= 0) continue
     if (best !== null && expire >= best.expireAt) continue
     best = {
       expireAt: expire,

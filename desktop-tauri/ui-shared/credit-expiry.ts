@@ -1,4 +1,4 @@
-import { creditPacksOf, isAmountBearingCreditPack, isCreditUnit, usageNumberOrNull, usageUnitLabel } from './usage-readings'
+import { creditPacksOf, isAmountBearingCreditPack, isCreditUnit, isSpentCreditPack, isUnlimitedCreditPack, usageNumberOrNull, usageUnitLabel } from './usage-readings'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 type Format = (value: number) => string
@@ -51,13 +51,10 @@ export function creditExpiryUnitOf(value: unknown): string {
 export function expiringCreditOf(pack: Record<string, unknown>, defaultUnit: string, now = Date.now()): ExpiringCredit | null {
   if (!isAmountBearingCreditPack(pack)) return null
   if (['snapshot', 'record', 'daily', 'rolling', 'unlimited'].some(key => pack[key] === true)) return null
+  // 不限量与已用完都不算「要作废的钱」：前者不会作废，后者已经没有余量。
+  // 判据与「有效期」列共用（见 `usage-readings.ts`），只在那一处维护。
+  if (isUnlimitedCreditPack(pack) || isSpentCreditPack(pack)) return null
   const remain = usageNumberOrNull(pack.remain)
-  const total = usageNumberOrNull(pack.total)
-  const used = usageNumberOrNull(pack.used)
-  const percent = usageNumberOrNull(pack.remainingPercent)
-  if (total === -1 || (remain !== null && remain <= 0)) return null
-  if (remain === null && ((used !== null && total !== null && total > 0 && used >= total)
-    || (percent !== null && percent <= 0))) return null
   const startAt = usageNumberOrNull(pack.startAt)
   if (startAt !== null && startAt > now) return null
   const expireAt = usageNumberOrNull(pack.expireAt)
