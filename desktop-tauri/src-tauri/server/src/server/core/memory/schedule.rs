@@ -1380,10 +1380,18 @@ fn cleanup(manual: bool) -> Outcome {
         let mut conflicted: Vec<String> = Vec::new();
         for row in index::global().conflict_list(200) {
             let pending = row.get("status").and_then(Value::as_str) == Some("pending");
+            // 只清**记忆**的冲突：这张表四模块共用之后，技能仓库的冲突行也在这里，
+            // 它的 `path` 是「渠道/技能/SKILL.md」这种相对路径，万一哪天与某条
+            // 记忆的 path 撞名，就会把那条记忆当「冲突记忆」搬进回收站。
+            let is_memory = row
+                .get("module")
+                .and_then(Value::as_str)
+                .map(|module| module == super::sync::MODULE)
+                .unwrap_or(true);
             let path = row.get("path").and_then(Value::as_str).unwrap_or_default();
             // 每日容器保守跳过：一天一文件里可能有十几条正常记忆，为一条冲突
             // 把整份搬进回收站会连坐（这条与目标界面的说明一致）。
-            if !pending || path.is_empty() || store::is_daily_container(path) {
+            if !pending || !is_memory || path.is_empty() || store::is_daily_container(path) {
                 continue;
             }
             conflicted.push(path.to_string());

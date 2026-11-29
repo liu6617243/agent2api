@@ -325,6 +325,16 @@ fn record_failure(id: &str, error: &str) {
     // 用 `Value::Null` 覆盖而不是删键：`merge_state` 是逐键覆盖，删不掉。
     patch.insert("result".to_string(), Value::Null);
     merge_state(id, patch);
+    // 失败也进共用流水（2026-11-29）。页面那句「出问题时先看这里（含失败原因）」
+    // 承诺的就是这个 —— 只记成功的话，技能仓库报 401 时日志里一条都没有，
+    // 用户只能看到行内那行 `lastError`，翻不到历史。
+    index::global().sync_log_add_module(
+        id,
+        &memory::store::device_id(),
+        "error",
+        error,
+        false,
+    );
 }
 
 // ── 连接 ─────────────────────────────────────────────────────
@@ -643,6 +653,120 @@ fn own_pack_name(device: &str) -> String {
     format!("{device}.tar.gz")
 }
 
+// ── 裁决目录树模块的冲突（2026-11-29）────────────────────────
+
+/// 裁决一条**目录树模块**（技能仓库）的冲突。`resolution` = `local` / `remote` / `ignore`。
+///
+/// ── 为什么不能复用记忆那套 `memory::sync::resolve_conflict` ──────
+/// 记忆的裁决实现里写死了三件记忆专属的事：基线在 `sync_state` 的
+/// `sync.base.manifest`、文件路径走 `store::abs()`、删文件先进 `sync-trash/`。
+/// 技能仓库的基线在 `syncModuleState.<id>.base`、路径相对 `skills_dir()`、
+/// 删文件没有回收站语义。硬套会让「保留本地」把技能写进记忆目录。
+///
+/// ── 三种裁决各自的基线口径（与记忆同一条推理）─────────────────
+/// `local`：基线记**远端那一侧**的版本。记本地当前版会让下一轮判成「远端改了」
+/// 把裁决结果覆盖回去（记忆那边有完整论证，见 `resolve_conflict`）。
+/// `remote`：把远端内容写进本地，基线记远端那一版 —— 此刻两边一致。
+/// `ignore`：不碰文件，只把这条路径从队列里消掉。目录树通道**没有**记忆那种
+/// 持久跳过名单（它每一轮都重新三方比对），所以这里只能关掉这一次；
+/// 下一轮若两边仍不同会再次入队 —— 这一点如实反映在返回文案里，不假装它是永久的。
+pub fn resolve_tree_conflict(
+    id: &str,
+    path: &str,
+    resolution: &str,
+    device: &str,
+    remote_hash: Option<&str>,
+) -> Result<(), String> {
+    let root = skills_hub::skills_dir();
+    let mut base = load_base(id);
+    match resolution {
+        "ignore" => {
+            // 只关队列，不动文件、不动基线。下一轮会重新判定 —— 见上面注释。
+        }
+        "local" => {
+            // 基线记远端那一侧：远端没有这个文件（哈希为 None）时把基线里的这条
+            // 摘掉，「远端没有它」本身就是远端当前状态。
+            match remote_hash {
+                Some(hash) => {
+                    base.insert(path.to_string(), hash.to_string());
+                }
+                None => {
+                    base.remove(path);
+                }
+            }
+        }
+        "remote" => {
+            // 取远端内容：重新拉一次那个模块的包，把这一条写下来。
+            let endpoint = endpoint()?;
+            let root_name = sync_roots::root_of(id);
+            let dir_url = module_dir_url(&endpoint, &root_name)?;
+            // 只跳过**本机自己**的包：冲突行的 `device` 是远端那一侧，
+            // 拿它当「要跳过的包」会把真正该读的那份跳掉。
+            let local_device = memory::store::device_id();
+            let mut found: Option<Vec<u8>> = None;
+            for (name, _modified) in block_on(webdav::list_files(&dir_url, &endpoint.auth, ""))?? {
+                if !name.ends_with(".tar.gz") || name == own_pack_name(&local_device) {
+                    continue;
+                }
+                let file_url = format!("{dir_url}{name}");
+                let Some(bytes) = block_on(webdav::get_bytes(&file_url, &endpoint.auth, MAX_PACK_BYTES, ""))?? else {
+                    continue;
+                };
+                let Ok((manifest, files)) = unpack_tree(&bytes) else {
+                    continue;
+                };
+                // 以冲突行里记的哈希为准，而不是「包里有没有这个路径」：
+                // 后者分不清「远端删了」与「包不完整」，拿它做删除判断会在一次
+                // 传输截断时删掉用户的文件（记忆那边有同一段论证）。
+                let Some(entry) = manifest.files.get(path) else {
+                    continue;
+                };
+                if remote_hash.is_some_and(|hash| hash != entry.hash) {
+                    // 远端这一版在入队之后又变了：不能按旧哈希写，否则写下去的
+                    // 内容与基线对不上，下一轮又成冲突。
+                    continue;
+                }
+                if let Some(content) = files.get(path) {
+                    found = Some(content.clone());
+                }
+            }
+            match (remote_hash, found) {
+                (Some(_), Some(bytes)) => {
+                    if !write_tree_file(&root, path, &bytes) {
+                        return Err(format!("写入 {path} 失败"));
+                    }
+                    // 与 `hash_tree()` / `read_index()` 同一口径：短哈希 16 字符。
+                    // 用别的哈希函数会让基线与扫描结果对不上，下一轮又判成冲突。
+                    base.insert(path.to_string(), short_hash(&bytes));
+                }
+                (None, _) => {
+                    // 远端删了这个文件 → 本地跟着删。
+                    let target = root.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                    let _ = std::fs::remove_file(&target);
+                    base.remove(path);
+                }
+                (Some(_), None) => {
+                    return Err(format!(
+                        "远端包里缺 {path} 的内容（清单里有、包里读不到），为防误删未改动本地；请重新同步后再裁决"
+                    ));
+                }
+            }
+        }
+        other => return Err(format!("未知的裁决方式：{other}")),
+    }
+    let mut patch = Map::new();
+    patch.insert("base".to_string(), json!(base));
+    merge_state(id, patch);
+    index::global().sync_log_add_module(
+        id,
+        &memory::store::device_id(),
+        "conflict",
+        &format!("{path} → {resolution}"),
+        true,
+    );
+    Ok(())
+}
+
 /// 上一轮记下的基线（路径 → hash）。
 fn load_base(id: &str) -> BTreeMap<String, String> {
     state_of(id)
@@ -763,6 +887,30 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
                 deleted += 1;
             }
         }
+        // ── 冲突落进共用队列（2026-11-29）────────────────────────
+        //
+        // 早先这里只 `conflict_paths.extend(...)` 然后把个数塞进 `result.conflicts`，
+        // 页面「冲突裁决」那张卡因此对技能仓库完全不存在 —— 它读的是
+        // `sync_conflict` 表，而这张表当时只有记忆会写。用户看到的是「0 条待裁决」，
+        // 而技能仓库其实有冲突没处理。
+        //
+        // 入队时带上模块 id，裁决时按模块分派回写（记忆走基线 + 文件，技能走
+        // 目录树基线）。远端那一侧的内容此刻就在 `remote_files` 里，顺手把体积
+        // 记下来，裁决「保留本地」时要拿它写基线。
+        for path in &merged.conflicts {
+            let local_hash = local.get(path).map(|item| item.0.as_str());
+            let remote_entry = remote_view.get(path);
+            index::global().conflict_enqueue(
+                id,
+                path,
+                &device,
+                local_hash,
+                remote_entry.map(|entry| entry.hash.as_str()),
+                remote_entry.map(|entry| entry.size).unwrap_or(0),
+                base.get(path).map(String::as_str),
+                "本地与远端都改过同一份文件",
+            );
+        }
         conflict_paths.extend(merged.conflicts.iter().cloned());
     }
 
@@ -810,6 +958,20 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
     for path in &conflict_paths {
         next_base.remove(path);
     }
+    // ── 还挂着的待裁决路径也要摘掉（2026-11-29 补）──────────────
+    //
+    // 只摘「本轮新出现的冲突」不够：上一轮入队、这一轮恰好没进 `merged.conflicts`
+    // 的路径（远端那一版被第三台设备覆盖成了与本机一致、或远端删了它），会按
+    // 「本机当前版本」写进基线。写进去之后下一轮 merge 得到 `local == base`，
+    // 于是判成「只有远端变了」→ 用远端覆盖本机，用户在队列里那条待裁决被静默
+    // 撤销，而界面上它仍然挂着。
+    //
+    // 这与记忆那边 `conflicted_paths()` 是同一条论证（那里写着「漏掉一条，它的
+    // 本地哈希就会留在基线里」）。按模块查，不能拿全表：别的模块的路径与本模块
+    // 无关，误删只会让本模块的文件被当成「新增」重推一遍。
+    for path in index::global().conflict_pending_paths(id) {
+        next_base.remove(&path);
+    }
 
     let result = json!({
         "pulled": pulled,
@@ -831,6 +993,19 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
             "{label} 同步完成：下行 {pulled} 个 / 删除 {deleted} 个 / 冲突 {} 个 / 上传 {packed_len} 字节",
             conflict_paths.len()
         ),
+    );
+    // 共用流水（2026-11-29）：页面「同步日志」原先只读记忆写的那张表，技能仓库
+    // 每次同步在这里一行都没有，于是那张卡对技能仓库等于不存在。收尾写一行，
+    // 与记忆同一种粒度（一次同步一条），失败另有 `record_failure` 那条通道。
+    index::global().sync_log_add_module(
+        id,
+        &device,
+        "push",
+        &format!(
+            "下行 {pulled} 个 / 删除 {deleted} 个 / 冲突 {} 个 / 上传 {packed_len} 字节",
+            conflict_paths.len()
+        ),
+        true,
     );
     Ok(json!({ "status": "done", "result": result }))
 }
@@ -1379,6 +1554,23 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
                 "内容无变化，未上传".to_string()
             }
         ),
+    );
+    // 共用流水：与目录树通道同一种粒度（一次同步一条）。`action` 记 `pull` 还是
+    // `push` 取决于这一轮实际做了什么 —— 只下行没上传时记 `pull`，否则记 `push`，
+    // 否则日志里全是 `push`、看不出「这一轮只是把远端拉下来了」。
+    index::global().sync_log_add_module(
+        id,
+        &memory::store::device_id(),
+        if uploaded { "push" } else { "pull" },
+        &format!(
+            "下行 {pulled} 行 / {}",
+            if uploaded {
+                format!("上传 {bytes_len} 字节")
+            } else {
+                "内容无变化，未上传".to_string()
+            }
+        ),
+        true,
     );
     Ok(json!({ "status": "done", "result": result }))
 }

@@ -39,6 +39,7 @@
 //! 所以打开时拿 `PRAGMA table_info` 对一遍，缺哪列补哪列（`ALTER TABLE ADD
 //! COLUMN` 只加不删，代价是几毫秒）。
 
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 use rusqlite::{params, Connection};
@@ -407,8 +408,15 @@ impl MemoryIndex {
              -- `local_hash` / `remote_hash` 可以为 NULL：NULL 表示**这一侧没有这个
              -- 文件**（删了），而不是「哈希算不出来」。裁决「保留本地」时基线要记
              -- 远端那一侧，所以远端体积也得存（只靠哈希算不出来）。
+             --
+             -- `module` 是后加的（2026-11-29）：这张表原先只服务记忆中枢，技能
+             -- 仓库的三方合并冲突只进 `result.conflicts` 计数、不落库，于是「冲突
+             -- 裁决」那张卡对四模块里的三个完全不存在。加这一列之后四条通道共用
+             -- 同一个队列，页面才可能真的覆盖四个模块。老库补列时默认 `memory`
+             -- —— 补列之前只有记忆会写这张表，这个默认值就是事实。
              CREATE TABLE IF NOT EXISTS sync_conflict (
                id INTEGER PRIMARY KEY AUTOINCREMENT,
+               module TEXT NOT NULL DEFAULT 'memory',
                path TEXT NOT NULL,
                device TEXT NOT NULL,        -- 远端设备 id
                local_hash TEXT,
@@ -422,10 +430,20 @@ impl MemoryIndex {
                resolution TEXT
              );
              CREATE INDEX IF NOT EXISTS sync_conflict_status ON sync_conflict(status, created_at DESC);
+             -- 按模块筛待裁决：`conflict_pending_paths` / `conflict_counts_by_module`
+             -- 都是 `WHERE module = ? AND status = 'pending'`，四模块共用后这条
+             -- 查询从「同步时一次」变成「每个模块每次同步各一次」，给个联合索引。
+             CREATE INDEX IF NOT EXISTS sync_conflict_module ON sync_conflict(module, status);
 
              -- 同步流水：谁在什么时候推了什么、拉了什么
+             --
+             -- `module` 同上是后加的：四模块（技能 / 用量 / 号池）的同步原先只打
+             -- 进程日志、不落表，页面上「346 条」全是记忆的导入流水，另外三个模块
+             -- 一次都没留痕。加这一列后每条通道收尾都写一行，日志卡才能回答
+             -- 「技能仓库上次到底做了什么」。
              CREATE TABLE IF NOT EXISTS sync_log (
                id INTEGER PRIMARY KEY AUTOINCREMENT,
+               module TEXT NOT NULL DEFAULT 'memory',
                at INTEGER NOT NULL,
                device TEXT,
                action TEXT NOT NULL,        -- pull / push / conflict / skip / error
@@ -433,6 +451,7 @@ impl MemoryIndex {
                ok INTEGER DEFAULT 1
              );
              CREATE INDEX IF NOT EXISTS sync_log_at ON sync_log(at DESC);
+             CREATE INDEX IF NOT EXISTS sync_log_module ON sync_log(module, at DESC);
 
              -- 任务执行审计：每次自动化任务跑完（含跳过 / 失败）落一行。
              --
@@ -513,6 +532,42 @@ impl MemoryIndex {
         if !conflict_columns.iter().any(|name| name == "remote_size") {
             let _ = conn.execute_batch("ALTER TABLE sync_conflict ADD COLUMN remote_size INTEGER;");
         }
+
+        // 老库补列：`module` 是 2026-11-29 加的（冲突队列与同步流水从「记忆专属」
+        // 扩到四模块共用）。默认值 `memory` 不是随手填的 —— 补列之前只有
+        // `memory/sync.rs` 会写这两张表，技能 / 用量 / 号池的通道一次都没写，
+        // 所以老记录的归属**确定是记忆**，不存在需要猜的行。
+        let conflict_columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(sync_conflict)")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        if !conflict_columns.iter().any(|name| name == "module") {
+            let _ = conn.execute_batch(
+                "ALTER TABLE sync_conflict ADD COLUMN module TEXT NOT NULL DEFAULT 'memory';",
+            );
+        }
+        let log_columns: Vec<String> = conn
+            .prepare("PRAGMA table_info(sync_log)")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        if !log_columns.iter().any(|name| name == "module") {
+            let _ = conn.execute_batch(
+                "ALTER TABLE sync_log ADD COLUMN module TEXT NOT NULL DEFAULT 'memory';",
+            );
+        }
+        // 索引也在补列之后建：老库上 `module` 列不存在时，建索引会直接失败。
+        let _ = conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS sync_log_module ON sync_log(module, at DESC);
+             CREATE INDEX IF NOT EXISTS sync_conflict_module ON sync_conflict(module, status);",
+        );
 
         // FTS5 探测：建不起来就退化（编译期选项，不是运行期错误）
         let fts = conn
@@ -1685,6 +1740,7 @@ impl MemoryIndex {
     #[allow(clippy::too_many_arguments)]
     pub fn conflict_enqueue(
         &self,
+        module: &str,
         path: &str,
         device: &str,
         local: Option<&str>,
@@ -1696,16 +1752,19 @@ impl MemoryIndex {
         let Ok(conn) = self.conn.lock() else { return };
         let now = crate::server::logging::now_ms();
         // 同一路径的旧 pending 记录先清掉：用户在「待确认」里看到的应该是一条，
-        // 不是每次同步多一行几乎一样的
+        // 不是每次同步多一行几乎一样的。
+        //
+        // 去重键必须带 `module`：技能仓库与记忆中枢可能有**同名字符串**的路径
+        // （`SKILL.md` / `README.md` 这类），不带模块会把另一条通道的待裁决删掉。
         let _ = conn.execute(
-            "DELETE FROM sync_conflict WHERE path = ?1 AND device = ?2 AND status = 'pending'",
-            params![path, device],
+            "DELETE FROM sync_conflict WHERE module = ?1 AND path = ?2 AND device = ?3 AND status = 'pending'",
+            params![module, path, device],
         );
         let _ = conn.execute(
             "INSERT INTO sync_conflict
-               (path, device, local_hash, remote_hash, remote_size, base_hash, detail, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8)",
-            params![path, device, local, remote, remote_size as i64, base, detail, now],
+               (module, path, device, local_hash, remote_hash, remote_size, base_hash, detail, status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9)",
+            params![module, path, device, local, remote, remote_size as i64, base, detail, now],
         );
     }
 
@@ -1713,7 +1772,7 @@ impl MemoryIndex {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
         // `query_map` 挂在 `Statement` 上，不挂在 `Connection` 上：先 prepare 再查
         let Ok(mut statement) = conn.prepare(
-            "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size
+            "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size, module
              FROM sync_conflict ORDER BY status = 'pending' DESC, created_at DESC LIMIT ?1",
         ) else {
             return Vec::new();
@@ -1732,6 +1791,8 @@ impl MemoryIndex {
                 // 老记录没有这一列值时是 NULL，按 0 给 —— 界面只说「体积未知」，
                 // 不用它做判断。
                 "remoteSize": row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                // 老记录补列时默认 `memory`（见建表注释），所以这里不会是空串。
+                "module": row.get::<_, String>(10)?,
             }))
         });
         match mapped {
@@ -1740,14 +1801,25 @@ impl MemoryIndex {
         }
     }
 
-    pub fn conflict_count(&self) -> usize {
+    /// 待裁决条数。`module` 为 `None` = 四个模块合计（页面标题行那个数）。
+    pub fn conflict_count(&self, module: Option<&str>) -> usize {
         let Ok(conn) = self.conn.lock() else { return 0 };
-        conn.query_row(
-            "SELECT COUNT(*) FROM sync_conflict WHERE status = 'pending'",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .unwrap_or(0) as usize
+        match module {
+            Some(module) => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_conflict WHERE status = 'pending' AND module = ?1",
+                    params![module],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0) as usize,
+            None => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_conflict WHERE status = 'pending'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0) as usize,
+        }
     }
 
     /// **全部**待裁决冲突的路径（不截断）。
@@ -1759,17 +1831,41 @@ impl MemoryIndex {
     /// 出现这种静默覆盖，而界面上还挂着那些「待裁决」条目。
     ///
     /// 这里只取 `path`：调用方要的就是路径集合。
-    pub fn conflict_pending_paths(&self) -> Vec<String> {
+    ///
+    /// `module` 必填（2026-11-29）：基线是**按模块各自一份**的，把别的模块的
+    /// 冲突路径也拿回来，会在 `next_base` 里删掉本模块不相干的条目 —— 那一轮
+    /// 之后那些文件就被当成「本机独有」重新推上去，看起来像凭空多出改动。
+    pub fn conflict_pending_paths(&self, module: &str) -> Vec<String> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
         let Ok(mut statement) = conn
-            .prepare("SELECT DISTINCT path FROM sync_conflict WHERE status = 'pending'")
+            .prepare("SELECT DISTINCT path FROM sync_conflict WHERE status = 'pending' AND module = ?1")
         else {
             return Vec::new();
         };
-        let mapped = statement.query_map([], |row| row.get::<_, String>(0));
+        let mapped = statement.query_map(params![module], |row| row.get::<_, String>(0));
         match mapped {
             Ok(rows) => rows.flatten().collect(),
             Err(_) => Vec::new(),
+        }
+    }
+
+    /// 按模块分组的待裁决条数（页面要按模块显示「技能仓库 2 条」这类标签）。
+    ///
+    /// 返回的是**出现过 pending 的模块**，没有 pending 的模块不在表里 —— 调用方
+    /// 用 `get(module).copied().unwrap_or(0)` 兜底，不必先铺满四个键。
+    pub fn conflict_counts_by_module(&self) -> BTreeMap<String, usize> {
+        let Ok(conn) = self.conn.lock() else { return BTreeMap::new() };
+        let Ok(mut statement) = conn
+            .prepare("SELECT module, COUNT(*) FROM sync_conflict WHERE status = 'pending' GROUP BY module")
+        else {
+            return BTreeMap::new();
+        };
+        let mapped = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        });
+        match mapped {
+            Ok(rows) => rows.flatten().collect(),
+            Err(_) => BTreeMap::new(),
         }
     }
 
@@ -1793,13 +1889,16 @@ impl MemoryIndex {
     ///
     /// `resolution` 记成 `merged` 而不是 `resolved`：同步流水与冲突表里能区分
     /// 「人裁决的」与「自动拼掉的」，排查时不用猜。
-    pub fn conflict_resolve_merged(&self, path: &str) -> usize {
+    /// 必须带 `module`：四模块共用队列后，技能仓库里可能有同名相对路径
+    /// （比如两个渠道下都有 `SKILL.md`）。只按 `path` 关，会把别的模块的
+    /// 待裁决一并「拼平」掉 —— 用户没裁决过的技能冲突就静默消失了。
+    pub fn conflict_resolve_merged(&self, module: &str, path: &str) -> usize {
         let Ok(conn) = self.conn.lock() else { return 0 };
         let now = crate::server::logging::now_ms();
         conn.execute(
-            "UPDATE sync_conflict SET status = 'resolved', resolution = 'merged', resolved_at = ?2
-             WHERE path = ?1 AND status = 'pending'",
-            params![path, now],
+            "UPDATE sync_conflict SET status = 'resolved', resolution = 'merged', resolved_at = ?3
+             WHERE module = ?1 AND path = ?2 AND status = 'pending'",
+            params![module, path, now],
         )
         .unwrap_or(0)
     }
@@ -1808,7 +1907,7 @@ impl MemoryIndex {
     pub fn conflict_get(&self, id: i64) -> Option<Value> {
         let Ok(conn) = self.conn.lock() else { return None };
         conn.query_row(
-            "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size
+            "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size, module
              FROM sync_conflict WHERE id = ?1",
             params![id],
             |row| {
@@ -1823,6 +1922,7 @@ impl MemoryIndex {
                     "status": row.get::<_, String>(7)?,
                     "createdAt": row.get::<_, i64>(8)?,
                     "remoteSize": row.get::<_, Option<i64>>(9)?.unwrap_or(0),
+                    "module": row.get::<_, String>(10)?,
                 }))
             },
         )
@@ -1831,42 +1931,67 @@ impl MemoryIndex {
 
     // ── 同步流水 ─────────────────────────────────────────────
 
-    pub fn sync_log_add(&self, device: &str, action: &str, detail: &str, ok: bool) {
+    /// 写一条同步流水。
+    ///
+    /// `module` 是 2026-11-29 加的：四条通道（记忆 / 技能 / 用量 / 号池）共用这张
+    /// 表之后，页面上的「同步日志」才回答得了「技能仓库上次做了什么」。老调用点
+    /// 全部来自记忆，所以给一个 `memory` 的薄封装 [`sync_log_add`]，调用点不用全改。
+    pub fn sync_log_add_module(&self, module: &str, device: &str, action: &str, detail: &str, ok: bool) {
         let Ok(conn) = self.conn.lock() else { return };
         let now = crate::server::logging::now_ms();
         let _ = conn.execute(
-            "INSERT INTO sync_log (at, device, action, detail, ok) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![now, device, action, detail, i64::from(ok)],
+            "INSERT INTO sync_log (module, at, device, action, detail, ok) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![module, now, device, action, detail, i64::from(ok)],
         );
+    }
+
+    /// 记忆中枢的流水（老签名，等价于 `sync_log_add_module("memory", ...)`）。
+    pub fn sync_log_add(&self, device: &str, action: &str, detail: &str, ok: bool) {
+        self.sync_log_add_module("memory", device, action, detail, ok);
     }
 
     /// 同步流水的总条数。
     ///
     /// 与 `sync_log_list` 分开：列表按 limit 取，界面上写「50 条」说的是**总量**，
     /// 不是「这一页有几条」。表会一直长，所以 count 走索引扫，不拉行。
-    pub fn sync_log_count(&self) -> i64 {
+    ///
+    /// `module` 为 `None` 是「四个模块合计」—— 页面标题行写的就是这个数。
+    pub fn sync_log_count(&self, module: Option<&str>) -> i64 {
         let Ok(conn) = self.conn.lock() else { return 0 };
-        conn.query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get::<_, i64>(0))
-            .unwrap_or(0)
+        match module {
+            Some(module) => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_log WHERE module = ?1",
+                    params![module],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap_or(0),
+            None => conn
+                .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get::<_, i64>(0))
+                .unwrap_or(0),
+        }
     }
 
-    pub fn sync_log_list(&self, limit: usize) -> Vec<Value> {
+    /// 按模块过滤的同步流水（`None` = 全部）。
+    pub fn sync_log_list(&self, module: Option<&str>, limit: usize) -> Vec<Value> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
-        let Ok(mut statement) = conn.prepare(
-            "SELECT id, at, device, action, detail, ok FROM sync_log ORDER BY at DESC LIMIT ?1",
-        ) else {
+        let sql = match module {
+            Some(_) => {
+                "SELECT id, at, device, action, detail, ok, module FROM sync_log
+                 WHERE module = ?1 ORDER BY at DESC LIMIT ?2"
+            }
+            None => {
+                "SELECT id, at, device, action, detail, ok, module FROM sync_log
+                 ORDER BY at DESC LIMIT ?1"
+            }
+        };
+        let Ok(mut statement) = conn.prepare(sql) else {
             return Vec::new();
         };
-        let mapped = statement.query_map(params![limit.max(1) as i64], |row| {
-            Ok(json!({
-                "id": row.get::<_, i64>(0)?,
-                "at": row.get::<_, i64>(1)?,
-                "device": row.get::<_, Option<String>>(2)?,
-                "action": row.get::<_, String>(3)?,
-                "detail": row.get::<_, Option<String>>(4)?,
-                "ok": row.get::<_, i64>(5).unwrap_or(1) != 0,
-            }))
-        });
+        let mapped = match module {
+            Some(module) => statement.query_map(params![module, limit.max(1) as i64], map_log_row),
+            None => statement.query_map(params![limit.max(1) as i64], map_log_row),
+        };
         match mapped {
             Ok(rows) => rows.flatten().collect(),
             Err(_) => Vec::new(),
@@ -1914,6 +2039,24 @@ impl MemoryIndex {
         }
         Value::Object(out)
     }
+}
+
+/// 把一行 `sync_log` 读成界面要的 JSON（两个 `query_map` 分支共用）。
+///
+/// 单独成函数而不是内联两遍：`sync_log_list` 有「按模块过滤」和「全部」两条
+/// SQL，列顺序相同但参数个数不同。内联两遍的话，将来加一列必须同时改两处，
+/// 漏一处就是那个分支静默少一个字段。
+fn map_log_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": row.get::<_, i64>(0)?,
+        "at": row.get::<_, i64>(1)?,
+        "device": row.get::<_, Option<String>>(2)?,
+        "action": row.get::<_, String>(3)?,
+        "detail": row.get::<_, Option<String>>(4)?,
+        "ok": row.get::<_, i64>(5).unwrap_or(1) != 0,
+        // 老记录补列时默认 `memory`，所以这里不会是空串。
+        "module": row.get::<_, String>(6)?,
+    }))
 }
 
 /// 用 `dbstat` 的字节数估算一张表的行数（不扫表）。

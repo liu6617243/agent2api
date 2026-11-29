@@ -8,7 +8,7 @@ import { Empty, Panel, StateBadge, fullTime, timeText } from './memory-shared'
 import { notifyEnter, useLoad } from './webdav-sync-shared'
 
 /**
- * WebDAV 同步（一级页面）：WebDAV 状态 + 冲突裁决 + 设备列表 + 同步日志。
+ * WebDAV 同步（一级页面）：WebDAV 状态 + 冲突裁决 + 记忆同步设备 + 同步日志。
  *
  * ── 为什么从记忆中枢的页签提升成独立菜单项 ──────────────────
  * 它原来是记忆中枢的第八个页签。问题是：这一页做的事**不是记忆的一种视图**，
@@ -81,6 +81,16 @@ import { notifyEnter, useLoad } from './webdav-sync-shared'
  *
  * 四个模块共用**同一台服务器、同一套凭据** —— 让用户在两个页面各填一遍账号，
  * 必然出现「记忆能同步、技能报 401」这种无从解释的状态。
+ *
+ * ── 冲突队列与同步流水也是四模块共用的（2026-11-29）──────────────
+ * 早先「冲突裁决」「同步日志」两张卡读的 `sync_conflict` / `sync_log` 只有记忆
+ * 会写，所以它们事实上是记忆专属：技能仓库同步出了冲突，页面依旧显示「0 条待
+ * 裁决」，冲突只在一次性的 `result.conflicts` 数字里闪一下；流水里也看不到用量
+ * 统计 / 号池管家做过什么。
+ *
+ * 现在两张表都带 `module` 维度，四条通道都往里写，页面按模块打标签、按模块筛
+ * 流水。裁决按模块分派：记忆走记忆的基线 + 回收站语义，技能仓库走目录树基线，
+ * 表类通道只有整表快照、不产生逐文件冲突。
  */
 
 /**
@@ -179,6 +189,37 @@ function absoluteText(timestamp: number): string {
 function intervalText(minutes: number): string {
   if (minutes >= 60 && minutes % 60 === 0) return t('每 {h} 小时自动同步', { h: minutes / 60 })
   return t('每 {n} 分钟自动同步', { n: minutes })
+}
+
+/**
+ * 模块 id → 中文名。
+ *
+ * 冲突队列与同步流水都带 `module`，而这两个字在界面上不能直接显示成 `skills` /
+ * `usage`：这一页的读者是「配同步的人」，不是看日志字段的开发者。四个名字与
+ * 「快速同步」四行、`sync_roots::MODULES` 的 `label` 保持一致，同一份数据在
+ * 两个位置必须叫同一个名字，否则用户会以为是两套东西。
+ *
+ * 未知 id 原样返回：老库里只可能是 `memory`，未来加模块时宁可显示一个英文 id，
+ * 也不要显示「未知模块」这种把数据藏起来的兜底。
+ */
+const MODULE_LABEL: Record<string, string> = {
+  usage: '用量统计',
+  skills: '技能仓库',
+  pool: '号池管家',
+  memory: '记忆中枢',
+}
+
+/**
+ * 四模块的固定顺序：与「快速同步」四行一致（用量 → 技能 → 号池 → 记忆）。
+ *
+ * 凡是「按模块列一串」的地方都用它排序，不按条数或字母：顺序在两次刷新之间
+ * 跳动，读的人会以为某一行换了意思。
+ */
+const MODULE_ORDER = ['usage', 'skills', 'pool', 'memory']
+
+function moduleLabel(id: string | null | undefined): string {
+  if (!id) return t(MODULE_LABEL.memory)
+  return t(MODULE_LABEL[id] ?? id)
 }
 
 /**
@@ -388,7 +429,18 @@ function WebdavSync(): React.ReactElement {
   // 就该刷新」的语义。
   const { data, loading, error, reload } = useLoad(() => m.loadSync(), [], { refreshOnEnter: true })
   const conflicts = useLoad(() => m.loadSyncConflicts(), [], { refreshOnEnter: true })
-  const log = useLoad(() => m.loadSyncLog(50), [], { refreshOnEnter: true })
+  /**
+   * 同步日志的模块筛选（`''` = 全部）。
+   *
+   * 四模块共用一张流水表之后，不筛选就是一锅粥：一次「立即同步」按四行写四条，
+   * 出问题时要看的是**某个模块**那几条。筛选放前端做不行 —— 后端有 `LIMIT 50`，
+   * 全量拉回来再过滤，很可能「筛技能仓库一条都没有」，而它其实在第 51 条之后。
+   * 所以 `module` 作为查询参数下发，`total` 也跟着按模块算。
+   */
+  const [logModule, setLogModule] = React.useState('')
+  const log = useLoad(() => m.loadSyncLog(50, logModule || undefined), [logModule], {
+    refreshOnEnter: true,
+  })
   const modules = useLoad(() => m.loadSyncModules(), [], { refreshOnEnter: true })
   const [busy, setBusy] = React.useState('')
   const [actionError, setActionError] = React.useState('')
@@ -486,6 +538,17 @@ function WebdavSync(): React.ReactElement {
   // 「N 条待裁决」用后端的**总数**，不是这一页的行数：`conflict_list(200)` 截断到
   // 200 条，用行数报会在第 201 条起永久少报，而且没有任何提示。
   const pendingTotal = conflicts.data?.count ?? pending.length
+  /**
+   * 待裁决的模块构成：「共 3 条 · 技能仓库 2 · 记忆中枢 1」。
+   *
+   * 四模块共用队列之后，只报一个合计等于把「该去点哪个模块」这条信息藏了 ——
+   * 用户看到「3 条」还得逐条看路径才知道是技能还是记忆。顺序按 `MODULE_ORDER`
+   * 固定（用量 → 技能 → 号池 → 记忆，与「快速同步」四行同序），不按条数排序：
+   * 同一个位置在两次刷新之间换模块，读的人会以为看错了行。
+   */
+  const pendingByModule = Object.entries(conflicts.data?.byModule ?? {})
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => MODULE_ORDER.indexOf(a[0]) - MODULE_ORDER.indexOf(b[0]))
   const running = busy === 'run'
   const badge = runBadge(data.configured, running, lastRun, data.lastSyncAt)
   const current = form ?? formOf(data)
@@ -599,7 +662,7 @@ function WebdavSync(): React.ReactElement {
           顶栏再放一个同名按钮会让人以为有两个入口。 */}
       <div className='mm-sync-bar'>
         <span className='mm-sync-bar-text'>
-          {t('把记忆文件夹整体打包上传/下载，两边都改且不一样时进冲突队列等你裁决')}
+          {t('四个模块各自打包上传/下载，两边都改且不一样时进冲突队列等你裁决')}
         </span>
       </div>
 
@@ -1193,6 +1256,18 @@ function WebdavSync(): React.ReactElement {
             <span className={pendingTotal > 0 ? 'mm-sync-flag-warn' : 'mm-cfg-card-note'}>
               {t('{n} 条待裁决', { n: pendingTotal })}
             </span>
+            {/* 分模块构成只在真有冲突时出现：0 条时后面跟一串「技能仓库 0 ·
+                记忆中枢 0」是纯噪声，四个 0 并不能比一个 0 提供更多信息。 */}
+            {pendingByModule.length > 0 ? (
+              <>
+                <span className='mm-cfg-card-note'>·</span>
+                <span className='mm-cfg-card-note'>
+                  {pendingByModule
+                    .map(([id, n]) => `${moduleLabel(id)} ${n}`)
+                    .join(' · ')}
+                </span>
+              </>
+            ) : null}
             <span className='mm-cfg-card-note'>·</span>
             {/* 「不自动挑边」不是「不自动合并」：同一天的日志会按节拼平（两边
                 的内容都留下），那是合并、但没挑边。原句写「一律不自动合并」，
@@ -1210,6 +1285,10 @@ function WebdavSync(): React.ReactElement {
           <div key={row.id} className='mm-conflict'>
             <div className='mm-conflict-head'>
               <StateBadge state='warn' label={t('冲突')} />
+              {/* 模块标签是这一行最该先读到的信息：同一条 `path` 在技能仓库里
+                  是「渠道/技能名/SKILL.md」，在记忆里是「某天的日志」，路径本身
+                  看不出属于哪套数据，而「该保留哪边」的判断完全取决于它是谁的。 */}
+              <span className='mm-mod-tag'>{moduleLabel(row.module)}</span>
               <code>{row.path}</code>
               <span className='mm-muted'>{t('来自设备 {device}', { device: row.device })}</span>
               <span className='mm-muted' title={fullTime(row.createdAt)}>{timeText(row.createdAt)}</span>
@@ -1246,13 +1325,21 @@ function WebdavSync(): React.ReactElement {
       <section className='mm-cfg-card'>
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>
-            {t('设备列表')}
-            {/* 这两条解释都进 title：卡片下面不再挂一行说明。
-                目标界面这张卡就是「标题 + 表」，多一行小字会让它比上面两张卡
-                显得更重，而设备列表恰恰是最不需要读的一张。 */}
+            {t('记忆同步设备')}
+            {/* 标题从「设备列表」改成「记忆同步设备」（2026-11-29）：
+                上面两张卡已经明确是四模块共用，这张卡却只读**记忆中枢**那个
+                远端目录（`/api/memory/sync` 的 `devices`）。不改名的话，用户在
+                冲突卡里看到「技能仓库 2 条」、再往下看到「设备列表」只有一台，
+                会以为技能仓库没有设备、同步没生效。四个模块各有一个远端目录、
+                各自一份包清单，把它们混成一张表需要先有一套跨模块的设备并集，
+                那是另一件事；这里先把名字说准，不假装覆盖四个。
+
+                两条解释都进 title：卡片下面不再挂一行说明。目标界面这张卡就是
+                「标题 + 表」，多一行小字会让它比上面两张卡显得更重，而设备列表
+                恰恰是最不需要读的一张。 */}
             <span
               className='mm-sync-info'
-              title={t('远端每台设备各自上传一个包，这里列的是包，不是在线状态。「最后同步」的本机行取本机记录的时刻，其他设备取远端包的修改时间 —— 那个包是它上传的那一刻写的。')}
+              title={t('只列记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态。用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，设备清单不在这张卡里。「最后同步」的本机行取本机记录的时刻，其他设备取远端包的修改时间 —— 那个包是它上传的那一刻写的。')}
             >
               i
             </span>
@@ -1304,7 +1391,15 @@ function WebdavSync(): React.ReactElement {
       {/* ── 同步日志（折叠） ── */}
       <section className='mm-cfg-card'>
         <div className='mm-cfg-card-head'>
-          <div className='mm-cfg-card-title'>{t('同步日志')}</div>
+          <div className='mm-cfg-card-title'>
+            {t('同步日志')}
+            <span
+              className='mm-sync-info'
+              title={t('四个模块共用这一份流水：用量统计、技能仓库、号池管家、记忆中枢每次同步都写一条，出问题时按模块筛。')}
+            >
+              i
+            </span>
+          </div>
           <div className='mm-cfg-card-actions'>
             <span className='mm-cfg-card-note'>
               {t('{n} 条，出问题时先看这里（含失败原因）', { n: log.data?.total ?? 0 })}
@@ -1324,6 +1419,28 @@ function WebdavSync(): React.ReactElement {
         {showLog ? (
           <>
             <div className='mm-inline-actions'>
+              {/* 模块筛选：`''` = 全部。按钮而不是下拉 —— 只有五个选项，
+                  下拉要多两次点击才看得到「有哪些模块」，而这一行的作用是让人
+                  一眼看到「还能按模块看」。 */}
+              <div className='mm-mod-filter'>
+                <button
+                  type='button'
+                  className={logModule === '' ? 'mm-mod-chip is-on' : 'mm-mod-chip'}
+                  onClick={() => setLogModule('')}
+                >
+                  {t('全部')}
+                </button>
+                {MODULE_ORDER.map(id => (
+                  <button
+                    key={id}
+                    type='button'
+                    className={logModule === id ? 'mm-mod-chip is-on' : 'mm-mod-chip'}
+                    onClick={() => setLogModule(id)}
+                  >
+                    {moduleLabel(id)}
+                  </button>
+                ))}
+              </div>
               <Button type='button' size='sm' variant='ghost' onClick={() => log.reload()}>{t('刷新')}</Button>
               <Button type='button' size='sm' variant='ghost' onClick={() => setShowPreview(value => !value)}>
                 {showPreview ? t('收起包清单') : t('看本次会打包什么')}
@@ -1360,6 +1477,10 @@ function WebdavSync(): React.ReactElement {
                     的一行都显示「3 天前」时分不清先后。 */}
                 <span className='mm-muted mm-log-when' title={fullTime(row.at)}>{clockText(row.at)}</span>
                 <StateBadge state={row.ok ? 'ok' : 'bad'} label={row.ok ? t('成功') : t('失败')} />
+                {/* 模块列常驻，即使当前筛选是「全部」：切到某一模块时这一列
+                    会整列同值，看着冗余，但「全部」时它是唯一能区分四行来源的
+                    信息 —— 只在筛选时才显示，等于让默认视图又退回一锅粥。 */}
+                <span className='mm-mod-tag'>{moduleLabel(row.module)}</span>
                 <span className='mm-log-action'>{row.action}</span>
                 <span className='mm-muted'>{row.detail}</span>
               </div>

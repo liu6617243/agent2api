@@ -99,6 +99,16 @@ fn display_name() -> String {
 /// 基线清单在 `sync_state` 里的键。
 const BASE_KEY: &str = "sync.base.manifest";
 
+/// 本通道在 `sync_conflict` / `sync_log` 里的模块标识（2026-11-29 加）。
+///
+/// 这两张表原先只服务记忆，技能 / 用量 / 号池的通道不写它们，于是页面上
+/// 「冲突裁决」「同步日志」两张卡对那三个模块完全不存在。扩成四模块共用之后
+/// 每条通道都要自报家门，这里就是记忆那一份。
+///
+/// 与 `sync_roots::MODULES` 的 `memory` id 必须一致：前端按同一个字符串做
+/// 模块过滤，两边写成不同的字面量就会出现「日志里有、筛不出来」。
+pub const MODULE: &str = "memory";
+
 /// 最近一次成功同步的时刻（`sync_state` 里的键）。
 ///
 /// 不复用 `BASE_KEY` 的 `updated_at`：基线在「只有冲突、没有别的变化」时也会
@@ -903,7 +913,7 @@ pub fn run(manual: bool) -> super::enrich::Outcome {
                         // 上一轮进过队列的，现在拼平了 → 把那条待裁决关掉。
                         // 不关的话它会一直挂在「冲突裁决」里等人点，而点下去
                         // 是把刚拼好的结果覆盖成半份。
-                        let closed = index::global().conflict_resolve_merged(&conflict.path);
+                        let closed = index::global().conflict_resolve_merged(MODULE, &conflict.path);
                         if closed > 0 {
                             index::global().sync_log_add(
                                 &manifest.device,
@@ -918,6 +928,7 @@ pub fn run(manual: bool) -> super::enrich::Outcome {
             }
             conflicted += 1;
             index::global().conflict_enqueue(
+                MODULE,
                 &conflict.path,
                 &manifest.device,
                 conflict.local.as_deref(),
@@ -1193,7 +1204,7 @@ fn conflicted_paths() -> Vec<String> {
     // 用**不截断**的查询。原来这里走 `conflict_list(200)`，冲突超过 200 条时
     // 第 201 条起的路径不会从基线里摘掉 → 下一轮三方比对把它读成「本地没变、
     // 远端改了」→ 静默采纳远端，还没裁决的冲突被覆盖，而界面上那条还挂着。
-    index::global().conflict_pending_paths()
+    index::global().conflict_pending_paths(MODULE)
 }
 
 fn own_package_name(device: &str) -> String {
@@ -1471,7 +1482,15 @@ pub fn status() -> Value {
         "intervalMin": config::number("sync.intervalMin") as i64,
         "packSizeLimitMB": config::number("sync.packSizeLimitMB") as i64,
         "excludeIndex": config::bool_of("sync.excludeIndex"),
-        "conflicts": index::global().conflict_count(),
+        // 这里报**记忆自己的**待裁决数，不是四模块合计。
+        //
+        // 这个字段唯一的读者是记忆中枢仪表盘那张「需要处理」卡，文案是
+        // 「{n} 个文件两边都改过」。四模块共用队列之后合计会把它变成「记忆 + 技能
+        // 仓库」的数 —— 用户在记忆页看到 3 条，点「去裁决」进 WebDAV 同步页，
+        // 那里按模块标着「技能仓库 2 · 记忆中枢 1」，两处数字对不上，且记忆页的
+        // 数字是错的（它把技能算成了记忆）。合计与分模块各有各的读者：
+        // WebDAV 同步页读 `conflicts()` 的 `count`（合计）+ `byModule`。
+        "conflicts": index::global().conflict_count(Some(MODULE)),
         "skipped": load_skip().len(),
         "baseFiles": load_base().len(),
         "lastSyncAt": last_at,
@@ -1529,15 +1548,30 @@ pub fn devices() -> Value {
     json!({ "devices": devices, "configured": true })
 }
 
-/// 冲突列表。
+/// 冲突列表（四个模块共用一张队列）。
+///
+/// 返回里带 `byModule` 是为了让页面标题行说得出「共 3 条，其中技能仓库 2 条」，
+/// 而不是只给一个合计 —— 四模块共用之后，合计对「该去点哪个模块」没有指导意义。
 pub fn conflicts() -> Value {
+    let by_module = index::global().conflict_counts_by_module();
     json!({
         "conflicts": index::global().conflict_list(200),
-        "count": index::global().conflict_count(),
+        "count": index::global().conflict_count(None),
+        "byModule": by_module,
     })
 }
 
 /// 裁决一条冲突。`resolution` = `local` / `remote` / `ignore`。
+///
+/// ── 按模块分派（2026-11-29）────────────────────────────────
+/// 四模块共用一张 `sync_conflict` 队列之后，这里不能再假设「冲突一定是记忆的」。
+/// 记忆与技能仓库的基线位置、文件根目录、删文件语义都不一样（见
+/// `sync_modules::resolve_tree_conflict` 的注释），套错会让「保留本地」把技能
+/// 写进记忆目录。所以先看这条冲突自己的 `module`：
+///   - `memory` → 走本文件的实现；
+///   - `skills` → 交给 `sync_modules::resolve_tree_conflict`；
+///   - `usage` / `pool` → 表类通道，只有整表快照、没有逐文件三方合并，
+///     正常情况下不会产生冲突行。真出现了就只关队列并记流水，不去猜文件该写哪。
 pub fn resolve_conflict(id: i64, resolution: &str) -> Result<(), String> {
     let Some(row) = index::global().conflict_get(id) else {
         return Err("冲突记录不存在".into());
@@ -1552,7 +1586,37 @@ pub fn resolve_conflict(id: i64, resolution: &str) -> Result<(), String> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+    let module = row
+        .get("module")
+        .and_then(Value::as_str)
+        .unwrap_or(MODULE)
+        .to_string();
     let remote_hash = row.get("remoteHash").and_then(Value::as_str).map(str::to_string);
+
+    if module != MODULE {
+        let outcome = match module.as_str() {
+            "skills" => crate::server::core::sync_modules::resolve_tree_conflict(
+                &module,
+                &path,
+                resolution,
+                &device,
+                remote_hash.as_deref(),
+            ),
+            // 表类通道没有逐文件基线可写：只把队列关掉。
+            _ => Ok(()),
+        };
+        outcome?;
+        index::global().conflict_resolve(id, resolution);
+        index::global().sync_log_add_module(
+            &module,
+            &device,
+            "conflict",
+            &format!("{path} → {resolution}"),
+            true,
+        );
+        return Ok(());
+    }
+
     // 远端那一侧的体积。老记录里没有这一列（补列时是 NULL），按 0 走 ——
     // 体积只影响同步预览里显示的大小，不参与「哪边改过」的判定。
     let remote_size = row.get("remoteSize").and_then(Value::as_u64).unwrap_or(0);
@@ -1647,15 +1711,26 @@ pub fn resolve_conflict(id: i64, resolution: &str) -> Result<(), String> {
         other => return Err(format!("未知的裁决方式：{other}")),
     }
     index::global().conflict_resolve(id, resolution);
-    index::global().sync_log_add(&device, "conflict", &format!("{path} → {resolution}"), true);
+    // 裁决流水记到**这条冲突自己的模块**上：裁决技能仓库的冲突却写进记忆的
+    // 流水，筛选「记忆」时会看到一堆自己没做过的动作。走这里的一定是记忆。
+    index::global().sync_log_add_module(
+        &module,
+        &device,
+        "conflict",
+        &format!("{path} → {resolution}"),
+        true,
+    );
     Ok(())
 }
 
-/// 同步流水。
-pub fn log_entries(limit: usize) -> Value {
+/// 同步流水（四个模块共用一张表）。
+///
+/// `module` 为 `None` 时返回全部 —— 页面标题行写的是「四模块合计」，展开后
+/// 每行自己带模块标签。`byModule` 给的是分模块条数，用于筛选标签上的数字。
+pub fn log_entries(limit: usize, module: Option<&str>) -> Value {
     json!({
-        "entries": index::global().sync_log_list(limit.clamp(1, 500)),
-        "total": index::global().sync_log_count(),
+        "entries": index::global().sync_log_list(module, limit.clamp(1, 500)),
+        "total": index::global().sync_log_count(module),
     })
 }
 

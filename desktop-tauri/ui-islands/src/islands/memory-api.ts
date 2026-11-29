@@ -723,6 +723,8 @@ export type SyncStatus = {
 
 export type SyncConflict = {
   id: number
+  /** 这条冲突属于哪个模块：`usage` / `skills` / `pool` / `memory`。 */
+  module: string
   path: string
   device: string
   /**
@@ -745,6 +747,8 @@ export type SyncConflict = {
 export type SyncLogRow = {
   id: number
   at: number
+  /** 这条流水属于哪个模块；老记录补列前只有记忆，默认 `memory`。 */
+  module: string
   device: string | null
   action: string
   detail: string | null
@@ -1107,12 +1111,20 @@ export function loadSync(): Promise<SyncStatus> {
   return api('GET', '/api/memory/sync')
 }
 
-export function loadSyncConflicts(): Promise<{ conflicts: SyncConflict[]; count: number }> {
+export function loadSyncConflicts(): Promise<{
+  conflicts: SyncConflict[]
+  count: number
+  /** 分模块待裁决条数；没有 pending 的模块不在表里。 */
+  byModule: Record<string, number>
+}> {
   return api('GET', '/api/memory/sync/conflicts')
 }
 
-export function loadSyncLog(limit = 100): Promise<{ entries: SyncLogRow[]; total: number }> {
-  return api('GET', `/api/memory/sync/log${query({ limit })}`)
+export function loadSyncLog(
+  limit = 100,
+  module?: string,
+): Promise<{ entries: SyncLogRow[]; total: number }> {
+  return api('GET', `/api/memory/sync/log${query({ limit, module })}`)
 }
 
 export function loadSyncPreview(): Promise<{ device: string; createdAt: number; files: { path: string; hash: string; size: number }[] }> {

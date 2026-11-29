@@ -1236,7 +1236,17 @@ pub async fn post_sync_conflict(State(_state): State<ServerState>, body: Bytes) 
 }
 
 pub async fn get_sync_log(State(_state): State<ServerState>, Query(params): Query<HashMap<String, String>>) -> Response {
-    ok_json(memory::sync::log_entries(number(&params, "limit").unwrap_or(100)))
+    // `module` 可选：不传 = 四模块合计（页面标题行），传了 = 只看那一条通道。
+    // 认不出模块名时按「全部」处理而不是报错：筛选条件来自 URL，旧前端或手改
+    // 的链接不该让整张卡变成错误框。
+    let module = params
+        .get("module")
+        .map(String::as_str)
+        .filter(|module| !module.is_empty() && *module != "all");
+    ok_json(memory::sync::log_entries(
+        number(&params, "limit").unwrap_or(100),
+        module,
+    ))
 }
 
 /// 同步预览：本地会打进包的文件清单（不含内容）。
