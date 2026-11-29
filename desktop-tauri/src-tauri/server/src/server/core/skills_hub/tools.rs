@@ -187,6 +187,19 @@ pub fn default_config() -> Value {
             "dailyCheck": true,
             "dailyCheckTime": "09:00",
             "dailyCheckAutoMount": true,
+            // ── 自动分发（2026-11-29，对齐 AgentHub 的 watch 模式）──────────
+            //
+            // AgentHub 有个后台感知线程：每 15 秒快照各渠道目录，连续两拍稳定
+            // 且变了就自动收纳 + 挂载（零冲突才动，有冲突只托盘提醒）。它做的事
+            // 正是「新电脑同步完，技能自动挂到各渠道」那道缺口 —— 但**触发源只能
+            // 是渠道目录变化**，因为 WebDAV 往中央库拉文件不会改任何渠道目录。
+            //
+            // 所以这里补的是「同步之后那一下」：`sync_modules::run_tree` 结束后
+            // 若本机存在「中央库有目录但台账没登记」的技能，就自动纳管并分发。
+            // 与 AgentHub 的差别只有触发源，动作语义保持一致（冲突不替人裁决）。
+            "autoDispatch": true,
+            // 与 `watch.intervalSeconds` 同口径：15~600 秒，默认 15。
+            "autoDispatchInterval": 15,
         },
     })
 }
@@ -298,10 +311,25 @@ pub fn load_config() -> Value {
             } else {
                 "09:00".to_string()
             };
+            let auto_dispatch = schedule
+                .get("autoDispatch")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            // 与 AgentHub 的 `watch.intervalSeconds` 同一区间：小于 5 秒等于
+            // 每拍都全量扫目录（108 个技能约 65ms，5 秒一次已经吃满 CPU 的一个
+            // 百分点），大于 600 秒则「自动」名不副实。
+            let interval = clamp_int(
+                schedule.get("autoDispatchInterval"),
+                15,
+                5,
+                600,
+            );
             config["schedule"] = json!({
                 "dailyCheck": daily_check,
                 "dailyCheckTime": time_text,
                 "dailyCheckAutoMount": auto_mount,
+                "autoDispatch": auto_dispatch,
+                "autoDispatchInterval": interval,
             });
         }
     }

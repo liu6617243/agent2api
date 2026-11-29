@@ -495,6 +495,148 @@ fn tree_index(root: &Path) -> Result<TreeIndex, String> {
     Ok(read_index(root)?.0)
 }
 
+// ── 台账进包：构造与合并 ─────────────────────────────────────
+
+/// 本机台账 → 包内台账。
+///
+/// 只挑「跨设备有意义」的字段：`mounts` / `health` 里是本机绝对路径，传过去
+/// 只会让另一台机器把 A 机的链接当成自己的（AgentHub `:245` 同一条结论）。
+///
+/// 只保留**目录确实存在**的条目：技能被手动删了但台账残留时，推出去会让别的
+/// 设备记一条打不开的技能。
+fn build_ledger(device: &str, index: &TreeIndex) -> PackLedger {
+    let manifest = skills_hub::load_manifest();
+    let mut skills: BTreeMap<String, PackLedgerEntry> = BTreeMap::new();
+    if let Some(map) = manifest.get("skills").and_then(Value::as_object) {
+        for (name, entry) in map {
+            // 目录里有没有 `name/SKILL.md`（不比对顶层目录名：技能目录内一层
+            // 可能有子目录，顶层出现 `name/` 就说明真身还在）
+            let present = index.keys().any(|path| {
+                path.strip_prefix(name.as_str())
+                    .map(|rest| rest.starts_with('/'))
+                    .unwrap_or(false)
+            });
+            if !present {
+                continue;
+            }
+            skills.insert(
+                name.clone(),
+                PackLedgerEntry {
+                    skill_name: entry
+                        .get("skillName")
+                        .and_then(Value::as_str)
+                        .unwrap_or(name)
+                        .to_string(),
+                    description: entry
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    version: entry
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    tree_hash: entry
+                        .get("treeHash")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    sources: entry
+                        .get("sources")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+            );
+        }
+    }
+    let deleted = manifest
+        .get("deleted")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect::<BTreeMap<String, Value>>()
+        })
+        .unwrap_or_default();
+    PackLedger {
+        device: device.to_string(),
+        created_at: logging::now_ms(),
+        skills,
+        deleted,
+    }
+}
+
+/// 远端台账并进本机台账，返回补进来的条数。
+///
+/// ── 为什么不覆盖已有条目 ────────────────────────────────────
+/// 本机条目带着 `mounts`（哪些渠道已挂、哪个被用户手动停用）。远端条目一律
+/// `mounts: []`，盖上去等于把用户挂好的渠道全摘掉。所以这里是「只补不改」，
+/// 与 `reconcile_mounts` 的「只补不删」同一取向。
+///
+/// ── 为什么还要根目录参数 ────────────────────────────────────
+/// 远端台账可能是几轮之前的，那台机器删掉的技能在包里已无文件。只按台账补，
+/// 会得到一条「列表里有、点开是空」的鬼技能。所以补之前先看 `root/<name>`
+/// 是不是真目录。
+fn merge_ledger(remote: &PackLedger, root: &Path) -> usize {
+    let mut manifest = skills_hub::load_manifest();
+    let known = manifest
+        .get("skills")
+        .and_then(Value::as_object)
+        .map(|map| map.keys().cloned().collect::<BTreeSet<String>>())
+        .unwrap_or_default();
+    let tombstones = manifest
+        .get("deleted")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut added = 0usize;
+    for (name, entry) in &remote.skills {
+        if known.contains(name) {
+            continue;
+        }
+        // 本机立过墓碑（用户主动删过）→ 不因为远端还在就复活它
+        if tombstones.contains_key(name) {
+            continue;
+        }
+        let dir = root.join(name);
+        if !dir.is_dir() {
+            continue;
+        }
+        let record = json!({
+            "name": name,
+            "skillName": if entry.skill_name.is_empty() { name.as_str() } else { entry.skill_name.as_str() },
+            "description": entry.description,
+            "version": entry.version,
+            "treeHash": entry.tree_hash,
+            "sources": entry.sources,
+            "mounts": [],
+            "mergeHistory": [{
+                "at": skills_hub::now_iso(),
+                "action": "ledger-import",
+                "detail": format!("从设备 {} 的同步包补入台账", remote.device),
+            }],
+        });
+        if let Some(map) = manifest.get_mut("skills").and_then(Value::as_object_mut) {
+            map.insert(name.clone(), record);
+        }
+        added += 1;
+    }
+    if added > 0 {
+        if let Err(error) = skills_hub::save_manifest(&manifest) {
+            logging::log(
+                "[SyncModule]",
+                &format!("⚠️ 台账合并写盘失败（{added} 条未落库）：{error}"),
+            );
+            return 0;
+        }
+        // 台账变了 → 规划缓存必须清，否则页面还按旧台账算「中央未登记」
+        skills_hub::invalidate();
+    }
+    added
+}
+
 /// 同步包里的清单（与记忆同步包同形：路径 → hash/size）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PackManifest {
@@ -505,17 +647,66 @@ struct PackManifest {
     files: BTreeMap<String, PackEntry>,
 }
 
+/// ── 台账也进包（2026-11-29）──────────────────────────────────
+///
+/// 早先只传技能树，不传台账。新电脑同步完磁盘上有 108 个技能目录，但
+/// `manifest.json` 是空的 —— `visibleSkills = 扫描 ∪ 台账`，渠道里又还没挂载，
+/// 于是技能库显示 0 个，全部落进「中央未登记」，要先点一次「一键处理」才看得见。
+///
+/// AgentHub 的做法是同步包里带台账、只把 `mounts` 抹掉（挂载是纯本机概念）。
+/// 这里对齐它，但**文件名必须换**：包内的 `manifest.json` 已经被「路径 → hash」
+/// 的文件清单占用了，同名会解析成脏清单并静默丢掉台账。所以叫
+/// `skills-ledger.json`，且 `unpack_tree` 明确把它从 `files` 里剔除（否则它会
+/// 被当成技能文件写到 `<技能根>/skills-ledger.json`）。
+const LEDGER_ENTRY: &str = "skills-ledger.json";
+
+/// 同步包内台账的形状。只带「跨设备有意义」的字段：来源与变更历史；
+/// `mounts` / `health` 一律不带 —— 它们含本机绝对路径，传过去只会让另一台
+/// 机器把 A 机的链接当成自己的。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PackLedgerEntry {
+    #[serde(default)]
+    skill_name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    tree_hash: String,
+    #[serde(default)]
+    sources: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PackLedger {
+    device: String,
+    #[serde(default)]
+    created_at: i64,
+    /// 技能名 → 条目
+    skills: BTreeMap<String, PackLedgerEntry>,
+    /// 墓碑：其他设备删过的，本机也不该再收纳回来
+    #[serde(default)]
+    deleted: BTreeMap<String, Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PackEntry {
     hash: String,
     size: u64,
 }
 
-fn pack_tree(manifest: &PackManifest, files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+fn pack_tree(
+    manifest: &PackManifest,
+    ledger: &PackLedger,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
     let encoder = GzEncoder::new(Vec::new(), Compression::default());
     let mut builder = Builder::new(encoder);
     let text = serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
     append(&mut builder, "manifest.json", &text)?;
+    // 台账紧跟着清单写：解包时两者都在包头，读的人一眼能看出包里有两个 JSON。
+    let ledger_text = serde_json::to_vec_pretty(ledger).map_err(|error| error.to_string())?;
+    append(&mut builder, LEDGER_ENTRY, &ledger_text)?;
     for (path, bytes) in files {
         append(&mut builder, path, bytes)?;
     }
@@ -534,11 +725,14 @@ fn append<W: Write>(builder: &mut Builder<W>, path: &str, bytes: &[u8]) -> Resul
         .map_err(|error| format!("写入 {path} 失败：{error}"))
 }
 
-fn unpack_tree(bytes: &[u8]) -> Result<(PackManifest, BTreeMap<String, Vec<u8>>), String> {
+fn unpack_tree(
+    bytes: &[u8],
+) -> Result<(PackManifest, Option<PackLedger>, BTreeMap<String, Vec<u8>>), String> {
     let decoder = GzDecoder::new(bytes);
     let mut archive = Archive::new(decoder);
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut manifest: Option<PackManifest> = None;
+    let mut ledger: Option<PackLedger> = None;
     let entries = archive
         .entries()
         .map_err(|error| format!("读取同步包失败：{error}"))?;
@@ -561,10 +755,14 @@ fn unpack_tree(bytes: &[u8]) -> Result<(PackManifest, BTreeMap<String, Vec<u8>>)
             manifest = serde_json::from_slice(&buffer).ok();
             continue;
         }
+        if path == LEDGER_ENTRY {
+            ledger = serde_json::from_slice(&buffer).ok();
+            continue;
+        }
         files.insert(path, buffer);
     }
     let manifest = manifest.ok_or_else(|| "同步包缺少 manifest.json".to_string())?;
-    Ok((manifest, files))
+    Ok((manifest, ledger, files))
 }
 
 struct TreeMerge {
@@ -788,8 +986,13 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
     let dir_url = module_dir_url(&endpoint, &root_name)?;
 
     let root = skills_hub::skills_dir();
+    // 新电脑第一次同步时技能目录还不存在。早先这里直接报错返回，等于「同步
+    // 这一步在新机器上永远走不通」，用户必须先去别处手动建空目录 —— 而技能
+    // 仓库页根本没有「建目录」的入口。改成就地建出来：下载分支本来就要往这里
+    // 写文件，先建空目录不改变语义，只是把「必须先手动做的那一步」去掉。
     if !root.is_dir() {
-        return Err(format!("{label}目录不存在：{}", root.display()));
+        std::fs::create_dir_all(&root)
+            .map_err(|error| format!("{label}目录创建失败：{}（{error}）", root.display()))?;
     }
     let device = memory::store::device_id();
     let base = load_base(id);
@@ -824,6 +1027,9 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
     let mut remote_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     // 路径 → 它来自哪个包的修改时刻（用来在重复路径之间取最新）
     let mut remote_at: BTreeMap<String, i64> = BTreeMap::new();
+    // 远端台账（取自最新的那个包）+ 它的时刻（判「哪个包的台账更新」）
+    let mut remote_ledger: Option<PackLedger> = None;
+    let mut ledger_at: Option<i64> = None;
     // 本轮参与的包：只要有一个包解不开，就不该拿「不完整的远端视图」去删本机
     let mut packs_read = 0usize;
 
@@ -837,7 +1043,7 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
             Some(bytes) => bytes,
             None => continue,
         };
-        let (manifest, files) = match unpack_tree(&bytes) {
+        let (manifest, pack_ledger, files) = match unpack_tree(&bytes) {
             Ok(pair) => pair,
             Err(error) => {
                 logging::log("[SyncModule]", &format!("⚠️ {label} 解包 {name} 失败：{error}"));
@@ -863,6 +1069,15 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
             remote_view.insert(path.clone(), entry.clone());
             if let Some(content) = files.get(path) {
                 remote_files.insert(path.clone(), content.clone());
+            }
+        }
+        // 台账：只在「文件清单来自最新那个包」时采纳，避免旧包把新台账盖回去。
+        // 判据不是包名而是 `modified` —— 记下当前 `remote_ledger` 来自哪个时刻。
+        if let Some(ledger) = pack_ledger {
+            let newer = ledger_at.is_none_or(|at| modified >= at);
+            if newer {
+                ledger_at = Some(modified);
+                remote_ledger = Some(ledger);
             }
         }
     }
@@ -915,6 +1130,23 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
         conflict_paths.extend(merged.conflicts.iter().cloned());
     }
 
+    // ── 合并远端台账（必须在算 `index` 之前）────────────────────
+    //
+    // 顺序很关键：先把远端台账并进本机台账。并完之后上行读树，`index` 不含
+    // 刚补进来的条目 —— 不会把「只有台账没有文件」的鬼条目推出去。
+    //
+    // 只并「远端有、本机台账没有」的条目。本机已有的条目**一律不动**：它带着
+    // 本机的 `mounts` 与 `mergeHistory`，被远端的空 `mounts` 盖掉就等于把用户
+    // 已经挂好的渠道全摘了 —— 那正是 AgentHub 要在 `:704` 显式写 `mounts: []`
+    // 的原因（它没有「本机已有」这一支，只能全抹）。
+    //
+    // 同时要求技能目录真的存在（`root/<name>` 是目录）：远端台账可能有条目
+    // 而文件没传全（上传中断的旧包），凭空记一条会让技能库多出打不开的行。
+    let ledger_merged = match &remote_ledger {
+        Some(remote) => merge_ledger(remote, &root),
+        None => 0,
+    };
+
     // ── 上行 ──
     // `read_index` 一次读到位：hash 与包内字节出自同一次读取，manifest 与内容
     // 不可能互相矛盾（理由见 `walk_tree` 的注释）。
@@ -936,7 +1168,8 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
             })
             .collect(),
     };
-    let packed = pack_tree(&manifest, &contents)?;
+    let ledger = build_ledger(&device, &index);
+    let packed = pack_tree(&manifest, &ledger, &contents)?;
     let packed_len = packed.len();
     let pack_url = format!("{dir_url}{}", own_pack_name(&device));
     block_on(webdav::put_bytes(&pack_url, &endpoint.auth, packed, "application/gzip", ""))??;
@@ -980,6 +1213,7 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
         "conflicts": conflict_paths.len(),
         "files": index.len(),
         "bytes": packed_len,
+        "ledgerMerged": ledger_merged,
         "root": root_name,
         "localDir": root.to_string_lossy(),
     });
@@ -1003,7 +1237,7 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
         &device,
         "push",
         &format!(
-            "下行 {pulled} 个 / 删除 {deleted} 个 / 冲突 {} 个 / 上传 {packed_len} 字节",
+            "下行 {pulled} 个 / 删除 {deleted} 个 / 冲突 {} 个 / 补台账 {ledger_merged} 条 / 上传 {packed_len} 字节",
             conflict_paths.len()
         ),
         true,

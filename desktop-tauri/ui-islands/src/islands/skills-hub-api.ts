@@ -65,6 +65,14 @@ export type ToolRow = {
 export type Overview = {
   hubDir: string
   skillsDir: string
+  /**
+   * 仓库根 = 技能真身目录的上一层。页头芯片显示它。
+   *
+   * 非共用时等于 `hubDir`（`skills/` 是它的子目录）；共用 AgentHub 真身时等于
+   * `~/.agent_skills` —— 与 AgentHub 芯片显示的路径一致。不要拿 `hubDir` 顶替：
+   * 共用时那个目录里没有技能。
+   */
+  repoRoot: string
   /** 台账里登记了几个技能 */
   manifestCount: number
   /** 中央真身目录里有几个（只数 `skills/` 下的真实目录，不含链接；没收纳过就是 0） */
@@ -277,6 +285,15 @@ export type HubConfig = {
     dailyCheckTime: string
     /** 巡检时顺手重建失效挂载 / 纳管无冲突孤儿 */
     dailyCheckAutoMount: boolean
+    /**
+     * 自动分发：中央库出现「台账未登记」的技能并稳定两拍后，自动纳管并挂载到各渠道。
+     *
+     * 它补的是「WebDAV 同步完不会自动挂载」那道缺口 —— 每日巡检管「修失效」，
+     * 这条管「收新货」。默认开。
+     */
+    autoDispatch: boolean
+    /** 自动分发的判定间隔（秒，5~600，默认 15） */
+    autoDispatchInterval: number
   }
 }
 
@@ -502,13 +519,25 @@ export function adoptAllSkills(): Promise<{ adopted: number; names: string[]; sk
 
 /**
  * 一键处理：解除外部登记 + 重建真失效挂载 + 纳管中央未登记，一次做完。冲突与孤儿不在此列。
- *
  * **仪表盘已不调用**（2026-11-28 按 AgentHub 去掉跨类「一键处理」总按钮：分类
  * 不同，动作也不该挤在一个按钮里）。现在走的是「失效挂载 → 卡上的一键修复」
  * +「外链 / 未登记 → 逐条动作」。包装保留原因同 `adoptAllSkills`。
  */
 export function resolveAll(): Promise<{ unregistered: { removed: number }; repair: { repaired: number; failed: RepairFailure[] }; adopt: { adopted: number; skipped: { name: string; reason: string }[] }; message: string }> {
   return api('POST', `${BASE}/resolve-all`, {})
+}
+
+/**
+ * 在文件管理器里打开仓库目录（仪表盘页头那个路径芯片）。
+ *
+ * `which` 只认 `root` / `skills` / `hub`，不收任意路径 —— 与后端
+ * `skills_hub::reveal` 同一条理由：这个端点是「替用户起一个进程」，不能变成
+ * 通用入口。`root` 是仓库根（芯片显示的就是它），`skills` 是真身目录本身。
+ */
+export function revealDir(
+  which: 'root' | 'skills' | 'hub',
+): Promise<{ which: string; opened: string }> {
+  return api('POST', `${BASE}/reveal`, { which })
 }
 
 export function loadReports(limit = 20): Promise<{ items: ReportRow[] }> {

@@ -402,19 +402,43 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
       <div className='sk-dash'>
         {/* ── 页头：标题 + 中央路径芯片 + 三个动作 ──
             AgentHub 把中央仓库路径做成标题右侧的胶囊，而不是单独一行副标题 ——
-            一行头只放「这是什么 + 在哪」，视线不用上下跳。这里照排。 */}
+            一行头只放「这是什么 + 在哪」，视线不用上下跳。这里照排。
+
+            ── 芯片画「仓库根」，且可点（2026-11-29）──
+            AgentHub 那边一个路径同时扮演两个角色（`~/.agent_skills` 下面既有
+            `skills/` 也有 `manifest.json`），芯片显示的就是这个**根**，点一下在
+            文件管理器里打开它。这里必须逐字对齐同一粒度：
+              · 显示 `skillsDir`（…\skills）→ 比 AgentHub 多一层，用户对照两边的
+                芯片会以为不是一个东西；
+              · 显示 `hubDir`（<数据目录>\skills-hub）→ 共用 Agent2API 那边只有
+                `manifest.json` / `.trash` / `reports`，以及 2 个历史遗留目录，
+                点开看不到那 106 个技能；
+              · 显示 `repoRoot`（= `skillsDir` 的父目录）→ 共用时正好是
+                `C:\Users\<user>\.agent_skills`，与 AgentHub 芯片完全一致，点开
+                顺着就能看到 `skills/` 与台账。
+            结论由服务端给（`store::repo_root()`），前端不拼路径 —— 分隔符与
+            「配置的 `skillsDir` 本身可能已是仓库根」这两种形态在前端判不准。 */}
         <div className='sk-dash-head'>
           <div className='sk-dash-head-copy'>
             <div className='sk-dash-title-row'>
               <span className='sk-dash-title'>{t('技能仓库 · 仪表盘')}</span>
-              <span className='sk-dash-pill' title={data.hubDir}>
+              <button
+                type='button'
+                className='sk-dash-pill'
+                title={t('点击在文件管理器中打开 {root}', { root: data.repoRoot })}
+                onClick={() => {
+                  void s.revealDir('root').catch(error => {
+                    toast(t('打开文件夹失败：{error}', { error: errorText(error) }), 'err')
+                  })
+                }}
+              >
                 <svg viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.8' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
                   <rect x='3' y='4' width='18' height='7' rx='2' />
                   <rect x='3' y='13' width='18' height='7' rx='2' />
                   <path d='M7 7.5h.01M7 16.5h.01' />
                 </svg>
-                <code>{data.hubDir}</code>
-              </span>
+                <code>{data.repoRoot || data.hubDir}</code>
+              </button>
             </div>
           </div>
           <div className='sk-dash-head-actions'>

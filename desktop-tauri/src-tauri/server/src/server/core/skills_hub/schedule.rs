@@ -229,6 +229,211 @@ pub fn spawn() {
     });
 }
 
+// ── 自动分发：AgentHub 的 watch 模式 ─────────────────────────
+
+/// 一次自动分发的判定与执行。
+///
+/// ── 它补的是哪道缺口 ────────────────────────────────────────
+/// AgentHub 有 `watch.cjs`：15 秒快照各渠道目录（连续两拍一致才动），零冲突就
+/// 自动 `executeSync`（收纳 + 挂载），有冲突只提醒。它的触发源是**渠道目录变化**。
+/// 而 WebDAV 把技能拉进中央库**不会改任何渠道目录** —— 所以换了新电脑、同步完
+/// 一百个技能，两家的 watch 都不会启动。Agent2API 这边更差一步：同步包原先连
+/// 台账都不带，技能全部落进「中央未登记」。
+///
+/// 台账进包（`sync_modules`）解决了「列表里看不见」；这个线程解决「看得见但
+/// 没挂上」。判据是「中央库里有目录、台账里没登记」—— 那是**明确需要动作**的
+/// 状态，且 `adopt_all` + `execute` 都是幂等的，重复跑不会产生副作用。
+///
+/// ── 为什么带着 30 秒静默期 ─────────────────────────────────
+/// 同步是分几步完成的（下行 → 落盘 → 上行），中间任何一刻去看都会看到「一半
+/// 的技能已落地」。若那时就分发，会把第一批挂上、第二批留到下一拍 —— 用户看到
+/// 的是「挂载数一会儿一个变」。所以要求「连续两拍（≈ 30 秒）都没有新增未登记」
+/// 才动手，与 AgentHub「快照连续两拍稳定」同一条理由。
+fn auto_dispatch_tick(config: &Value, now: i64) -> Option<Value> {
+    let schedule = config.get("schedule");
+    let enabled = schedule
+        .and_then(|value| value.get("autoDispatch"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if !enabled {
+        clear_pending();
+        return None;
+    }
+
+    // 未登记数：中央库有目录、台账没记为 0 → 无需动作。
+    //
+    // 只读 `plan` 的规划结果不走 `overview()`：后者还要算渠道矩阵、挂载健康、
+    // 报告列表，而这条线程 15 秒一次。`pending_hub_extra()` 是同一份 `hub_extra`
+    // 的轻量入口（见 `plan::hub_extra`）。
+    let pending = super::pending_hub_extra();
+    if pending.is_empty() {
+        clear_pending();
+        return None;
+    }
+
+    // 连续两拍同一批才算稳定：`pending_sig` 记上一拍的「名字集合 + 计数」。
+    let sig = format!("{}:{}", pending.len(), pending.join("\u{1}"));
+    // 这一批刚试过、一个都没纳管成功，且还没过冷却期 → 不上手。判据放在稳定
+    // 判定之前：冷却期内连「记签名」都不必做，否则每拍都要写一次 kv。
+    if in_stuck_cooldown(now, &sig) {
+        return None;
+    }
+    let previous = crate::server::access::kv_get(PENDING_KEY);
+    if previous.as_deref() != Some(sig.as_str()) {
+        crate::server::access::kv_put(PENDING_KEY, &sig);
+        return None;
+    }
+
+    // 稳定了 —— 纳管 + 分发。有冲突时 `execute` 自己不落挂载，只记冲突，
+    // 与 AgentHub「有冲突绝不替人裁决」一致。
+    //
+    // ── 为什么「纳管 0 个」要记一次冷却 ────────────────────────
+    // 判据是「中央库有目录、台账没登记」。纳管全失败时（所有未登记项都是链接、
+    // 或者同名目录里没有 SKILL.md）这个判据下一拍**仍然成立**，签名一模一样 →
+    // 又是「连续两拍稳定」→ 再纳管一遍。这条线程 15 秒一拍，等于每 15 秒扫一遍
+    // 中央目录并尝试写台账，永远不停。用户看不到任何变化，日志却会刷满。
+    //
+    // 所以：一条都没纳管成功 = 这批是「纳管也解决不了」的，记下签名与时刻，
+    // 冷却期（10 分钟）内不再对同一批重试。签名变了（用户真放了新技能进来、
+    // 或把那几个链接改成了真身）就立刻恢复。
+    let adopted_count = adopted
+        .get("adopted")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if adopted_count == 0 {
+        crate::server::access::kv_put(STUCK_KEY, &format!("{now}\u{1}{sig}"));
+        crate::server::access::kv_put(PENDING_KEY, "");
+        return Some(json!({
+            "at": now,
+            "pending": pending.len(),
+            "adopted": 0,
+            "stuck": true,
+            "dispatched": json!({}),
+            "conflicts": 0,
+        }));
+    }
+    let dispatched = super::sync_now();
+    crate::server::access::kv_put(PENDING_KEY, "");
+    Some(json!({
+        "at": now,
+        "pending": pending.len(),
+        "adopted": adopted_count,
+        "stuck": false,
+        "dispatched": dispatched.get("summary").cloned().unwrap_or(json!({})),
+        "conflicts": dispatched.get("conflicts").cloned().unwrap_or(json!(0)),
+    }))
+}
+
+/// 上一拍看到的未登记技能集合。存 kv 而不是内存：桌面壳重启后端后，
+/// 「连续两拍」不能因为进程重启就当成第一次（那会让一次重启把半份结果分发出去）。
+const PENDING_KEY: &str = "skillsHubAutoDispatchPending";
+
+/// 「纳管不动」的那一批：`<时刻>\u{1}<签名>`。冷却期见 `STUCK_COOLDOWN_MS`。
+const STUCK_KEY: &str = "skillsHubAutoDispatchStuck";
+
+/// 纳管 0 个之后的冷却时长。取 10 分钟：短到用户手动改完文件不用等太久，
+/// 长到不会变成每个 15 秒一拍的空转。
+const STUCK_COOLDOWN_MS: i64 = 10 * 60 * 1000;
+
+/// 这一批是不是刚试过、还没过冷却期。
+fn in_stuck_cooldown(now: i64, sig: &str) -> bool {
+    match crate::server::access::kv_get(STUCK_KEY) {
+        Some(text) => stuck_cooling(&text, now, sig),
+        None => false,
+    }
+}
+
+/// 纯判定：`stored` 是 `STUCK_KEY` 里的原文。抽出来是为了能单测 —— 直接测
+/// `in_stuck_cooldown` 要建一个真 sqlite。
+fn stuck_cooling(stored: &str, now: i64, sig: &str) -> bool {
+    let mut parts = stored.splitn(2, '\u{1}');
+    let at = parts
+        .next()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .unwrap_or(0);
+    let saved = parts.next().unwrap_or("");
+    // 签名不同 = 那批已经变了（用户换了内容 / 放了新技能），立刻恢复检查
+    saved == sig && now.saturating_sub(at) < STUCK_COOLDOWN_MS
+}
+
+fn clear_pending() {
+    // 只在确实留着上一拍签名时才写。这条线程 15 秒一拍，而「没有未登记技能」
+    // 是绝大多数时候的状态 —— 无条件 `kv_put("")` 会变成一条定时写 sqlite 的
+    // 空转，每拍一次事务、且永远写同样的值。
+    match crate::server::access::kv_get(PENDING_KEY) {
+        Some(text) if !text.is_empty() => crate::server::access::kv_put(PENDING_KEY, ""),
+        _ => {}
+    }
+}
+
+/// 起自动分发线程。与 `spawn` 同一条「重复调用只跑一轮」纪律。
+pub fn spawn_dispatch() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    crate::spawn_task(async move {
+        // 固定 15 秒一拍：配置里的 `autoDispatchInterval` 是**判定间隔**，
+        // 轮询本身固定 15 秒，这样改配置最多 15 秒生效，不用重建定时器。
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            let config = tools::load_config();
+            let interval = config
+                .get("schedule")
+                .and_then(|value| value.get("autoDispatchInterval"))
+                .and_then(Value::as_i64)
+                .unwrap_or(15)
+                .clamp(5, 600);
+            if interval > 15 {
+                // 用户把间隔调大：跳过中间几拍，等价于「每 interval 秒看一次」。
+                // 用 ticks 计数而不是另起定时器 —— 少一条生命周期要管。
+                let now = crate::server::logging::now_ms();
+                let last = crate::server::access::kv_get(LAST_DISPATCH_KEY)
+                    .and_then(|text| text.trim().parse::<i64>().ok())
+                    .unwrap_or(0);
+                if now - last < interval * 1000 {
+                    continue;
+                }
+                crate::server::access::kv_put(LAST_DISPATCH_KEY, &now.to_string());
+            }
+            let now = crate::server::logging::now_ms();
+            if let Some(result) = auto_dispatch_tick(&config, now) {
+                invalidate();
+                let pending = result.get("pending").and_then(Value::as_u64).unwrap_or(0);
+                let adopted = result.get("adopted").and_then(Value::as_u64).unwrap_or(0);
+                let conflicts = result.get("conflicts").and_then(Value::as_u64).unwrap_or(0);
+                let stuck = result.get("stuck").and_then(Value::as_bool).unwrap_or(false);
+                // 纳管 0 个时不能报「自动分发完成」—— 什么都没发生，日志里写
+                // 「完成」会让人以为那批技能已经在各渠道里了。这里明说这一批
+                // 纳管不了、进冷却，需要人看（多半是链接或目录缺 SKILL.md）。
+                if stuck {
+                    crate::server::logging::log(
+                        "[SkillsHub]",
+                        &format!(
+                            "自动分发跳过：未登记 {pending} 个，纳管 0 个（这批不是可纳管的真身目录），10 分钟内不再重试"
+                        ),
+                    );
+                    continue;
+                }
+                crate::server::logging::log(
+                    "[SkillsHub]",
+                    &format!(
+                        "自动分发完成：未登记 {pending} 个 → 纳管 {adopted} 个，冲突 {conflicts} 条{}",
+                        if conflicts > 0 { "（冲突需人工裁决，未自动覆盖）" } else { "" }
+                    ),
+                );
+            }
+        }
+    });
+}
+
+/// 上一次真正执行自动分发检查的时刻（间隔调大时用）。
+const LAST_DISPATCH_KEY: &str = "skillsHubAutoDispatchAt";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +531,70 @@ mod tests {
             "today_at 不能漂到别的日期"
         );
         assert_eq!(at_dt.format("%H:%M").to_string(), "09:00");
+    }
+
+    // ── 自动分发的「纳管不动」冷却 ──────────────────────────────
+    //
+    // 这一组守的是「纳管 0 个时不能每 15 秒重试一遍」：判据（中央有目录、台账
+    // 没登记）在一批纳管不动的技能上**永久成立**，没有冷却就是一条永不停止的
+    // 空转线程。三条断言分别对「冷却内」「冷却外」「签名变了」三个分支。
+
+    fn stuck_text(at: i64, sig: &str) -> String {
+        format!("{at}\u{1}{sig}")
+    }
+
+    /// 同一批、10 分钟内 → 冷却中，不重试。
+    #[test]
+    fn stuck_within_cooldown() {
+        let sig = "3:a\u{1}b\u{1}c";
+        let at = 1_700_000_000_000;
+        assert!(
+            stuck_cooling(&stuck_text(at, sig), at + 60_000, sig),
+            "1 分钟后还在冷却期，必须跳过"
+        );
+        assert!(
+            stuck_cooling(&stuck_text(at, sig), at + STUCK_COOLDOWN_MS - 1, sig),
+            "冷却期最后一毫秒仍在冷却"
+        );
+    }
+
+    /// 同一批、冷却期满 → 恢复重试（用户可能已经修好了）。
+    #[test]
+    fn stuck_cooldown_expires() {
+        let sig = "3:a\u{1}b\u{1}c";
+        let at = 1_700_000_000_000;
+        assert!(
+            !stuck_cooling(&stuck_text(at, sig), at + STUCK_COOLDOWN_MS, sig),
+            "冷却期满必须允许再试一次"
+        );
+    }
+
+    /// 签名变了 → 立刻恢复，哪怕只过了 1 秒。否则用户放了新技能进来要白等
+    /// 10 分钟才被发现。
+    #[test]
+    fn stuck_signature_change_resets() {
+        let at = 1_700_000_000_000;
+        let stored = stuck_text(at, "3:a\u{1}b\u{1}c");
+        assert!(
+            !stuck_cooling(&stored, at + 1_000, "4:a\u{1}b\u{1}c\u{1}d"),
+            "集合变了就是新的一批，不能被旧冷却挡住"
+        );
+    }
+
+    /// 时钟回拨（`now < at`）不能把冷却期算成负数而永久拦住。
+    #[test]
+    fn stuck_clock_rewind_does_not_lock() {
+        let sig = "1:x";
+        let at = 1_700_000_000_000;
+        // saturating_sub → 0，0 < 冷却时长 → 仍在冷却；关键是**不能 panic**，
+        // 也不能因为负数比较得出「永远在冷却」以外的怪结果。
+        assert!(stuck_cooling(&stuck_text(at, sig), at - 5_000, sig));
+    }
+
+    /// 空值 / 脏值不该被当成「有冷却」—— 否则一次写坏会让功能永久失效。
+    #[test]
+    fn stuck_garbage_is_not_cooling() {
+        assert!(!stuck_cooling("", 1_700_000_000_000, "1:x"));
+        assert!(!stuck_cooling("not-a-number\u{1}1:x", 1_700_000_000_000, "1:x"));
     }
 }

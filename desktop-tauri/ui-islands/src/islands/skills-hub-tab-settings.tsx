@@ -550,6 +550,49 @@ function Settings({ onChanged }: Props): React.ReactElement {
                   </div>
                 </div>
 
+                <div className='sk-field'>
+                  <div className='sk-field-copy'>
+                    <div className='sk-field-label'>{t('同步后自动分发到各渠道')}</div>
+                    <div className='sk-field-hint'>
+                      {t('中央仓库出现台账未登记的技能（例如 WebDAV 刚从别的电脑拉下来）并稳定两拍后，自动纳管并挂载；有冲突时不替你裁决')}
+                    </div>
+                  </div>
+                  <div className='sk-field-control'>
+                    <Switch
+                      checked={cfg.schedule.autoDispatch}
+                      onCheckedChange={next => edit({ schedule: { ...cfg.schedule, autoDispatch: next } })}
+                    />
+                  </div>
+                </div>
+
+                <div className='sk-field'>
+                  <div className='sk-field-copy'>
+                    <div className='sk-field-label'>{t('自动分发检查间隔')}</div>
+                    <div className='sk-field-hint'>
+                      {t('单位秒，5~600。数值越小越早发现新技能，磁盘开销随技能数增长（默认 15 秒）')}
+                    </div>
+                  </div>
+                  <div className='sk-field-control'>
+                    <input
+                      className='sk-input sk-input-num'
+                      type='number'
+                      min={5}
+                      max={600}
+                      step={5}
+                      disabled={!cfg.schedule.autoDispatch}
+                      value={cfg.schedule.autoDispatchInterval}
+                      onChange={event =>
+                        edit({
+                          schedule: {
+                            ...cfg.schedule,
+                            autoDispatchInterval: Number(event.target.value) || 15,
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
                 {/* 上次巡检结论。没跑过就不画这一条 —— 画一个「尚未运行」的空盒子
                     比不画更让人怀疑功能坏了。 */}
                 {check.data?.last ? (

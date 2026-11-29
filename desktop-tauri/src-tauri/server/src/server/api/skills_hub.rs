@@ -30,6 +30,7 @@
 //! POST /api/skills-hub/mount/toggle   切换一处挂载（{name, tool, enabled}）
 //! POST /api/skills-hub/mount/unregister 解除登记（{name, tool}），不动磁盘链接
 //! POST /api/skills-hub/mount/unregister-all 批量解除登记（无参数，清所有外链）
+//! POST /api/skills-hub/reveal        在文件管理器里打开仓库目录（{which: "hub"|"skills"}）
 //! ```
 //!
 //! ── 为什么全部挂 protected ──────────────────────────────────
@@ -386,4 +387,25 @@ pub async fn post_mount_unregister(State(_state): State<ServerState>, body: Byte
 /// 批量解除登记：清掉所有外部链接的台账记录，不动磁盘链接。
 pub async fn post_mount_unregister_all(State(_state): State<ServerState>) -> Response {
     ok_json(skills_hub::unregister_all_mounts())
+}
+
+/// 在文件管理器里打开仓库目录（仪表盘页头那个路径芯片）。
+///
+/// 用 POST 而不是 GET：它会**起一个进程**，是有副作用的动作。GET 语义上应当
+/// 可被安全地重放，而浏览器预取 / 排障工具重复打开一堆窗口显然不是想要的。
+/// 参数只收 `which`（`hub` / `skills`），不收路径 —— 理由见 `skills_hub::reveal`。
+pub async fn post_reveal(State(_state): State<ServerState>, body: Bytes) -> Response {
+    let payload = match body_or_bad_request(&body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let which = payload
+        .get("which")
+        .and_then(Value::as_str)
+        .unwrap_or("root")
+        .to_string();
+    match skills_hub::reveal(&which) {
+        Ok(value) => ok_json(value),
+        Err(message) => errors::management_error(400, message),
+    }
 }

@@ -968,6 +968,24 @@ pub fn plan_fresh(config: &Value) -> Value {
     plan_with(config, true)
 }
 
+/// 中央未登记的技能名清单（自动分发线程每 15 秒要用一次）。
+///
+/// ── 为什么不直接调 `plan_fresh()` ──────────────────────────
+/// 完整规划要扫全部渠道目录、算内容树哈希、做三级去重（实测 600 ms / 108 个
+/// 技能）。自动分发线程只关心一个问题：「中央库里有几个目录是台账没记的」。
+/// 那是 `hub_extra()` 一件事 —— 只 `read_dir` 中央库一层，几十微秒。
+///
+/// 复用 `plan_with(fresh=false)` 会拿到 30 秒窗口的旧规划；而这条线程的价值
+/// 恰恰是「刚同步完立刻发现」。所以这里绕开规划，直接问 `hub_extra`。
+pub fn pending_hub_extra() -> Vec<String> {
+    let manifest = store::load_manifest();
+    hub_extra(&manifest)
+        .into_iter()
+        .map(|row| text_of(&row, "name"))
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 fn plan_uncached(config: &Value) -> Value {
     let planned = plan_actions(config);
     let mode = mount_mode(config);

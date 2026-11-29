@@ -44,13 +44,21 @@ mod tools;
 
 use serde_json::{json, Value};
 
-pub use plan::{normalize_name, plan as sync_plan};
+pub use plan::{normalize_name, plan as sync_plan, pending_hub_extra};
 pub use schedule::spawn as spawn_daily_check;
+pub use schedule::spawn_dispatch as spawn_auto_dispatch;
 /// 技能真身目录（`WebDAV 同步`页的技能仓库通道要它）。
 ///
-/// 只再导出这一个函数，不把整个 `store` 模块放开：那个模块里还有认领 / 台账
-/// 写入 / 自动采用的缓存失效等内部动作，外部拿到只会绕过 `invalidate()`。
+/// 只再导出这几个函数，不把整个 `store` 模块放开：那个模块里还有认领 / 台账
+/// 写入的其它内部动作，外部拿到只会绕过 `invalidate()`。
+///
+/// ── 为什么台账读写也要导出（2026-11-29）──────────────────────
+/// `sync_modules::run_tree` 现在把台账**打进同步包**（新电脑同步完直接有
+/// 108 条技能，不用先纳管）。它要读本机台账做合并、再写回去 —— 这是本模块
+/// 之外的合法写入口，与 `skills_dir` 同一条理由：路径必须由本模块算，
+/// 不能让外部拼。
 pub use store::skills_dir;
+pub use store::{load_manifest, now_iso, save_manifest};
 pub use tools::{default_config, KV_KEY};
 
 /// 磁盘或配置被改过之后，把两层缓存一起作废。
@@ -316,6 +324,13 @@ pub fn overview() -> Value {
     json!({
         "hubDir": store::hub_dir().to_string_lossy(),
         "skillsDir": skills_root.to_string_lossy(),
+        // 仓库根：技能真身目录的上一层。页头芯片显示的就是它。
+        // 非共用时 = `hub_dir()`（`skills/` 是它的子目录，与 AgentHub 同构）；
+        // 共用时 = AgentHub 的 `~/.agent_skills` —— 正好等于用户在 AgentHub 里
+        // 看到的那个路径。所以这一个字段同时满足「显示仓库根」和「点开能顺着
+        // 看到 skills/」。`hubDir` 是 Agent2API 自己的台账盒，共用时那里面没有
+        // 技能，拿它当「仓库」会指到一个空目录。
+        "repoRoot": store::repo_root().to_string_lossy(),
         "manifestCount": manifest_map.len(),
         "skillCount": store::skill_names().len(),
         "visibleSkills": visible_count,
@@ -980,6 +995,67 @@ pub fn remove_custom_dir(path: &str) -> Result<Value, String> {
     let out = tools::save_config(&config);
     invalidate();
     out
+}
+
+/// 在系统文件管理器里打开仓库目录（仪表盘页头那个路径芯片）。
+///
+/// ── 为什么只认三个键，而不是收一个 path ──────────────────────
+/// 这个端口是本地 HTTP，网页面板也打得通。收任意路径就等于给「在你的机器上
+/// 起进程」开了一个通用入口 —— 参数只要拼成 `\\attacker\share` 或带引号的
+/// 命令行就能跑别的。所以路径一律由服务端自己算，调用方只能说「我要哪一个」。
+///
+/// ── 默认 `root` 而不是 `hub` ────────────────────────────────
+/// AgentHub 的芯片显示仓库根（`~/.agent_skills`），点开能看到台账与 `skills/`。
+/// 共用真身时 Agent2API 的 `hub_dir()` 是个只有 `manifest.json` 的空盒子，
+/// 拿它当「仓库」会指错地方；`skills_dir()` 的父目录才是同一语义的位置
+/// （共用时正好是 `~/.agent_skills`）。见 `store::repo_root()`。
+pub fn reveal(which: &str) -> Result<Value, String> {
+    let dir = match which {
+        // 默认值就是「仓库根」：页头芯片显示什么，点开就得是什么。
+        "root" | "" => store::repo_root(),
+        // 真身目录本身（共用 AgentHub 时是 `<hub>/skills`）。留给「只想看技能
+        // 列表」的入口，不与仓库根混用。
+        "skills" => store::skills_dir(),
+        // Agent2API 自己的台账盒。共用真身时它里面没有技能，所以只作显式选项，
+        // 不当默认。
+        "hub" => store::hub_dir(),
+        other => return Err(format!("未知目录：{other}")),
+    };
+    // 新机器上中枢目录可能还没建（`ensure_hub` 只在写路径里调用）。这里补一次，
+    // 而不是报「目录不存在」让用户自己去建 —— 他只是想看一眼仓库在哪。
+    if !dir.is_dir() {
+        store::ensure_hub()?;
+    }
+    if !dir.is_dir() {
+        return Err(format!("目录不存在：{}", dir.display()));
+    }
+    open_in_file_manager(&dir)?;
+    Ok(json!({
+        "which": which,
+        "opened": dir.to_string_lossy(),
+    }))
+}
+
+/// 调系统文件管理器。只看 `spawn` 是否成功 —— Windows 的 `explorer.exe` 就算
+/// 正常打开了窗口，退出码也常是 1，拿 `status()` 判失败会一直误报。
+fn open_in_file_manager(dir: &std::path::Path) -> Result<(), String> {
+    use std::process::Command;
+    #[cfg(target_os = "windows")]
+    let spawned = Command::new("explorer.exe").arg(dir).spawn();
+    #[cfg(target_os = "macos")]
+    let spawned = Command::new("open").arg(dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let spawned = Command::new("xdg-open").arg(dir).spawn();
+    // 三个桌面平台之外没有「文件管理器」这个概念。留一条显式分支，避免以后
+    // 加目标平台时这里变成「变量未定义」的编译错误。
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    let spawned: std::io::Result<std::process::Child> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "当前平台没有可用的文件管理器",
+    ));
+    spawned
+        .map(|_| ())
+        .map_err(|error| format!("打开文件管理器失败：{error}"))
 }
 
 fn text(value: &Value, key: &str) -> String {

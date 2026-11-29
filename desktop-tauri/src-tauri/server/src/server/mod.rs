@@ -909,6 +909,11 @@ impl ServerState {
         // 技能目录与挂载状态，不该挡住端口监听；开关默认开，但第一轮只在
         // 配置里的 `schedule.dailyCheck` 为真且「该跑的时点已过」时才动。
         core::skills_hub::spawn_daily_check();
+        // 技能仓库的自动分发（对齐 AgentHub 的 watch 模式）。它只回答一件事：
+        // 「中央库里有目录、台账没登记」持续两拍 → 纳管 + 分发。这条线程是
+        // 「WebDAV 把技能拉下来之后自动挂上」的缺口，与上面的每日巡检互补：
+        // 巡检管「修失效」，它管「收新货」。
+        core::skills_hub::spawn_auto_dispatch();
         // 记忆中枢的自动化调度。放在这里而不是 `bootstrap`：它要做文件扫描，
         // 不该挡住端口监听；而它自己的第一轮也只在 `auto.enabled` 打开时才动。
         core::memory::schedule::spawn();

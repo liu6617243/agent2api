@@ -100,11 +100,24 @@ pub fn skills_dir() -> PathBuf {
     }
 }
 
-pub fn trash_dir() -> PathBuf {
-    hub_dir().join(".trash")
+/// 仓库根：技能真身目录的上一层（仪表盘页头芯片显示那个路径）。
+///
+/// ── 为什么不是 `hub_dir()` ──────────────────────────────────
+/// 共用 AgentHub 真身时，`hub_dir()` 是 Agent2API 自己的台账盒
+/// （`manifest.json` / `.trash` / `reports`），里面**没有技能**；拿它当「仓库」
+/// 会指到一个空目录。而 `skills_dir()` 的父目录正是真身仓库的根 ——
+/// 共用时就是 `~/.agent_skills`，与 AgentHub 芯片显示的路径完全一致；
+/// 非共用时就是 `hub_dir()`（`skills/` 是它的子目录），两种形态都对得上。
+pub fn repo_root() -> PathBuf {
+    skills_dir()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(hub_dir)
 }
 
-/// 未配置 `skillsDir` 时，本机有没有一份「值得直接采用」的现成仓库。
+pub fn trash_dir() -> PathBuf {
+    hub_dir().join(".trash")
+}/// 未配置 `skillsDir` 时，本机有没有一份「值得直接采用」的现成仓库。
 ///
 /// ── 采用条件（缺一不可，宁可不采用也不能抢数据）──────────────
 /// 1. 候选仓库有 `manifest.json`（被某个中枢真正管着，不是空壳）；
