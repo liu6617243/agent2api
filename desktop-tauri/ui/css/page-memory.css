@@ -2897,17 +2897,6 @@
    等宽字体 + 次级色：这是**读数**不是标题，和它右边的状态徽标排在一行时
    不能抢在标题前面。允许收缩与省略：窄屏下宁可把它截短，也不能把徽标挤走 ——
    徽标只有两三个字，截了就等于没有，而时刻的完整值在 title 里。 */
-.mm-quick-stamp {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-3);
-}
-.mm-cfg-card-actions > .mm-quick-stamp { flex: 0 1 auto; }
-
 .mm-quick-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

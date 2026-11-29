@@ -111,46 +111,6 @@ function clockText(timestamp: number | null | undefined): string {
 }
 
 /**
- * 上次同步结果里的字段。后端是 `json!` 出来的，字段可能缺，一律宽松读。
- *
- * 后端还会给 `files`（清点到的文件数）与 `packed`（真正进包的文件数）——
- * 这里不读：页面只用 `bytes` 说体积，两个文件数在正常同步里总是相等，
- * 只有「读不到内容」的边角情况才会不等，那时原因写在日志里。
- */
-type LastSummary = {
-  pulled?: number
-  deleted?: number
-  pushed?: number
-  conflicts?: number
-  /** 自动拼起来的 l1 容器条数（两台机器同一天都写过日志）。 */
-  merged?: number
-  skipped?: number
-  bytes?: number
-}
-
-/**
- * 「快速同步」卡片头上那一句：上次同步的时刻 + 那次上传的体积。
- *
- * ── 为什么它取代了原来的「同步状态」整张卡（2026-11-29）─────────────
- * 那张卡里真正只有这一行是**持续有用**的：地址在上面的凭据卡里已经有一份可编辑
- * 的副本，远端目录在下面每一行的「根目录 /xxx」里都写着，冲突数在「冲突裁决」的
- * 标题上一直挂着，本地目录与文件数只是脚注。剩下没人替它说的就是「上一次跑在
- * 什么时候、打包了多大」—— 而这两件事恰好是「要不要再点一次同步」的唯一依据，
- * 它属于「快速同步」这张卡，不属于一张只读的状态表。
- *
- * 时刻用绝对 + 相对两种写法：绝对时刻回答「是哪一天」，相对回答「多久没动了」。
- * 只给其一会逼用户自己算，而这两个问题的答案他都想要。
- */
-function syncStamp(at: number | null | undefined, summary: LastSummary | null): string {
-  if (!at) return t('还没同步过')
-  const when = `${clockText(at)}（${agoText(at)}）`
-  const bytes = typeof summary?.bytes === 'number' ? summary.bytes : null
-  // 没有体积（表类通道不报 bytes、或上一次没有结果）就只给时刻，
-  // 不写「上传 —」—— 一个破折号会被读成「上传了 0 字节」。
-  return bytes === null ? when : `${when} · ${t('上传 {size}', { size: sizeText(bytes) })}`
-}
-
-/**
  * 右上角那个徽标：说的是「上一次跑成什么样」。
  *
  * 为什么不是「功能开没开」：开关状态由 switch 与 auto 两个配置决定，用户改完
@@ -228,6 +188,18 @@ function intervalText(minutes: number): string {
  * 表给 `pulled/uploaded/rows`），所以这里按模块分派，而不是写一个「通用」的
  * 拼装函数 —— 那个函数只会把三套字段的并集都写一遍，然后每套都缺一半。
  *
+ * ── 四行统一收尾：体积 + 时间（2026-11-29）────────────────────
+ * 原来只有技能仓库与记忆中枢带体积，时间则一律塞在括号里；用量与号池两行
+ * 连体积都没有，看起来像「这两个模块不产生数据」。实际四条通道都报了 `bytes`
+ * （目录树见 `run_tree`，表类见 `run_tables`），只是表类在「内容无变化」时
+ * 给 0 —— 那不是「传了 0 字节」，而是**没传**，所以 0 不写体积。
+ *
+ * 收尾统一交给 `tail()`：`[模块自己的读数] · [体积]（[时间]）`。四行同一个位置
+ * 放同一种信息，扫一遍就能横向比「哪个模块最后一次跑得更早、传得更多」——
+ * 这正是把这些数字放在各自行上（而不是卡片头上）的意义：卡片头那一句读的是
+ * **记忆中枢**的 `lastSyncAt` 与 `bytes`，摆在「四个模块共用」的标题旁会被读成
+ * 四者合计，而四行是各自独立同步的，不存在这样一个合计。
+ *
  * 返回空串 = 还没同步过（调用方不渲染那一段，避免出现「· 」这种孤零零的分隔符）。
  */
 function moduleSummary(row: m.SyncModuleRow): string {
@@ -235,20 +207,32 @@ function moduleSummary(row: m.SyncModuleRow): string {
   if (!result) return ''
   const when = row.state?.lastAt
   const ago = typeof when === 'number' ? agoText(when) : ''
+  /**
+   * 收尾：体积进正文、时间进括号。
+   *
+   * 体积只在**真传了东西**时写（>0）：表类通道「内容无变化」时 `bytes` 是 0，
+   * 写成「0 B」会被读成「传了一个空包」。时间无条件带（只要拿到了 `lastAt`）——
+   * 这一行存在的意义就是回答「上次跑在什么时候」。
+   */
+  const tail = (parts: string[], bytes: number | null): string => {
+    if (bytes !== null && bytes > 0) parts.push(sizeText(bytes))
+    const body = parts.join(' · ')
+    return ago ? `${body}（${ago}）` : body
+  }
   if (row.id === 'skills') {
     // 后端给的字段是 `pulled` / `deleted` / `conflicts` / `files` / `bytes`。
     // 没有「上传了几个」—— 上行永远是整棵树重打一个包（见后端 `run_tree`），
-    // 所以这里报「共 N 个文件 / X MB」比编一个「上传 N 个」更接近事实。
+    // 所以这里报「共 N 个文件」比编一个「上传 N 个」更接近事实。
     const pulled = Number(result.pulled ?? 0)
     const deleted = Number(result.deleted ?? 0)
     const conflicts = Number(result.conflicts ?? 0)
     const files = Number(result.files ?? 0)
-    const bytes = Number(result.bytes ?? 0)
-    const parts = [t('共 {n} 个文件', { n: files }), sizeText(bytes)]
+    const bytes = typeof result.bytes === 'number' ? result.bytes : null
+    const parts = [t('共 {n} 个文件', { n: files })]
     if (pulled > 0) parts.push(t('下行 {n} 个', { n: pulled }))
     if (deleted > 0) parts.push(t('删除 {n} 个', { n: deleted }))
     if (conflicts > 0) parts.push(t('冲突 {n} 条', { n: conflicts }))
-    return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
+    return tail(parts, bytes)
   }
   if (row.id === 'memory') {
     // 记忆的 summary 来自 `memory/sync.rs`，字段是 `pulled` / `pushed` /
@@ -261,6 +245,7 @@ function moduleSummary(row: m.SyncModuleRow): string {
     const pulled = Number(result.pulled ?? 0)
     const pushed = Number(result.pushed ?? 0)
     const conflicts = Number(result.conflicts ?? 0)
+    const bytes = typeof result.bytes === 'number' ? result.bytes : null
     const parts: string[] = []
     if (pulled > 0) parts.push(t('下行 {n} 条', { n: pulled }))
     if (pushed > 0) parts.push(t('上传 {n} 条', { n: pushed }))
@@ -268,15 +253,16 @@ function moduleSummary(row: m.SyncModuleRow): string {
     // 什么都没动时说清「跑过了、没变化」—— 否则那一行只剩一个时间，看不出
     // 是「同步成功但无变化」还是「压根没跑」。
     if (!parts.length) parts.push(t('无变化'))
-    return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
+    return tail(parts, bytes)
   }
   const pulled = Number(result.pulled ?? 0)
   const uploaded = result.uploaded === true
   const rows = (result.rows ?? {}) as Record<string, unknown>
   const total = Object.values(rows).reduce<number>((sum, value) => sum + Number(value ?? 0), 0)
+  const bytes = typeof result.bytes === 'number' ? result.bytes : null
   const parts = [t('{n} 行', { n: total }), uploaded ? t('已上传') : t('内容无变化')]
   if (pulled > 0) parts.unshift(t('下行 {n} 行', { n: pulled }))
-  return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
+  return tail(parts, bytes)
 }
 
 /**
@@ -500,7 +486,6 @@ function WebdavSync(): React.ReactElement {
   // 「N 条待裁决」用后端的**总数**，不是这一页的行数：`conflict_list(200)` 截断到
   // 200 条，用行数报会在第 201 条起永久少报，而且没有任何提示。
   const pendingTotal = conflicts.data?.count ?? pending.length
-  const summary = (lastRun?.result ?? data.lastResult ?? null) as LastSummary | null
   const running = busy === 'run'
   const badge = runBadge(data.configured, running, lastRun, data.lastSyncAt)
   const current = form ?? formOf(data)
@@ -990,22 +975,15 @@ function WebdavSync(): React.ReactElement {
       <section className='mm-cfg-card'>
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>{t('快速同步')}</div>
-          {/* 这里原来是「同步状态」整张卡的位置（标题 + 地址 + 五行键值 + 脚注）。
-              去掉之后，那张卡里唯一没有人替它说的两件事 —— 上次跑在什么时候、
-              那次打包了多大 —— 挪到这里：它们正是「要不要再点一次」的依据，
-              而按钮就在下面四行的右端。地址（凭据卡可改）、远端目录（每行根目录）、
-              冲突数（冲突裁决标题）、本地目录与文件数（日志与悬停）都各自有出处了。 */}
+          {/* 卡片头只留状态徽标（2026-11-29）。这里原来还有一句
+              「11-25 13:56（…）· 上传 730.1KB」，整句删掉，两半各有更准的出处：
+                · 时刻 —— 四行各自都带自己的 `lastAt`（`moduleSummary` 收尾处），
+                  而这一句读的是**记忆中枢**的 `lastSyncAt`；
+                · 体积 —— `bytes` 也只属于记忆中枢那一次结果。
+              摆在「四个模块共用」的标题旁，它们会被读成「四者合计」，而四行是各自
+              独立同步的，不存在这样一个合计。判据：**一个数字属于哪一行就画在
+              哪一行**，挂到上一层容器上，读的人只能按容器的语义理解它。 */}
           <div className='mm-cfg-card-actions'>
-            <span
-              className='mm-quick-stamp'
-              title={
-                data.lastSyncAt
-                  ? t('上次同步：{at}', { at: fullTime(data.lastSyncAt) })
-                  : t('这台机器还没有跑过同步')
-              }
-            >
-              {syncStamp(data.lastSyncAt, summary)}
-            </span>
             <StateBadge state={badge.state} label={badge.label} />
           </div>
         </div>
