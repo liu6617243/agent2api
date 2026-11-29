@@ -57,6 +57,30 @@ if grep -q '^desktop-tauri/src-tauri/.*\.rs$' "$staged"; then
   fi
 fi
 
+# ── React hook 顺序预检（不需要构建）────────────────────────────
+# 把 hook 写在 `if (loading) return …` 这种提前返回**之后**，首帧跳过、次帧执行，
+# React 抛 `Rendered more hooks than during the previous render`，整个页面变成
+# 白板 —— 而 tsc 与 vite build 全绿（语法完全合法），只有装到真机上才看得见。
+#
+# 2026-11-29 就这么白屏了一次：`webdav-sync-page.tsx` 的 `moduleRows` 用了
+# `React.useMemo`，位置在三个提前 return 后面。§81 的包带着这个 bug 发出去了。
+# 补这道闸的理由和上面那两道一样：这类错静态就能发现，不该等用户截图来报。
+#
+# 只要动了前端源码就跑（不只 ui-islands：mobile / ui-kit 同样是 React）。
+if grep -qE '^desktop-tauri/(ui-islands|mobile|ui-kit)/.*\.tsx?$' "$staged"; then
+  if command -v node > /dev/null 2>&1; then
+    echo "pre-commit: 检测到前端源码改动，跑 hook 顺序预检……"
+    if ! node scripts/precheck-hooks.mjs; then
+      echo "" >&2
+      echo "pre-commit: hook 顺序预检不通过，已中止提交。" >&2
+      echo "  把 hook 提到提前返回之前，或改成普通表达式（详见脚本头部注释）。" >&2
+      exit 1
+    fi
+  else
+    echo "pre-commit: 找不到 node，跳过 hook 顺序预检。" >&2
+  fi
+fi
+
 # ── 工作流 YAML 预检（不需要 actionlint）────────────────────────
 # 改了 .github/workflows/** 就得保证 YAML 还能被 GitHub 解析。
 # 本机没有 actionlint，GitHub 解析失败的表现是「整条工作流静默不跑」——

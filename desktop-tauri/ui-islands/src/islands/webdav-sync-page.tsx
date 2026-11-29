@@ -391,10 +391,21 @@ function formOf(data: m.SyncStatus): SetupForm {
  * 所以搬家不需要重写渲染，只需要换外面那层壳。
  */
 function WebdavSync(): React.ReactElement {
-  const { data, loading, error, reload } = useLoad(() => m.loadSync(), [])
-  const conflicts = useLoad(() => m.loadSyncConflicts(), [])
-  const log = useLoad(() => m.loadSyncLog(50), [])
-  const modules = useLoad(() => m.loadSyncModules(), [])
+  // ── 四个端点都要 `refreshOnEnter: true`（2026-11-29 补）──────────
+  // 这条页面的进入信号是本文件自己派发的 `notifyEnter()`（见下面 `wb:page` /
+  // `visibilitychange` 那一段），它只对**声明了 `refreshOnEnter` 的端点**生效。
+  //
+  // 早先这四个 `useLoad` 都没传这个开关，症状是：切走再切回来，页面上还是上次
+  // 离开时的快照（地址、上次同步时间、待裁决条数全都不变），只有手点「刷新」
+  // 才会更新。而 `webdav-sync-shared.tsx` 的模块头恰好写着「继续用旧信号的表现
+  // 就是进来看到上次离开时的快照」—— 信号换对了，开关忘了传，等于没修。
+  //
+  // `preview` 不传：它由 `showPreview` 开关驱动，展开时才请求，没有「进页面
+  // 就该刷新」的语义。
+  const { data, loading, error, reload } = useLoad(() => m.loadSync(), [], { refreshOnEnter: true })
+  const conflicts = useLoad(() => m.loadSyncConflicts(), [], { refreshOnEnter: true })
+  const log = useLoad(() => m.loadSyncLog(50), [], { refreshOnEnter: true })
+  const modules = useLoad(() => m.loadSyncModules(), [], { refreshOnEnter: true })
   const [busy, setBusy] = React.useState('')
   const [actionError, setActionError] = React.useState('')
   // 测连接的结果带一个来源：两张卡各有一个「测连接 / 测试连接」按钮，结果只该
@@ -513,8 +524,18 @@ function WebdavSync(): React.ReactElement {
    * 所以这里在「接口没给出行」时补一行记忆中枢：只有它能在没有新接口的情况下
    * 独立工作，目录名与上次同步从本页已有的 `data` 里取。其余三个模块没有这个
    * 待遇 —— 它们的目录名与状态只存在于新接口。
+   *
+   * ── 这里**不能**用 `useMemo`（2026-11-29 事故）──────────────
+   * 本行在 `if (loading) return …` 那三个提前返回**之后**。把 `useMemo` 放在
+   * 提前返回之后，首帧 `loading=true` 直接 return、跳过这个 hook；数据回来后的
+   * 次帧才调用它 —— 两次渲染的 hook 数量不一致，React 抛
+   * `Rendered more hooks than during the previous render`，整页变成白板。
+   *
+   * 这不是「记得别写 useMemo」的问题：只要把任何 hook 写在提前返回后面，同一个
+   * 白板就会再来一次。要么把 hook 全部提到提前返回之前，要么像这里一样用普通
+   * 表达式 —— 这个计算只是拼一个长度 ≤4 的数组，包一层 memo 的收益是负的。
    */
-  const moduleRows = React.useMemo<m.SyncModuleRow[]>(() => {
+  const moduleRows: m.SyncModuleRow[] = (() => {
     const rows = modules.data?.modules ?? []
     if (rows.length) return rows
     return [
@@ -530,7 +551,7 @@ function WebdavSync(): React.ReactElement {
           : {},
       },
     ]
-  }, [modules.data, data.remoteDir, data.lastSyncAt, data.lastResult])
+  })()
   const modulesReady = modules.data?.ready ?? ready
 
   /**
