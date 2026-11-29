@@ -129,27 +129,25 @@ type LastSummary = {
 }
 
 /**
- * 「当前阶段」这一行：把上次同步的结果说成一句人能读的话。
+ * 「快速同步」卡片头上那一句：上次同步的时刻 + 那次上传的体积。
  *
- * 正在跑的时候由按钮上的「同步中…」表达，这里只描述**已经跑完的那一次**。
+ * ── 为什么它取代了原来的「同步状态」整张卡（2026-11-29）─────────────
+ * 那张卡里真正只有这一行是**持续有用**的：地址在上面的凭据卡里已经有一份可编辑
+ * 的副本，远端目录在下面每一行的「根目录 /xxx」里都写着，冲突数在「冲突裁决」的
+ * 标题上一直挂着，本地目录与文件数只是脚注。剩下没人替它说的就是「上一次跑在
+ * 什么时候、打包了多大」—— 而这两件事恰好是「要不要再点一次同步」的唯一依据，
+ * 它属于「快速同步」这张卡，不属于一张只读的状态表。
  *
- * 句式是「同步完成：上传 5.3MB · 下行 3 条 · 冲突 0 条」—— 三段并列、用 · 断句。
- * 「上传」而不是「上行」：这是用户视角的动作，不是抓包术语。
+ * 时刻用绝对 + 相对两种写法：绝对时刻回答「是哪一天」，相对回答「多久没动了」。
+ * 只给其一会逼用户自己算，而这两个问题的答案他都想要。
  */
-function stageText(summary: LastSummary | null, running: boolean): string {
-  if (running) return t('同步中：正在打包与上传，请稍候')
-  if (!summary) return t('还没有同步过')
-  const parts: string[] = []
-  if (summary.pushed !== undefined) {
-    parts.push(t('上传 {size}', { size: sizeText(summary.bytes) }))
-  }
-  if (summary.pulled) parts.push(t('下行 {n} 条', { n: summary.pulled }))
-  // 「拼接」而不是「合并」：这条说的是**同一天的日志被拼成一份**，不是两条记忆
-  // 被合成一条。用「合并」会和「合并项目」撞词，而那件事会改项目归属。
-  if (summary.merged) parts.push(t('拼接 {n} 条', { n: summary.merged }))
-  if (summary.deleted) parts.push(t('删除 {n} 条', { n: summary.deleted }))
-  if (summary.conflicts !== undefined) parts.push(t('冲突 {n} 条', { n: summary.conflicts }))
-  return parts.length > 0 ? `${t('同步完成：')}${parts.join(' · ')}` : t('同步完成，没有变化')
+function syncStamp(at: number | null | undefined, summary: LastSummary | null): string {
+  if (!at) return t('还没同步过')
+  const when = `${clockText(at)}（${agoText(at)}）`
+  const bytes = typeof summary?.bytes === 'number' ? summary.bytes : null
+  // 没有体积（表类通道不报 bytes、或上一次没有结果）就只给时刻，
+  // 不写「上传 —」—— 一个破折号会被读成「上传了 0 字节」。
+  return bytes === null ? when : `${when} · ${t('上传 {size}', { size: sizeText(bytes) })}`
 }
 
 /**
@@ -408,9 +406,10 @@ function WebdavSync(): React.ReactElement {
   const modules = useLoad(() => m.loadSyncModules(), [], { refreshOnEnter: true })
   const [busy, setBusy] = React.useState('')
   const [actionError, setActionError] = React.useState('')
-  // 测连接的结果带一个来源：两张卡各有一个「测连接 / 测试连接」按钮，结果只该
-  // 出现在按下去的那张卡里。同一个结果在两处同时冒出来，用户会以为「我点了两次？」
-  const [test, setTest] = React.useState<{ ok: boolean; message: string; from: 'setup' | 'status' } | null>(null)
+  // 测连接的结果。早先有两处按钮（凭据卡 / 状态卡），所以带了一个 `from` 用来
+  // 决定结果画在哪张卡里；状态卡在 2026-11-29 并进「快速同步」后只剩凭据卡一处
+  // 入口，来源这个概念随之消失 —— 留着它只会让人以为还有第二个按钮。
+  const [test, setTest] = React.useState<{ ok: boolean; message: string } | null>(null)
   const [lastRun, setLastRun] = React.useState<m.Outcome | null>(null)
   const [showLog, setShowLog] = React.useState(false)
   const [showPreview, setShowPreview] = React.useState(false)
@@ -721,7 +720,7 @@ function WebdavSync(): React.ReactElement {
                   // 空串 = 没动这一栏，交给后端沿用已保存的密码
                   password: current.password,
                 })
-                setTest({ ...result, from: 'setup' })
+                setTest({ ...result })
               })
             }
           >
@@ -791,7 +790,7 @@ function WebdavSync(): React.ReactElement {
           </div>
         ) : null}
 
-        {test?.from === 'setup' ? (
+        {test ? (
           <p className={`mm-outcome ${test.ok ? 'mm-outcome-done' : 'mm-outcome-fail'}`}>
             {test.ok ? t('连接正常：') : t('连接失败：')}{test.message}
           </p>
@@ -991,9 +990,27 @@ function WebdavSync(): React.ReactElement {
       <section className='mm-cfg-card'>
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>{t('快速同步')}</div>
-          <span className='mm-cfg-card-note'>
-            {t('四个模块共用上面那台服务器，各自传到自己的根目录')}
-          </span>
+          {/* 这里原来是「同步状态」整张卡的位置（标题 + 地址 + 五行键值 + 脚注）。
+              去掉之后，那张卡里唯一没有人替它说的两件事 —— 上次跑在什么时候、
+              那次打包了多大 —— 挪到这里：它们正是「要不要再点一次」的依据，
+              而按钮就在下面四行的右端。地址（凭据卡可改）、远端目录（每行根目录）、
+              冲突数（冲突裁决标题）、本地目录与文件数（日志与悬停）都各自有出处了。 */}
+          <div className='mm-cfg-card-actions'>
+            <span
+              className='mm-quick-stamp'
+              title={
+                data.lastSyncAt
+                  ? t('上次同步：{at}', { at: fullTime(data.lastSyncAt) })
+                  : t('这台机器还没有跑过同步')
+              }
+            >
+              {syncStamp(data.lastSyncAt, summary)}
+            </span>
+            <StateBadge state={badge.state} label={badge.label} />
+          </div>
+        </div>
+        <div className='mm-cfg-card-sub'>
+          {t('四个模块共用上面那台服务器，各自传到自己的根目录')}
         </div>
 
         {moduleRows.map(row => {
@@ -1006,7 +1023,10 @@ function WebdavSync(): React.ReactElement {
           const viaModuleApi = row.selfManaged !== false
           const key = viaModuleApi ? `run:${row.id}` : 'run'
           const isBusy = busy === key
-          const summary = moduleSummary(row)
+          // 名字带上 `row`：外层那个 `summary` 是「记忆中枢上一次的结果」，
+          // 给卡片头那条戳算体积用。两个同名变量在同一个函数体里，读的人
+          // 容易以为下面那三行渲染的是外层那个值。
+          const rowSummary = moduleSummary(row)
           const lastError =
             typeof row.state?.lastError === 'string' ? row.state.lastError : ''
           const rowReady = modulesReady
@@ -1028,10 +1048,10 @@ function WebdavSync(): React.ReactElement {
                 </div>
                 <div className={rowReady ? 'mm-quick-ok' : 'mm-quick-off'}>
                   {rowReady ? t('已就绪') : blocked}
-                  {summary ? (
+                  {rowSummary ? (
                     <>
                       <span className='mm-sync-sep'> · </span>
-                      {summary}
+                      {rowSummary}
                     </>
                   ) : null}
                 </div>
@@ -1074,6 +1094,18 @@ function WebdavSync(): React.ReactElement {
             </div>
           )
         })}
+
+        {/* 「上一次整体跑成什么样」的收尾提示。原来跟着「同步状态」卡一起被删，
+            但它不在别处出现：上面那条戳只报时刻与体积，徽标只报三档状态，
+            失败原因（HTTP 状态 / 远端回显）没有第二个出口 —— 删掉等于把
+            「为什么上次没成」从页面上抹掉，所以搬到这里。 */}
+        {lastRun && lastRun.status !== 'done' ? (
+          <p className='mm-outcome mm-outcome-fail'>
+            {lastRun.status === 'skipped'
+              ? t('跳过：{reason}', { reason: lastRun.reason ?? '—' })
+              : t('失败：{reason}', { reason: lastRun.error ?? '—' })}
+          </p>
+        ) : null}
       </section>
 
       {/* ── 同步行为（总开关 / 自动定时 / 间隔）──
@@ -1081,9 +1113,11 @@ function WebdavSync(): React.ReactElement {
           owner=`sync`（那一页只留一句「去同步页改」）。所以编辑入口必须落在这一
           页 —— 否则「去同步页」指过去是一片只读状态，用户会以为功能坏了。
 
-          为什么放在「快速同步」下面而不是塞进「同步状态」那张卡：状态卡是参考
-          数据（地址 / 上次同步 / 冲突数），这三项是**能改的东西**。混在一起，
+          为什么放在「快速同步」下面：那三张卡（凭据 / 快速同步 / 同步行为）里，
+          前两张是「读」与「按一次就做一件事」，这三项是**能改的节奏**。混在一起，
           整卡会在「读」和「写」之间反复横跳；分开之后，卡片标题就是语义分界。
+          （原来这里写的是「不要塞进同步状态卡」—— 那张卡 2026-11-29 已并进
+          「快速同步」，这句话失去了指代对象，改成现在这三个名字。）
 
           为什么即时保存而不是给一个「保存」按钮：开关没有中间态，改了就是改了；
           一键保存还会引出「我改了没保存就切页签」的旧问题。 */}
@@ -1159,123 +1193,6 @@ function WebdavSync(): React.ReactElement {
             <span className='mm-muted'>{t('分钟（5 – 1440，改完点开别处即生效）')}</span>
           </div>
         </div>
-      </section>
-      {/* ── 同步状态 ── */}
-      <section className='mm-cfg-card'>
-        <div className='mm-sync-head'>
-          <div className='mm-cfg-card-title'>{t('同步状态')}</div>
-          {/* 地址独立成一个格子，落在下方「值列」的起始线上 —— 这样标题 / 地址 /
-              状态徽标各占一列，眼睛顺着竖线往下读，不会因为标题字数变化而漂移。 */}
-          <span className='mm-sync-head-url' title={data.url || undefined}>
-            {data.url}
-          </span>
-          <div className='mm-cfg-card-actions'>
-            <StateBadge state={badge.state} label={badge.label} />
-            {data.configured && !data.enabled ? (
-              <span className='mm-cfg-card-note'>{t('总开关已关')}</span>
-            ) : null}
-          </div>
-        </div>
-
-        <div className='mm-sync-grid'>
-          <span>{t('服务器')}</span>
-          <div className='mm-sync-cell'>
-            <code>{data.url}</code>
-            {/* 「修改凭据」和「测连接」都只跟服务器地址有关，所以都放在这一行，
-                而不是散在页头 —— 用户要改/验的就是眼前这一个地址。
-                「修改凭据」不再跳页签：凭据输入框就在本页最上面，点它滚过去即可。 */}
-            <Button type='button' size='sm' variant='outline' onClick={gotoCredentials}>
-              {t('修改凭据')}
-            </Button>
-            <Button
-              type='button'
-              size='sm'
-              variant='ghost'
-              /* 不再按 `configured` 禁用：地址有默认值之后，「先点一下测连接」是
-                 一个有用的第一动作 —— 没填账号时它会如实回「认证失败（HTTP 401）」，
-                 而那恰好证明「地址是对的，只缺账号密码」。灰掉这个按钮等于把
-                 「验证地址」这件事从首屏拿走了。 */
-              disabled={busy === 'test'}
-              onClick={() =>
-                void act('test', async () => {
-                  const result = await m.testSync()
-                  setTest({ ...result, from: 'status' })
-                })
-              }
-            >
-              {busy === 'test' ? t('测试中…') : t('测连接')}
-            </Button>
-          </div>
-
-          <span>{t('远端目录')}</span>
-          <div className='mm-sync-cell'>
-            <code>{data.remoteDir ? `/${data.remoteDir}` : '—'}</code>
-          </div>
-
-          <span>{t('上次同步')}</span>
-          <div className='mm-sync-cell'>
-            {data.lastSyncAt ? (
-              <code title={fullTime(data.lastSyncAt)}>
-                {clockText(data.lastSyncAt)}（{timeText(data.lastSyncAt)}）
-              </code>
-            ) : (
-              <code>{t('还没同步过')}</code>
-            )}
-          </div>
-
-          <span>{t('当前阶段')}</span>
-          <div className='mm-sync-cell'>
-            <code>{stageText(summary, running)}</code>
-          </div>
-
-          <span>
-            {t('冲突')}
-            <span className='mm-sync-info' title={t('两边都改且内容不同时进队列，不自动合并 —— 自动挑一个必然有一边的工作丢失。')}>
-              i
-            </span>
-          </span>
-          <div className='mm-sync-cell'>
-            <code>{data.conflicts}</code>
-            {data.skipped > 0 ? (
-              <span className='mm-muted'>{t('另有 {n} 条已在跳过名单里', { n: data.skipped })}</span>
-            ) : null}
-          </div>
-        </div>
-
-        {/* 「凭什么这么同步」的边界说明。目标界面里那句话讲的是共用凭据与根目录
-            隔离，我们的实现是「记忆目录独立，凭据在配置页单独填」，所以照实写：
-            同步范围 + 本地目录。回答的是同一个问题「这页说的同步，具体是哪份数据」，
-            挤在一行里就够 —— 分成两行会让这张卡凭空长高一截，而它本该是
-            「五行数据 + 一句脚注」的形状。
-
-            运行节奏**不在这里**：它已经由上面「同步行为」那张卡的开关与间隔输入框
-            表达，同一件事在两处各写一遍，迟早出现一处改了另一处没改。
-            文件数与单包上限只在 `title` 里：几百个文件是常态、上限只有超限时才被
-            想起（超限会直接把原因写进「当前阶段」），两者都不值得占脚注的宽度。 */}
-        <div
-          className='mm-sync-note'
-          title={t('{n} 个本地文件，{m} 个有基线；单包上限 {c} MB', {
-            n: data.localFiles,
-            m: data.baseFiles,
-            c: data.packSizeLimitMB,
-          })}
-        >
-          {t('同步 general / projects / profile，index.db 等可重建文件不入包；本地目录：')}
-          {data.localDir ? <code>{data.localDir}</code> : null}
-        </div>
-
-        {test?.from === 'status' ? (
-          <p className={`mm-outcome ${test.ok ? 'mm-outcome-done' : 'mm-outcome-fail'}`}>
-            {test.ok ? t('连接正常：') : t('连接失败：')}{test.message}
-          </p>
-        ) : null}
-        {lastRun && lastRun.status !== 'done' ? (
-          <p className='mm-outcome mm-outcome-fail'>
-            {lastRun.status === 'skipped'
-              ? t('跳过：{reason}', { reason: lastRun.reason ?? '—' })
-              : t('失败：{reason}', { reason: lastRun.error ?? '—' })}
-          </p>
-        ) : null}
       </section>
 
       {/* ── 冲突裁决 ── */}
