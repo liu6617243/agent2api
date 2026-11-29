@@ -3371,12 +3371,33 @@ async fn send_with_retry(
 ///
 /// `reset_at > 0` 才挂 `Retry-After`：算不出恢复时刻就不给头（见
 /// `GatewayError::with_retry_after_seconds` 的说明）。
+///
+/// 等待秒数算的是「恢复时刻 − 现在」，所以**现在**必须由调用方给 —— 生产路径
+/// 取 `logging::now_ms()`，测试注入固定值。中间层不自己取时钟的原因见
+/// `quota_refusal_error_at` 的说明。
 fn quota_refusal_error(client_text: String, reset_at: i64, is_quota: bool) -> GatewayError {
+    quota_refusal_error_at(client_text, reset_at, is_quota, logging::now_ms())
+}
+
+/// 配额拒答 → 429 +（已知时）`Retry-After`；内容拒答 → 502（永不带头）。
+///
+/// `now_ms` 是显式入参而不是函数内部现取：等待秒数取决于「现在」，
+/// 而单元测试**没法让函数内部那一次取样等于测试自己采的那一次** ——
+/// 两次采样之间只要跨过 1ms，`(90_000 - 1) / 1000` 就是 89 而不是 90，
+/// 断言 `Some(90)` 便随机红（Windows CI 上已实测：§86 那轮绿、§87 这轮红）。
+///
+/// 这类「时钟取两次」的测试没法靠重跑解决，只能把时刻变成可控入参。
+fn quota_refusal_error_at(
+    client_text: String,
+    reset_at: i64,
+    is_quota: bool,
+    now_ms: i64,
+) -> GatewayError {
     if !is_quota {
         return GatewayError::with_status(502, client_text);
     }
     let error = GatewayError::with_status(429, client_text);
-    let seconds = (reset_at - logging::now_ms()) / 1000;
+    let seconds = (reset_at - now_ms) / 1000;
     if seconds > 0 {
         error.with_retry_after_seconds(seconds as u64)
     } else {
@@ -3419,24 +3440,35 @@ mod local_failure {
     #[test]
     fn a_quota_refusal_reaches_the_client_as_429_with_the_wait_it_knows() {
         // 配额拒答：客户端要能据此**退避**，所以 429 +（已知时）`Retry-After`。
-        let now = crate::server::logging::now_ms();
-        let error = super::quota_refusal_error("配额拒绝".to_string(), now + 90_000, true);
+        //
+        // 时钟是**注入的固定值**，不是现取的 —— 等待秒数 =（恢复时刻 − 现在），
+        // 若函数内部自己取一次「现在」，测试采的那一次与函数采的那一次只要跨过
+        // 1ms，90 秒就变成 89 秒，断言随机红（Windows CI 上真的红过：
+        // §86 那轮绿、§87 这轮红，left 90 / right 89）。
+        let now = 1_700_000_000_000i64;
+        let error = super::quota_refusal_error_at(
+            "配额拒绝".to_string(),
+            now + 90_000,
+            true,
+            now,
+        );
         assert_eq!(429, error.status_code);
         assert_eq!(Some(90), error.retry_after_secs);
         // 算不出恢复时刻（0）：仍然是 429，但**不带头** —— 不给编造的等待时长
-        let unknown = super::quota_refusal_error("配额拒绝".to_string(), 0, true);
+        let unknown = super::quota_refusal_error_at("配额拒绝".to_string(), 0, true, now);
         assert_eq!(429, unknown.status_code);
         assert_eq!(None, unknown.retry_after_secs);
         // 已过的恢复时刻同理（冷却已失效），不给一个负数/零头
-        let stale = super::quota_refusal_error("配额拒绝".to_string(), now - 60_000, true);
+        let stale =
+            super::quota_refusal_error_at("配额拒绝".to_string(), now - 60_000, true, now);
         assert_eq!(None, stale.retry_after_secs);
     }
 
     #[test]
     fn a_content_refusal_stays_502_so_clients_do_not_queue_on_the_same_body() {
         // 内容型：换一家也会被拦 ⇒ 不能用「等一会儿再来」的语义骗客户端排队。
-        let now = crate::server::logging::now_ms();
-        let error = super::quota_refusal_error("内容拒答".to_string(), now + 90_000, false);
+        let now = 1_700_000_000_000i64;
+        let error = super::quota_refusal_error_at("内容拒答".to_string(), now + 90_000, false, now);
         assert_eq!(502, error.status_code);
         assert_eq!(None, error.retry_after_secs, "内容型不该带 Retry-After");
     }
