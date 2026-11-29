@@ -52,6 +52,12 @@ if grep -q '^desktop-tauri/src-tauri/.*\.rs$' "$staged"; then
       echo "pre-commit: 旋钮 schema 预检不通过，已中止提交。" >&2
       exit 1
     fi
+    if ! node scripts/precheck-flaky-clock.mjs; then
+      echo "" >&2
+      echo "pre-commit: 时钟 flake 预检不通过，已中止提交。" >&2
+      echo "  把时刻变成可控入参，不要放宽断言成区间（详见脚本头部注释）。" >&2
+      exit 1
+    fi
   else
     echo "pre-commit: 找不到 node，跳过 Rust 静态预检（CI 仍会拦）。" >&2
   fi
