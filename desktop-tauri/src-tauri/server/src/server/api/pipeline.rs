@@ -622,27 +622,35 @@ impl TerminalScan {
 /// 「上游已经报过这一轮用量」的跨 chunk 扫描器（`Drop` 兜底判据之一）。
 ///
 /// ── 为什么除了收尾帧还要认 usage ────────────────────────────
-/// 2026-11-29 实测的 11 条 `STREAM_ABORTED` 是这样收的尾：最后一条下发帧是
-/// `data: {"choices":[],"usage":{"prompt_tokens":129909,...}}`，之后既没有
-/// `data: [DONE]` 也没有 EOF —— 连接在这一帧之后就被收了。内容与用量都已经
-/// 完整产生（上游把 usage 报出来就等于宣告本轮结束），按「未完整下发」记失败
-/// 并把 token 清零是错的：那 11 条合计抹掉了 60 万+ token 的账。
+/// 2026-11-29 实测的误判请求是这样收的尾：最后一条下发帧是
+/// `data: {"choices":[],"usage":{"prompt_tokens":129909,...}}`（或末帧带
+/// `finish_reason:"tool_calls"` + usage），之后既没有 `data: [DONE]` 也没有
+/// EOF —— 连接在这一帧之后就被收了。内容与用量都已经完整产生（上游把 usage
+/// 报出来就等于宣告本轮结束），按「未完整下发」记失败并把 token 清零是错的：
+/// 当天 6 条这样的请求合计被抹掉 82 万 token。
 ///
 /// ── 判据为什么是「最后一条完整帧」而不是「曾经出现过 usage」──
-/// 部分兼容实现每帧都回累计 usage，只认「出现过」会把所有中断都判成成功，
-/// 那就从一个极端跑到另一个极端。这里只认**截至断开的最后一条完整帧**带
-/// 顶层 `usage` —— 它对上「上游刚宣告结束、客户端就收连接」这个形状，
-/// 对「说了一半被掐」不成立。
+/// 只认**截至断开的最后一条 `data:` 帧**报了非 null 的 `usage` —— 它对上
+/// 「上游刚宣告结束、客户端就收连接」这个形状，对「说了一半被掐」不成立。
+///
+/// ── 两个必须区分的坑（2026-11-29 复刻判据时实测出来的）──────
+/// 1. **`"usage":null` 不算报了**。WorkBuddy 转发过来的每个 delta 帧都带
+///    `"usage":null` 尾巴，只按「出现 `"usage"` 字样」判会把所有中途断流
+///    都洗成成功（从一个极端跑到另一个极端）。
+/// 2. **空行不参与判定**。SSE 的帧分隔是空行，帧尾多一个 `\n` 很正常；
+///    若把「最后一条完整行」当成判据，`...}}\n\n\n\n` 里的空行会把上一条
+///    带 usage 的结论擦掉。
+///
+/// 所以这里按**行**处理：只认 `data:` 开头、非空的完整行，且要求 `"usage"`
+/// 后面跟的是 `{` 而不是 `null`。CRLF（`\r\n`）与 LF 都要认 —— 上游两种都发。
 ///
 /// ── 与 `carries_terminal_signal` 的关系 ─────────────────────
 /// 那边（`upstream::sse`）是「这帧能不能整帧吞掉」的判据，服务于帧构造；
-/// 这里只管记账，不需要解析 JSON，纯字节扫 `"usage"`。两者判据不同是因为
-/// 目的不同，没有合并的必要（合并会逼记账层依赖 JSON 解析与协议细节）。
+/// 这里只管记账，只读 `usage` 这一个成员，不构造任何东西。
 struct UsageScan {
-    /// 尾部字节窗口：够装下最后一条完整帧。usage 帧通常几百字节，给 8 KB
-    /// 是为了容忍超长帧被 TCP 切开时仍能看到帧尾
+    /// 尚未等到行尾的半行（SSE 按行切，TCP 不保证对齐）
     tail: Vec<u8>,
-    /// 最后一条完整帧是否带顶层 `usage`
+    /// 最后一条完整 `data:` 帧是否报了非 null 的 `usage`
     last_frame_had_usage: bool,
 }
 
@@ -651,36 +659,95 @@ impl UsageScan {
         Self { tail: Vec::new(), last_frame_had_usage: false }
     }
 
-    /// 吃一段刚下发的字节，更新「最后一条完整帧是否带 usage」。
+    /// 吃一段刚下发的字节，按行更新「最后一条帧是否报 usage」。
     fn push(&mut self, chunk: &[u8]) {
+        // 半行缓冲上限：真实 SSE 帧几百字节，8 KB 已是两个数量级的余量。
+        // 超了说明这一行根本没有换行（不是 SSE 的形状），丢掉旧字节防无界增长。
         const KEEP: usize = 8 * 1024;
         self.tail.extend_from_slice(chunk);
-        if self.tail.len() > KEEP {
-            let drop = self.tail.len() - KEEP;
-            self.tail.drain(..drop);
+        while let Some(at) = self.tail.iter().position(|&byte| byte == b'\n') {
+            let line: Vec<u8> = self.tail.drain(..=at).collect();
+            // 去掉行尾 `\n`（`\r` 由 `trim_ascii` 一并处理）
+            self.absorb_line(&line[..line.len() - 1]);
         }
-        // 最后一条完整帧 = 最后一个 `\n\n` 之前、再上一个 `\n\n` 之后
-        let Some(end) = rfind(&self.tail, b"\n\n") else {
+        if self.tail.len() > KEEP {
+            self.tail.clear();
+        }
+    }
+
+    /// 吃一整行（不含行尾 `\n`）。
+    fn absorb_line(&mut self, line: &[u8]) {
+        let line = trim_ascii(line);
+        // 空行是帧分隔，不承载载荷 —— 不能拿它擦掉上一条帧的结论
+        if line.is_empty() {
+            return;
+        }
+        let Some(payload) = line.strip_prefix(b"data:") else {
+            // 注释行（`:`）/ `event:` / `id:` / `retry:` 都不带 usage
             return;
         };
-        let start = rfind(&self.tail[..end], b"\n\n").map(|at| at + 2).unwrap_or(0);
-        let frame = &self.tail[start..end];
-        // 空帧（连续空行）说明不了载荷，不改判据 —— 否则帧尾多一个空行就会
-        // 把上一条带 usage 的结论擦掉
-        if !frame.is_empty() {
-            self.last_frame_had_usage = contains(frame, b"\"usage\"");
+        let payload = trim_ascii(payload);
+        // 收尾帧本身不带 usage，别让它把「上一条报了 usage」冲掉
+        if payload == b"[DONE]" {
+            return;
         }
+        self.last_frame_had_usage = usage_reported(payload);
     }
 }
 
-/// 反向查找 `needle` 的最后一次出现（空 needle 恒 `None`）。
-fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+/// 这一帧 JSON 是否报了**非 null** 的顶层 `usage`。
+///
+/// 只做「`"usage"` + 可选空白 + `:` + 可选空白 + `{`」这一条字节匹配：
+/// 够用且不引入解析开销。字符串正文里出现 `"usage":` 这种字面量的概率可以
+/// 忽略（且那种情况多半也没有 `{` 紧跟其后）。
+fn usage_reported(payload: &[u8]) -> bool {
+    const KEY: &[u8] = b"\"usage\"";
+    let mut from = 0;
+    while let Some(found) = find(&payload[from..], KEY) {
+        let mut cursor = from + found + KEY.len();
+        skip_whitespace(payload, &mut cursor);
+        if payload.get(cursor) == Some(&b':') {
+            cursor += 1;
+            skip_whitespace(payload, &mut cursor);
+            // `{` = 报了；`null` / 缺失 / 其他 = 没报
+            return payload.get(cursor) == Some(&b'{');
+        }
+        from += found + 1;
+    }
+    false
+}
+
+fn skip_whitespace(bytes: &[u8], cursor: &mut usize) {
+    while bytes.get(*cursor).is_some_and(u8::is_ascii_whitespace) {
+        *cursor += 1;
+    }
+}
+
+/// 去掉首尾 ASCII 空白（含 `\r`）：SSE 行尾可能是 `\r\n`，冒号两侧也可能有空格。
+fn trim_ascii(mut bytes: &[u8]) -> &[u8] {
+    while let Some((first, rest)) = bytes.split_first() {
+        if first.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((last, rest)) = bytes.split_last() {
+        if last.is_ascii_whitespace() {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+/// 正向查找 `needle` 的第一次出现（空 needle 恒 `None`）。
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    (0..=haystack.len() - needle.len())
-        .rev()
-        .find(|&at| &haystack[at..at + needle.len()] == needle)
+    (0..=haystack.len() - needle.len()).find(|&at| &haystack[at..at + needle.len()] == needle)
 }
 
 /// `haystack` 里是否包含 `needle`（空 needle 恒假）。
@@ -689,9 +756,7 @@ fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// 单段响应里扫这点字节的开销可以忽略（对比之下，为它引一个字符串搜索
 /// 依赖或写 KMP 都是过度设计）。
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack.len() >= needle.len()
-        && haystack.windows(needle.len()).any(|window| window == needle)
+    find(haystack, needle).is_some()
 }
 
 pub struct RecordingStream {
@@ -890,7 +955,9 @@ impl Drop for RecordingStream {
             // 上游把 usage 报出来就等于宣告本轮结束（DeepSeek / raccoon 的 usage
             // 恒在最后一帧）。这一帧既然已经下发给客户端，正文与用量就都是完整的，
             // 差的那一帧 `data: [DONE]` 不承载任何内容 —— 记成失败并把 token 清零
-            // 会把真实发生的 13 万 token 抹成 0（2026-11-29 实测 11 条）。
+            // 会把真实发生的 13 万 token 抹成 0。2026-11-29 实测 6 条这样的请求
+            // （末帧 `finish_reason:"tool_calls"` + 13 万级 usage），合计 82 万
+            // token 被清零。
             logging::verbose(
                 "[Stats]",
                 "最后一条下发帧带 usage 但未见收尾帧：按上游已宣告结束记账（用量保留）",

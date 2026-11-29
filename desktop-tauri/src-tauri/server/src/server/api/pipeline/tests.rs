@@ -166,3 +166,71 @@ fn empty_terminal_table_never_retains_response_bytes() {
     assert!(!scan.seen);
     assert!(scan.window.is_empty());
 }
+
+/// 喂若干分片给 `UsageScan`，返回最终判据。
+fn usage_after(chunks: &[&str]) -> bool {
+    let mut scan = super::UsageScan::new();
+    for chunk in chunks {
+        scan.push(chunk.as_bytes());
+    }
+    scan.last_frame_had_usage
+}
+
+/// 2026-11-29 线上形态：最后一条 `data:` 帧报了非 null 的 usage，但没有 `[DONE]`。
+/// 上游报 usage 即宣告本轮结束（内容与用量都完整），必须算「已宣告结束」。
+#[test]
+fn usage_frame_without_done_counts_as_finished() {
+    assert!(usage_after(&[
+        PLAIN_CHUNK,
+        "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":129909,\"completion_tokens\":103,\"total_tokens\":130012}}\n\n",
+    ]));
+}
+
+/// **`"usage":null` 不算报了**：WorkBuddy 转发过来的每个 delta 帧都带这个尾巴，
+/// 只按「出现过 `"usage"` 字样」判会把所有中途断流都洗成成功。
+#[test]
+fn null_usage_does_not_count_as_reported() {
+    assert!(!usage_after(&[
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"usage\":null}\n\n",
+    ]));
+    // 冒号两侧带空白也认
+    assert!(!usage_after(&["data: {\"usage\" : null}\n\n"]));
+}
+
+/// usage 出现在中间帧、最后一条帧不带 ⇒ 这一轮还没说完，不能算已结束。
+#[test]
+fn usage_in_an_earlier_frame_does_not_count() {
+    assert!(!usage_after(&[
+        "data: {\"usage\":{\"prompt_tokens\":1}}\n\n",
+        PLAIN_CHUNK,
+    ]));
+}
+
+/// 空行 / 注释行 / `event:` 行不承载载荷，不能擦掉上一条帧的结论；
+/// 收尾帧 `[DONE]` 本身不带 usage，同样不能把「已宣告结束」冲掉。
+#[test]
+fn blank_and_meta_lines_never_erase_the_verdict() {
+    const USAGE: &str = "data: {\"usage\":{\"prompt_tokens\":1}}\n\n";
+    assert!(usage_after(&[USAGE, "\n\n\n"]));
+    assert!(usage_after(&[USAGE, ": keepalive\n\n"]));
+    assert!(usage_after(&[USAGE, "event: ping\n\n"]));
+    assert!(usage_after(&[USAGE, UNSPACED_DONE]));
+}
+
+/// CRLF 行尾（部分上游这么发）与 LF 同判，且半行跨分片也要接得上。
+#[test]
+fn crlf_line_endings_are_recognized_across_chunks() {
+    assert!(usage_after(&["data: {\"usage\":{\"prompt_tokens\":1}}\r\n\r\n"]));
+    assert!(usage_after(&[
+        "data: {\"usage\":{\"prompt_tokens\":1}}\r\n\r",
+        "\n",
+    ]));
+}
+
+/// 半行（还没有换行）不算完整帧；空流 / 全空行都不算。
+#[test]
+fn incomplete_line_or_empty_stream_never_counts() {
+    assert!(!usage_after(&["data: {\"usage\":{\"prompt_tokens\":1}"]));
+    assert!(!usage_after(&[]));
+    assert!(!usage_after(&["\n\n\n"]));
+}
