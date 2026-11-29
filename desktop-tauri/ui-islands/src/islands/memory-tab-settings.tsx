@@ -138,13 +138,26 @@ const OWNER_TABS: Record<string, string> = {
 }
 
 /**
- * owner → 一级页面键。与 `OWNER_TABS` 分开，因为跳转方式不一样。
+ * owner → 一级页面键 + 显示名。与 `OWNER_TABS` 分开，因为跳转方式不一样。
  *
  * 后端 `owner_points_at_a_real_place` 单测里有一份同名清单（`PAGES`），
  * 两边必须同时改 —— 那边是闸门，这边是落地。
+ *
+ * ── 为什么是「key + 显示名」两个字段，而不是一个字符串（2026-11-29）──
+ * 原来这里只存一个值 `'WebDAV 同步'`，既当显示名又当 `showPage()` 的参数。
+ * 但 `app.js::showPage` 认的是**页面键**：
+ *
+ *     const page = PAGES.includes(target) ? target : 'overview'
+ *
+ * 中文显示名不在 `PAGES` 里，于是**静默回落到 `overview`（报表页）** ——
+ * 用户点「去 WebDAV 同步页」，跳到的是报表。不报错、不告警，只是去了别处，
+ * 比报错更难发现。
+ *
+ * 所以这两个用途必须分开：`key` 给 `showPage`，`label` 给文案。
+ * 别再把它们合并成一个字段 —— 合并那一刻就注定有一边是错的。
  */
-const OWNER_PAGES: Record<string, string> = {
-  'webdav-sync': 'WebDAV 同步',
+const OWNER_PAGES: Record<string, { key: string; label: string }> = {
+  'webdav-sync': { key: 'webdav-sync', label: 'WebDAV 同步' },
 }
 
 /**
@@ -597,9 +610,13 @@ function Settings({ onChanged }: { onChanged: () => void }): React.ReactElement 
           // 一级页面（`webdav-sync`）。两者的显示名与跳转方式都不同，所以先
           // 分别查两张表，再决定画哪种按钮 —— 而不是在一张表里混着放，
           // 然后靠 `owner` 里有没有连字符去猜。
+          //
+          // `name` 只用于**显示**，`page.key` 才是 `showPage()` 的入参。
+          // 这两者绝不能再合成一个值：显示名是中文，页面键是 `webdav-sync`，
+          // 混用会让 `showPage` 认不出来而静默回落到报表页（见 OWNER_PAGES 注释）。
           const tab = OWNER_TABS[owner]
           const page = OWNER_PAGES[owner]
-          const name = tab ?? page ?? owner
+          const name = tab ?? page?.label ?? owner
           return (
             <div key={owner} className='mm-cfg-owned'>
               <div className='mm-cfg-owned-main'>
@@ -628,7 +645,7 @@ function Settings({ onChanged }: { onChanged: () => void }): React.ReactElement 
                 <button
                   type='button'
                   className='mm-cfg-pageonly-go'
-                  onClick={() => (page ? goPage(page) : goTab(owner))}
+                  onClick={() => (page ? goPage(page.key) : goTab(owner))}
                 >
                   {t('去{tab}页 ›', { tab: name })}
                 </button>

@@ -81,6 +81,27 @@ if grep -qE '^desktop-tauri/(ui-islands|mobile|ui-kit)/.*\.tsx?$' "$staged"; the
   fi
 fi
 
+# ── 页面跳转目标预检（不需要构建）──────────────────────────────
+# `app.js::showPage` 对未知页面键**不报错**，静默回落到 `overview`（报表页）。
+# 2026-11-29 用户点「去 WebDAV 同步页」跳到报表：前端映射表里存的是显示名
+# `'WebDAV 同步'` 而不是页面键 `'webdav-sync'`。编译通过、按钮画得出来、
+# 点下去也不报错 —— 只是去了别的页，只能靠用户发现。
+#
+# 扫的是前端源码 + ui/app.js 的 PAGES 清单，纯文本，几十毫秒。
+if grep -qE '^desktop-tauri/(ui-islands|mobile|ui)/.*\.(tsx?|js)$' "$staged"; then
+  if command -v node > /dev/null 2>&1; then
+    echo "pre-commit: 检测到前端页面改动，跑跳转目标预检……"
+    if ! node scripts/precheck-pages.mjs; then
+      echo "" >&2
+      echo "pre-commit: 跳转目标预检不通过，已中止提交。" >&2
+      echo "  显示名与页面键必须分开存（详见脚本头部注释）。" >&2
+      exit 1
+    fi
+  else
+    echo "pre-commit: 找不到 node，跳过跳转目标预检。" >&2
+  fi
+fi
+
 # ── 工作流 YAML 预检（不需要 actionlint）────────────────────────
 # 改了 .github/workflows/** 就得保证 YAML 还能被 GitHub 解析。
 # 本机没有 actionlint，GitHub 解析失败的表现是「整条工作流静默不跑」——
