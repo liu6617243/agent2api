@@ -192,6 +192,10 @@ pub mod sidebar_layout;
 pub mod skills_hub;
 pub mod stats_api;
 pub mod storage_api;
+// 「WebDAV 同步」页的四个模块根目录（/api/sync-modules/*）：技能仓库 / 用量
+// 统计 / 号池管家 / 记忆中枢各传一个远端目录。全部挂 protected —— 它会改数据
+// 落点并真的往网盘传账号表，见该文件模块头
+pub mod sync_modules;
 pub mod timeouts_api;
 pub mod update;
 pub mod upgrade_api;

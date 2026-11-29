@@ -66,10 +66,21 @@ import { notifyEnter, useLoad } from './webdav-sync-shared'
  * 草稿留在配置页）纯属自找麻烦。所以这一页直接给一组输入框，保存走
  * `POST /api/memory/sync/setup`（只接受 `sync.*` 键，不碰配置页草稿）。
  *
- * ── 为什么这里只给记忆一个模块 ─────────────────────────────
- * 本仓只有记忆实现了同步：打包、三方合并、冲突裁决都是围着记忆目录转的。
- * 与其摆一排点了没反应的「立即同步」，不如只留真正会动的那一个 —— 同步
- * 入口的数量应当等于能跑的同步数量，多出来的都是噪音。
+ * ── 为什么现在有四个模块，而不是只有记忆 ─────────────────────
+ * 早先这一页只给记忆一个模块：打包、三方合并、冲突裁决都是围着记忆目录转的，
+ * 技能仓库 / 用量统计 / 号池管家只有目录名、没有同步实现 —— 摆一排点了没反应
+ * 的「立即同步」比没有按钮更糟，所以那三格连显示都撤了。
+ *
+ * 现在四条通道都真跑起来了，各自的数据形态不同，所以分成两套引擎：
+ *   · 技能仓库（目录树）→ 复用记忆那套「整包 tar.gz + manifest + 三方合并」，
+ *     因为它同样是「一堆文件，两台机器各改一份」；
+ *   · 用量统计 / 号池管家（SQLite 表 + kv 键）→ 走快照切片，整表替换。表没有
+ *     「逐行合并」的语义（同一账号在两台机器上各有一次余额查询，合并出一条没有
+ *     意义），所以按「内容哈希变了就整体覆盖」处理；
+ *   · 记忆中枢 → 仍然由 `memory/sync.rs` 自己跑，这一页只给它目录名与入口。
+ *
+ * 四个模块共用**同一台服务器、同一套凭据** —— 让用户在两个页面各填一遍账号，
+ * 必然出现「记忆能同步、技能报 401」这种无从解释的状态。
  */
 
 /**
@@ -194,6 +205,65 @@ function intervalText(minutes: number): string {
 }
 
 /**
+ * 一个模块「上次同步」的一句话结论。
+ *
+ * 三种数据形态的 `result` 字段完全不同（目录树给 `pulled/pushed/conflicts`、
+ * 表给 `pulled/uploaded/rows`），所以这里按模块分派，而不是写一个「通用」的
+ * 拼装函数 —— 那个函数只会把三套字段的并集都写一遍，然后每套都缺一半。
+ *
+ * 返回空串 = 还没同步过（调用方不渲染那一段，避免出现「· 」这种孤零零的分隔符）。
+ */
+function moduleSummary(row: m.SyncModuleRow): string {
+  const result = row.state?.result as Record<string, unknown> | undefined
+  if (!result) return ''
+  const when = row.state?.lastAt
+  const ago = typeof when === 'number' ? agoText(when) : ''
+  if (row.id === 'skills') {
+    // 后端给的字段是 `pulled` / `deleted` / `conflicts` / `files` / `bytes`。
+    // 没有「上传了几个」—— 上行永远是整棵树重打一个包（见后端 `run_tree`），
+    // 所以这里报「共 N 个文件 / X MB」比编一个「上传 N 个」更接近事实。
+    const pulled = Number(result.pulled ?? 0)
+    const deleted = Number(result.deleted ?? 0)
+    const conflicts = Number(result.conflicts ?? 0)
+    const files = Number(result.files ?? 0)
+    const bytes = Number(result.bytes ?? 0)
+    const parts = [t('共 {n} 个文件', { n: files }), sizeText(bytes)]
+    if (pulled > 0) parts.push(t('下行 {n} 个', { n: pulled }))
+    if (deleted > 0) parts.push(t('删除 {n} 个', { n: deleted }))
+    if (conflicts > 0) parts.push(t('冲突 {n} 条', { n: conflicts }))
+    return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
+  }
+  const pulled = Number(result.pulled ?? 0)
+  const uploaded = result.uploaded === true
+  const rows = (result.rows ?? {}) as Record<string, unknown>
+  const total = Object.values(rows).reduce<number>((sum, value) => sum + Number(value ?? 0), 0)
+  const parts = [t('{n} 行', { n: total }), uploaded ? t('已上传') : t('内容无变化')]
+  if (pulled > 0) parts.unshift(t('下行 {n} 行', { n: pulled }))
+  return `${parts.join(' · ')}${ago ? `（${ago}）` : ''}`
+}
+
+/**
+ * 每一行那个 `i` 的悬停说明：说清「这个模块传的是什么」。
+ *
+ * 写具体表名而不是「相关数据」：用户排查「为什么另一台机器少了几个账号」时，
+ * 需要知道号池带的是哪几张表 —— 这句话就是那件事的唯一出处。
+ */
+function moduleHint(id: string): string {
+  if (id === 'skills') {
+    return t('把技能仓库整个目录树打包上传；远端有别的设备的包时做三方合并，冲突留在本机不覆盖')
+  }
+  if (id === 'usage') {
+    return t(
+      '传用量统计的两张表：每账号的余额查询记录、按天聚合的请求量。按主键合并 —— 两台机器各记的日期都会保留，同一天取跑得多的那份'
+    )
+  }
+  if (id === 'pool') {
+    return t('传账号本体、限流事件与签到记录 —— 只传账号列表会让另一台机器把账号全判成限流中')
+  }
+  return t('由记忆中枢自己的同步引擎处理')
+}
+
+/**
  * 存储类型的可选档位。
  *
  * `s3` 存得下、跑不起来（打包与列目录还是 WebDAV 那套），所以它带 `disabled`：
@@ -267,6 +337,7 @@ function WebdavSync(): React.ReactElement {
   const { data, loading, error, reload } = useLoad(() => m.loadSync(), [])
   const conflicts = useLoad(() => m.loadSyncConflicts(), [])
   const log = useLoad(() => m.loadSyncLog(50), [])
+  const modules = useLoad(() => m.loadSyncModules(), [])
   const [busy, setBusy] = React.useState('')
   const [actionError, setActionError] = React.useState('')
   // 测连接的结果带一个来源：两张卡各有一个「测连接 / 测试连接」按钮，结果只该
@@ -284,6 +355,17 @@ function WebdavSync(): React.ReactElement {
    */
   const [intervalDraft, setIntervalDraft] = React.useState<string | null>(null)
   const preview = useLoad(() => (showPreview ? m.loadSyncPreview() : Promise.resolve(null)), [showPreview])
+
+  /**
+   * 模块根目录的草稿：`id → 输入框里的值`。
+   *
+   * 与「间隔」同一套口径 —— 中间态只活在草稿里，失焦 / 回车才提交。不 onChange
+   * 直接存的理由更硬：目录名一改就会让两台设备指向**两个互不相干的包**，各自
+   * 同步都报成功却永远看不到对方的数据。逐字符落盘意味着用户敲 `agent2api-`
+   * 的那一瞬间就已经把远端指歪了（虽然下一次敲键就改回来，但中间可能正好赶上
+   * 一次自动同步）。没有这个草稿，也做不到「改一半反悔」。
+   */
+  const [rootDrafts, setRootDrafts] = React.useState<Record<string, string>>({})
 
   // ── 凭据与目录的草稿 ──
   //
@@ -324,6 +406,7 @@ function WebdavSync(): React.ReactElement {
       reload()
       conflicts.reload()
       log.reload()
+      modules.reload()
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : String(caught))
     } finally {
@@ -355,6 +438,14 @@ function WebdavSync(): React.ReactElement {
   const blocked = !data.configured ? t('还没填 WebDAV 账号') : t('还没填 WebDAV 密码')
 
   /**
+   * 四个模块的行。加载失败时给空数组而不是抛出去：这四格是**附加**信息，
+   * 读不到只该让这四行消失，不该把整页（凭据 / 冲突 / 日志）一起变成错误页。
+   * 老版本后端没有 `/api/sync-modules` 时就是这个情形 —— 页面其余部分照常可用。
+   */
+  const moduleRows = modules.data?.modules ?? []
+  const modulesReady = modules.data?.ready ?? ready
+
+  /**
    * 「间隔」的唯一写入点：失焦 / 回车。
    *
    * 越界值（<5 或 >1440）不提交，也不弹一句报错：输入框是受控的，草稿一清就
@@ -369,6 +460,40 @@ function WebdavSync(): React.ReactElement {
     if (!Number.isFinite(next) || next === data.intervalMin) return
     if (next < 5 || next > 1440) return
     void act('interval', () => m.saveSyncSetup({ 'sync.intervalMin': next }))
+  }
+
+  /**
+   * 某一格目录名的唯一写入点：失焦 / 回车。
+   *
+   * 三种「不用提交」的情形，都不该产生一次写盘（写盘会顺带触发整页 reload，
+   * 表现为「点一下框再点走，页面闪一下」）：
+   *   · 没在编辑（草稿里没有这个 id）；
+   *   · 值和生效值一样（用户只是点进来看了看）；
+   *   · 只改了首尾斜杠 / 空格 —— 后端会把它们去掉，等于没改。
+   *
+   * 清空 = 恢复默认（后端的 `save` 对空串就是 `remove` 语义）。这与「恢复默认」
+   * 按钮走的是同一条路，只是不显示「沿用了旧配置」那句提示。
+   */
+  const commitRoot = (row: m.SyncModuleRow) => {
+    const draft = rootDrafts[row.id]
+    if (draft === undefined) return
+    const next = draft.trim().replace(/^\/+|\/+$/g, '')
+    if (next === row.root) {
+      setRootDrafts(current => {
+        const rest = { ...current }
+        delete rest[row.id]
+        return rest
+      })
+      return
+    }
+    void act(`root:${row.id}`, async () => {
+      await m.saveSyncRoots({ [row.id]: next })
+      setRootDrafts(current => {
+        const rest = { ...current }
+        delete rest[row.id]
+        return rest
+      })
+    })
   }
 
   return (
@@ -638,12 +763,108 @@ function WebdavSync(): React.ReactElement {
             </Button>
           </div>
         </div>
+
+        {/* ── 模块根目录 ──
+            四个模块各传一个远端目录。与上面的「存储预设」分开一段，是因为两者
+            的语义完全不同：预设只是备忘（不改变任何行为），这四格**真的决定数据
+            落到网盘哪个目录**。
+
+            ── 为什么逐格失焦保存，而不是一个「保存全部」──
+            改一格和改四格是两件事。四格一起提交时，只要其中一格没通过校验
+            （比如误敲了一个 `?`），另外三格的修改也一起被拒 —— 用户得挨个试
+            是哪一格的问题。逐格提交时错误只落在那一格上。
+
+            ── 为什么「恢复默认」是每格一个 ──
+            四个默认值互不相干。做成一个全局按钮，用户改了两格、只想退掉其中一格
+            时就无路可走。 */}
+        <div className='mm-sync-roots'>
+          <div className='mm-sync-roots-head'>
+            <span className='mm-sync-field-label'>
+              {t('模块根目录')}
+              <span className='mm-sync-field-aside'>
+                {t('（网盘上的目录名，不是本机路径）')}
+              </span>
+            </span>
+          </div>
+          {moduleRows.length ? (
+            moduleRows.map(row => {
+              const draft = rootDrafts[row.id]
+              const value = draft ?? row.root
+              const key = `root:${row.id}`
+              return (
+                <div className='mm-sync-root' key={row.id}>
+                  <label className='mm-sync-field-label' htmlFor={`mm-sync-root-${row.id}`}>
+                    {t(row.label)}
+                    {row.legacy ? (
+                      <span className='mm-sync-field-aside'>
+                        {t('（沿用旧配置，保存一次即写入新位置）')}
+                      </span>
+                    ) : null}
+                  </label>
+                  <div className='mm-sync-inline'>
+                    <span className='mm-sync-root-slash'>/</span>
+                    <Input
+                      id={`mm-sync-root-${row.id}`}
+                      className='mm-sync-root-input'
+                      value={value}
+                      spellCheck={false}
+                      placeholder={row.defaultRoot}
+                      onChange={event =>
+                        setRootDrafts(current => ({ ...current, [row.id]: event.target.value }))
+                      }
+                      /* 失焦 / 回车提交：与「间隔」同一套口径（见 `commitInterval`）。
+                         值没变就什么都不做 —— 用户点一下框再点走，不该产生一次写盘。 */
+                      onBlur={() => commitRoot(row)}
+                      onKeyDown={event => {
+                        if (event.key === 'Enter') {
+                          event.currentTarget.blur()
+                        }
+                      }}
+                    />
+                    {row.custom || draft !== undefined ? (
+                      <Button
+                        type='button'
+                        size='default'
+                        variant='ghost'
+                        disabled={busy === key}
+                        onClick={() =>
+                          void act(key, async () => {
+                            await m.resetSyncRoot(row.id)
+                            setRootDrafts(current => {
+                              const next = { ...current }
+                              delete next[row.id]
+                              return next
+                            })
+                          })
+                        }
+                      >
+                        {t('恢复默认')}
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              )
+            })
+          ) : (
+            <span className='mm-sync-field-hint'>
+              {modules.error
+                ? t('读不到模块目录：{error}', { error: modules.error })
+                : t('正在读取模块目录…')}
+            </span>
+          )}
+        </div>
       </section>
 
       {/* ── 快速同步 ──
-          本仓只有记忆实现了同步，所以这里只给一行：按钮可用与否直接读同步状态
-          （有没有账号、有没有密码），跑的就是 `runSync`。不再摆一排灰按钮 ——
-          点一下没反应的「同步」比没有按钮更让人怀疑整个功能。
+          四个模块各一行，每行一个「立即同步」。按钮可用与否读的是 WebDAV 凭据
+          齐不齐（四个模块共用同一台服务器），跑的是各自的通道：
+
+            · 记忆中枢 → `/api/memory/sync/run`（`selfManaged: false`）
+            · 其余三个 → `/api/sync-modules/run`
+
+          为什么不合并成一个「全部同步」按钮：四条通道的耗时差一个量级（技能仓库
+          几百个文件、用量统计几十行），一个总按钮会让人以为「点了就要等很久」，
+          于是不敢点。分开之后每一行的时间成本是它自己那一份。
 
           页头不放「刷新状态」：每次动作（保存 / 测连接 / 同步）之后 `act()` 已经
           重载了状态，再给一个手动刷新按钮等于承认「显示的可能过期」—— 而它并不会。 */}
@@ -651,10 +872,12 @@ function WebdavSync(): React.ReactElement {
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>{t('快速同步')}</div>
           <span className='mm-cfg-card-note'>
-            {t('记忆中枢是本仓唯一实现了同步的模块')}
+            {t('四个模块共用上面那台服务器，各自传到自己的根目录')}
           </span>
         </div>
 
+        {/* 记忆中枢这一行**永远**在：即使 `/api/sync-modules` 读不到（老版本后端），
+            记忆同步本身仍然可用 —— 它是这一页原本唯一能跑的那条通道。 */}
         <div className='mm-quick-row'>
           <div className='mm-quick-main'>
             <div className='mm-quick-title'>
@@ -695,6 +918,51 @@ function WebdavSync(): React.ReactElement {
             {running ? t('同步中…') : t('立即同步')}
           </Button>
         </div>
+
+        {/* 其余三个模块。`memory` 那一行由上面手写了（它要显示 `data.remoteDir`
+            与 `data.lastSyncAt`，字段来源不同），所以这里过滤掉它 —— 否则页面上
+            会出现两个「记忆中枢同步」。 */}
+        {moduleRows
+          .filter(row => row.id !== 'memory')
+          .map(row => {
+            const key = `run:${row.id}`
+            const isBusy = busy === key
+            const summary = moduleSummary(row)
+            return (
+              <div className='mm-quick-row' key={row.id}>
+                <div className='mm-quick-main'>
+                  <div className='mm-quick-title'>
+                    {t(row.label)}
+                    <span className='mm-sync-info' title={moduleHint(row.id)}>
+                      i
+                    </span>
+                  </div>
+                  <div className='mm-quick-sub'>
+                    {t('根目录')} <code>/{row.root}</code>
+                  </div>
+                  <div className={modulesReady ? 'mm-quick-ok' : 'mm-quick-off'}>
+                    {modulesReady ? t('已就绪') : blocked}
+                    {summary ? (
+                      <>
+                        <span className='mm-sync-sep'> · </span>
+                        {summary}
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  className={modulesReady ? 'mm-quick-run' : undefined}
+                  disabled={!modulesReady || isBusy}
+                  onClick={() => void act(key, () => m.runSyncModule(row.id))}
+                >
+                  {isBusy ? t('同步中…') : t('立即同步')}
+                </Button>
+              </div>
+            )
+          })}
       </section>
 
       {/* ── 同步行为（总开关 / 自动定时 / 间隔）──

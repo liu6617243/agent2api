@@ -208,6 +208,15 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     // 「上次检测是什么时候、结论是什么」要跨进程记住 —— 重启一次就看到「尚未
     // 运行检测」等于这个功能不存在。同样属于「其它零散状态」，配置写入不能动。
     "skillsHubDailyCheck",
+    // 各模块的 WebDAV 远端根目录（core::sync_roots 的 `KV_KEY`）：整份
+    // `{skills, usage, pool, memory}` 一个键 —— 「WebDAV 同步」页那四个目录框。
+    // 不是网关配置：配置写入绝不能动它，否则用户改一次 API Key 就把手填的
+    // 远端目录退回默认，两台设备从此各写一个互不相干的包（两边都报成功却
+    // 永远看不到对方的数据，且没有任何报错会提示）。
+    "syncModuleRoots",
+    // 各模块最近一次同步的结论与基线（core::sync_modules）：整份
+    // `{skills:{…}, usage:{…}, pool:{…}}` 一个键。同样是「其它零散状态」。
+    "syncModuleState",
 ];
 
 /// 这个键是否属于「其它零散状态」（即不归网关配置管）。

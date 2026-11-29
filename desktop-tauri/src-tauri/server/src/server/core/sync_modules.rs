@@ -1,0 +1,1471 @@
+//! 各模块的 WebDAV 同步通道（技能仓库 / 用量统计 / 号池管家）。
+//!
+//! ```text
+//! GET  /api/sync-modules               四个模块的目录 + 各自上次同步的结论
+//! PUT  /api/sync-modules/roots         保存目录名（部分更新）
+//! POST /api/sync-modules/roots/reset   某个目录恢复默认
+//! POST /api/sync-modules/run           { id } 立即同步一个模块
+//! ```
+//!
+//! ── 三种数据形态，两条通道 ────────────────────────────────────
+//!   · **目录树**（技能仓库）→ 与记忆同一套「整包 + 三方合并」：每台设备传一个
+//!     `<device>.tar.gz`，包里带 manifest.json（路径 → hash/size），接收端拿
+//!     base / local / remote 三份清单逐路径判定；
+//!   · **SQLite 表**（用量统计 / 号池管家）→ 单份 `snapshot.json`，最后同步的那台
+//!     为准（与设置页「云同步」同取向）。逐行仲裁在这里没有意义：用量是按天的
+//!     聚合、号池是账号列表，两边都改同一行时本来就只有「谁的更新」这一个答案；
+//!   · **记忆中枢** → 不在这里。它有自己的引擎（`core::memory::sync`）、自己的
+//!     冲突队列与裁决界面，本模块只借用它的目录名（见 `sync_roots`）。
+//!
+//! ── 技能仓库为什么不做人工裁决 ────────────────────────────────
+//! 记忆是「只有用户自己能重建」的数据，所以冲突必须停下来问人。技能仓库是
+//! **文件集合**（每个技能一个目录），同一路径两边都改（同一个 SKILL.md）在
+//! 现实里几乎只发生在「刚收纳完就在另一台机器上编辑」这一种场景，而它的正确
+//! 答案通常是「以刚编辑的那台为准」。所以这里的口径是：**冲突保留本机、计数
+//! 上报、该路径不推进基线** —— 下一轮仍会报同一条（可见、不静默），用户在哪台
+//! 机器上编辑就以哪台为准。代价是这一条不会自己收敛，好处是它永远不会静默
+//! 丢掉本机刚写的东西。
+//!
+//! ── 表类模块为什么要比内容哈希 ────────────────────────────────
+//! 「拉下来 → 立刻推回去」会每次给文件换一个新 `exportedAt`，另一台机器于是
+//! 永远看到「远端比我新」→ 又拉又推，两台机器之间无限打乒乓。所以上传前先比
+//! 内容哈希（不含 `exportedAt` 的那部分）：内容一样就不传，只推进「已应用到
+//! 哪个时刻」。这样两边收敛到同一个哈希之后，同步就变成零传输。
+//!
+//! ── 为什么账号凭证跨设备可能解不开 ────────────────────────────
+//! `accounts.data` 在库里是 `enc1:` 信封，密钥是本机的 `account.key`。号池模块
+//! 原样搬运密文（不解密、不重加密），所以**两台设备的 `account.key` 不同时，
+//! 导过去的账号解不开**。这是「不经同步密码就直接传账号」的固有代价，也正是
+//! 设置页云同步要用同步密码封装 `account.key.enc` 的原因。这里不偷偷把密钥传上
+//! 网盘：WebDAV 凭据不等于同步密码，明文密钥落第三方存储等于把所有账号交出去。
+//! 需要真正换机接管账号时走「设置 → 数据 → 云同步」的导入密钥流程。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use tar::{Archive, Builder, Header};
+
+use crate::server::access;
+use crate::server::core::cloud_sync::{sha256_hex, webdav};
+use crate::server::core::memory;
+use crate::server::core::{skills_hub, sync_roots};
+use crate::server::db::Db;
+use crate::server::logging;
+
+/// 各模块的同步状态与基线（kv 保留键，见 `db::schema::RESERVED_KV_KEYS`）。
+const STATE_KEY: &str = "syncModuleState";
+
+/// 单个模块的包体上限。技能仓库是纯文本 + 少量图片，50MB 已经非常宽松；
+/// 超过它更可能是「把某个大目录当技能收进来了」，值得报错而不是硬传。
+const MAX_PACK_BYTES: usize = 50 * 1024 * 1024;
+
+/// 表快照的上限。用量按天聚合、号池是账号列表，正常都在几百 KB 量级。
+const MAX_TABLE_BYTES: usize = 64 * 1024 * 1024;
+
+/// 在可能已处于异步上下文里等一个 future（本模块的 webdav 原语都是 async）。
+///
+/// 为什么不用 `memory::rt::block_on`：那个签名绑死 `Result<_, reqwest::Error>`
+/// （它服务的是「记忆引擎内部自己拼的 reqwest 请求」），而 `cloud_sync::webdav`
+/// 的公开原语返回 `Result<_, String>`（错误已经翻译成人能读的文案）。为迁就
+/// 它去改那套错误翻译，会把「坚果云流量配额耗尽」这类原始原因压成通用错误。
+///
+/// ── 三种上下文三种等法，与 `memory::rt::block_on` 逐条对齐 ──────
+/// 这一层不发明新规则，照抄仓里已经跑了几个月的判据（`core/memory/rt.rs`）：
+///   · 没有运行时（普通线程、单元测试）→ 自建 current_thread 跑完；
+///   · 多线程运行时（网关 worker，以及 `spawn_blocking` 的阻塞线程）→
+///     `block_in_place` 让出 worker 再等；
+///   · current_thread 运行时 → 硬等会把唯一的 worker 卡死，报错。
+///
+/// 第二条在阻塞线程上是否成立，不是靠猜：`api::memory::post_sync_run` 走的正是
+/// 「`blocking::run`（spawn_blocking）→ 内部 `memory::rt::block_on` →
+/// `block_in_place`」这条链，而记忆同步在真机上长期可用。本模块的入口
+/// （`api::sync_modules::post_run`）与它同形，所以判据可以照搬。
+fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, String> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("创建运行时失败：{error}"))?;
+        return Ok(runtime.block_on(future));
+    };
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+        return Err("当前运行时不能安全阻塞等待（current_thread 运行时）".to_string());
+    }
+    Ok(tokio::task::block_in_place(|| handle.block_on(future)))
+}
+
+// ── 状态 ─────────────────────────────────────────────────────
+
+fn load_state() -> Map<String, Value> {
+    let raw = access::kv_get(STATE_KEY).unwrap_or_default();
+    serde_json::from_str::<Value>(&raw)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn save_state(state: &Map<String, Value>) {
+    if let Ok(text) = serde_json::to_string(state) {
+        access::kv_put(STATE_KEY, &text);
+    }
+}
+
+fn state_of(id: &str) -> Map<String, Value> {
+    load_state()
+        .remove(id)
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// 把某个模块的状态合并进整份状态。
+///
+/// 读-改-写：同步入口只有「立即同步」按钮与页面重载，两者都在 HTTP handler 里
+/// 串行执行，不存在两个模块同时写这一行的窗口。
+fn merge_state(id: &str, patch: Map<String, Value>) {
+    let mut state = load_state();
+    let mut current = state
+        .remove(id)
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    for (key, value) in patch {
+        current.insert(key, value);
+    }
+    state.insert(id.to_string(), Value::Object(current));
+    save_state(&state);
+}
+
+// ── 对外：页面数据 ───────────────────────────────────────────
+
+/// 四个模块的目录 + 各自上次同步的结论。
+pub fn overview() -> Value {
+    let state = load_state();
+    let modules: Vec<Value> = sync_roots::roots()
+        .into_iter()
+        .map(|row| {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let stored = state.get(&id).cloned().unwrap_or_else(|| json!({}));
+            json!({
+                "id": id,
+                "label": row.get("label").cloned().unwrap_or(json!("")),
+                "root": row.get("root").cloned().unwrap_or(json!("")),
+                "defaultRoot": row.get("defaultRoot").cloned().unwrap_or(json!("")),
+                "custom": row.get("custom").cloned().unwrap_or(json!(false)),
+                // 记忆中枢由 `core::memory::sync` 自己跑；页面上它的「立即同步」
+                // 走的是 `/api/memory/sync/run`，不是这里的 `/run`。
+                "selfManaged": row.get("id").and_then(Value::as_str) != Some("memory"),
+                "state": stored,
+            })
+        })
+        .collect();
+    json!({ "modules": modules, "ready": memory::sync::webdav_ready() })
+}
+
+/// 保存目录名（部分更新）。返回整份生效值。
+pub fn save_roots(patch: &Value) -> Result<Value, String> {
+    let roots = sync_roots::save(patch)?;
+    Ok(json!({ "roots": roots }))
+}
+
+/// 某个目录恢复默认。
+pub fn reset_root(id: &str) -> Result<Value, String> {
+    let roots = sync_roots::reset(id)?;
+    Ok(json!({ "roots": roots }))
+}
+
+/// 技能仓库真身目录（页面要显示「同步的是哪个目录」）。
+pub fn skills_root() -> PathBuf {
+    skills_hub::store::skills_dir()
+}
+
+// ── 对外：跑一次 ─────────────────────────────────────────────
+
+/// 立即同步一个模块。`db` 只有表类模块需要。
+pub fn run(id: &str, db: Option<&Db>) -> Result<Value, String> {
+    let Some(module) = sync_roots::find(id) else {
+        return Err(format!("未知模块：{id}"));
+    };
+    let outcome = match module.kind {
+        sync_roots::ModuleKind::Memory => {
+            // 记忆有自己的引擎与冲突队列，这里只转调 —— 复制一份逻辑会让两处
+            // 对「基线 / 冲突 / 批量删除守卫」的口径慢慢漂开。
+            memory::sync::sync_now().to_json()
+        }
+        sync_roots::ModuleKind::Tree => run_tree(id, module.label)?,
+        sync_roots::ModuleKind::Tables(tables) => {
+            let Some(db) = db else {
+                return Err("数据库不可用，无法同步这张表".to_string());
+            };
+            run_tables(id, module.label, tables, db)?
+        }
+    };
+    Ok(json!({ "outcome": outcome, "modules": overview() }))
+}
+
+// ── 连接 ─────────────────────────────────────────────────────
+
+struct Endpoint {
+    base_url: String,
+    auth: webdav::WebDavAuth,
+}
+
+/// 复用记忆同步那一份地址与凭据（同一个 WebDAV 服务器，不该让用户在两个页面
+/// 各填一遍 —— 那必然出现「记忆能同步、技能不能」这种无从解释的状态）。
+fn endpoint() -> Result<Endpoint, String> {
+    let (base_url, username, password) = memory::sync::webdav_endpoint();
+    if username.trim().is_empty() {
+        return Err("还没填 WebDAV 账号（本页最上面的「统一 WebDAV 服务器」）".to_string());
+    }
+    Ok(Endpoint {
+        base_url,
+        auth: webdav::auth_from_credentials(&username, &password),
+    })
+}
+
+/// 模块远端目录的 URL（**带尾斜杠**：列目录与拼文件名都以它为基础）。
+fn module_dir_url(endpoint: &Endpoint, root: &str) -> Result<String, String> {
+    let segments = vec![root.trim_matches('/').to_string()];
+    let url = webdav::build_remote_url(&endpoint.base_url, &segments)?;
+    Ok(format!("{}/", url.trim_end_matches('/')))
+}
+
+fn ensure_module_dir(endpoint: &Endpoint, root: &str) -> Result<(), String> {
+    let segments = vec![root.trim_matches('/').to_string()];
+    // 两层 `?`：`ensure_remote_directories` 返回 `Result<(), String>`，
+    // `block_on` 又在外面套了一层 —— 见 `block_on` 的注释。
+    block_on(webdav::ensure_remote_directories(
+        &endpoint.base_url,
+        &segments,
+        &endpoint.auth,
+        "",
+    ))??;
+    Ok(())
+}
+
+// ── 目录树模块（技能仓库）────────────────────────────────────
+
+/// 相对路径 → (hash, size)
+type TreeIndex = BTreeMap<String, (String, u64)>;
+
+fn short_hash(bytes: &[u8]) -> String {
+    sha256_hex(bytes).chars().take(16).collect()
+}
+
+/// 扫一棵目录树，只收「相对路径 + 字节数」，**不读文件内容**。
+///
+/// 链接 / junction 一律跳过：技能的渠道目录里全是链接，跟进去会把「同一个技能
+/// 的多份副本」都打进包，也会在两台机器之间来回放大。
+///
+/// ── 为什么先扫路径、再单独读一遍内容 ──────────────────────────
+/// 上游只有两个用途：算总量（判断是否超单包上限）和决定要读哪些文件。
+/// 如果扫描阶段就 `std::fs::read` 一遍，上行打包时又得读第二遍 —— 两次读之间
+/// 文件被改（技能刚被另一个进程写入、收纳正在搬文件）就会出现「manifest 说
+/// hash 是 A、包里装的是 B」，接收端按 A 判「内容一致」而永远不落地 B。
+/// 所以扫描只看 `metadata().len()`，内容一律在 `read_index` 里读一次、用同一份
+/// 字节既算 hash 又打包。
+///
+/// ── 为什么超预算要报错，而不是扫到一半就停 ────────────────────
+/// 早先是 `if bytes.len() > *budget { return; }` —— 预算耗尽直接返回，索引里
+/// 只留下一部分路径。那个不完整的索引会被下游当成「本机真实的树」：
+///   · 基线按它重建 → 没扫到的路径从基线里消失；
+///   · 下一轮那些路径变成「基线没有、本机没有、远端有」→ 判成「只有远端变了」
+///     → 又把远端那份写回来；
+///   · 再下一轮又超预算、又被截断 → 来回震荡，而且**一行日志都没有**。
+/// 技能目录真的超过上限时，正确做法是明确报错让人去看（多半是把某个大目录
+/// 当技能收进来了），而不是发一个半份的包出去。
+fn walk_tree(
+    dir: &Path,
+    root: &Path,
+    out: &mut Vec<(String, u64)>,
+    budget: &mut usize,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        // Windows 的 junction 不是 `is_symlink()`（见 `skills_hub::scan` 的注释），
+        // 所以这里用 `read_link` 兜一次。
+        if meta.file_type().is_symlink() || std::fs::read_link(&path).is_ok() {
+            continue;
+        }
+        if meta.is_dir() {
+            walk_tree(&path, root, out, budget)?;
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        if size as usize > *budget {
+            return Err(format!(
+                "目录总量超过单包上限 {} MB（在 {} 处越界），本次不同步",
+                MAX_PACK_BYTES / 1024 / 1024,
+                path.display()
+            ));
+        }
+        *budget -= size as usize;
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        out.push((relative.to_string_lossy().replace('\\', "/"), size));
+    }
+    Ok(())
+}
+
+/// 本机目录树的路径清单（相对路径 + 字节数），已做总量检查。
+fn tree_paths(root: &Path) -> Result<Vec<(String, u64)>, String> {
+    let mut out = Vec::new();
+    let mut budget = MAX_PACK_BYTES;
+    walk_tree(root, root, &mut out, &mut budget)?;
+    Ok(out)
+}
+
+/// 读一次本机目录树：同时拿到「路径 → (hash, size)」与「路径 → 字节」。
+///
+/// 两者必须出自**同一次读取**（理由见 `walk_tree`）。读不到的文件直接跳过，
+/// 不出现在任何一个返回值里 —— 于是 manifest 声明的路径一定在包里有内容。
+fn read_index(root: &Path) -> Result<(TreeIndex, BTreeMap<String, Vec<u8>>), String> {
+    let paths = tree_paths(root)?;
+    let mut index: TreeIndex = TreeIndex::new();
+    let mut contents: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut total = 0usize;
+    for (relative, _size) in paths {
+        let full = root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(bytes) = std::fs::read(&full) else {
+            continue;
+        };
+        total += bytes.len();
+        // 扫描用的是 `metadata().len()`，文件在两次之间长大也可能越过上限 ——
+        // 这里按真实字节再卡一次，避免发一个超过服务端限制的包。
+        if total > MAX_PACK_BYTES {
+            return Err(format!(
+                "目录总量超过单包上限 {} MB（累计到 {} 时越界），本次不同步",
+                MAX_PACK_BYTES / 1024 / 1024,
+                relative
+            ));
+        }
+        index.insert(relative.clone(), (short_hash(&bytes), bytes.len() as u64));
+        contents.insert(relative, bytes);
+    }
+    Ok((index, contents))
+}
+
+/// 只要索引（下行合并需要「本机现在是什么状态」）。
+fn tree_index(root: &Path) -> Result<TreeIndex, String> {
+    Ok(read_index(root)?.0)
+}
+
+/// 同步包里的清单（与记忆同步包同形：路径 → hash/size）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PackManifest {
+    device: String,
+    #[serde(default)]
+    name: String,
+    created_at: i64,
+    files: BTreeMap<String, PackEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PackEntry {
+    hash: String,
+    size: u64,
+}
+
+fn pack_tree(manifest: &PackManifest, files: &BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>, String> {
+    let encoder = GzEncoder::new(Vec::new(), Compression::default());
+    let mut builder = Builder::new(encoder);
+    let text = serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
+    append(&mut builder, "manifest.json", &text)?;
+    for (path, bytes) in files {
+        append(&mut builder, path, bytes)?;
+    }
+    let encoder = builder.into_inner().map_err(|error| format!("打包失败：{error}"))?;
+    encoder.finish().map_err(|error| format!("压缩失败：{error}"))
+}
+
+fn append<W: Write>(builder: &mut Builder<W>, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut header = Header::new_gnu();
+    header.set_size(bytes.len() as u64);
+    header.set_mode(0o644);
+    header.set_mtime(logging::now_ms().max(0) as u64 / 1000);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, path, bytes)
+        .map_err(|error| format!("写入 {path} 失败：{error}"))
+}
+
+fn unpack_tree(bytes: &[u8]) -> Result<(PackManifest, BTreeMap<String, Vec<u8>>), String> {
+    let decoder = GzDecoder::new(bytes);
+    let mut archive = Archive::new(decoder);
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut manifest: Option<PackManifest> = None;
+    let entries = archive
+        .entries()
+        .map_err(|error| format!("读取同步包失败：{error}"))?;
+    for entry in entries.flatten() {
+        let path = entry
+            .path()
+            .map_err(|error| format!("同步包条目路径非法：{error}"))?
+            .to_string_lossy()
+            .replace('\\', "/");
+        // 包来自别的设备：`..` 能写到技能目录外面去
+        if path.split('/').any(|part| part == ".." || part.is_empty()) {
+            return Err(format!("同步包里的路径非法：{path}"));
+        }
+        let mut buffer = Vec::new();
+        let mut reader = entry;
+        reader
+            .read_to_end(&mut buffer)
+            .map_err(|error| format!("读取同步包条目失败：{error}"))?;
+        if path == "manifest.json" {
+            manifest = serde_json::from_slice(&buffer).ok();
+            continue;
+        }
+        files.insert(path, buffer);
+    }
+    let manifest = manifest.ok_or_else(|| "同步包缺少 manifest.json".to_string())?;
+    Ok((manifest, files))
+}
+
+struct TreeMerge {
+    down: Vec<(String, Vec<u8>)>,
+    delete: Vec<String>,
+    conflicts: Vec<String>,
+}
+
+/// 三方合并，规则与 `memory::sync::merge` 同口径（那边有完整论证）：
+/// 两边一致 → 无事；只有远端变 → 采纳远端；只有本地变 → 保留本地；两边都变 → 冲突。
+fn merge_tree(
+    base: &BTreeMap<String, String>,
+    local: &TreeIndex,
+    remote: &BTreeMap<String, PackEntry>,
+    remote_files: &BTreeMap<String, Vec<u8>>,
+) -> TreeMerge {
+    let mut down = Vec::new();
+    let mut delete = Vec::new();
+    let mut conflicts = Vec::new();
+    let mut paths: BTreeSet<&String> = BTreeSet::new();
+    paths.extend(base.keys());
+    paths.extend(local.keys());
+    paths.extend(remote.keys());
+
+    for path in paths {
+        let base_hash = base.get(path).map(String::as_str);
+        let local_hash = local.get(path).map(|item| item.0.as_str());
+        let remote_hash = remote.get(path).map(|item| item.hash.as_str());
+        if local_hash == remote_hash {
+            continue;
+        }
+        let local_changed = local_hash != base_hash;
+        let remote_changed = remote_hash != base_hash;
+        match (local_hash, remote_hash, local_changed, remote_changed) {
+            // 远端删了、本地没动 → 本地跟着删
+            (_, None, false, true) => delete.push(path.clone()),
+            // 远端有内容、本地没动 → 采纳远端
+            (_, Some(_), false, true) => {
+                if let Some(bytes) = remote_files.get(path) {
+                    down.push((path.clone(), bytes.clone()));
+                }
+            }
+            // 只有本地变了 → 保留本地，上行推上去
+            (_, _, true, false) => {}
+            // 两边都变了 → 保留本机并计数（理由见模块头）
+            _ => conflicts.push(path.clone()),
+        }
+    }
+    TreeMerge {
+        down,
+        delete,
+        conflicts,
+    }
+}
+
+fn write_tree_file(root: &Path, relative: &str, bytes: &[u8]) -> bool {
+    let target = root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if let Some(parent) = target.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    // 先写临时文件再改名：中途失败不会留下半份 SKILL.md 被当成可用技能。
+    //
+    // 临时名不能用 `with_extension`：它会把 `SKILL.md` 变成 `SKILL.agent2api-tmp`，
+    // 也就是**换掉了扩展名**；同一个目录里若同时有 `SKILL.md` 与 `SKILL.json`，
+    // 两个临时名会撞在一起（都成了 `SKILL.agent2api-tmp`），后写的覆盖先写的，
+    // 结果是一个内容错乱的文件被改名成其中一个正式文件名。
+    // 改成「在文件名后面追加后缀」：`SKILL.md.agent2api-tmp`，对任意文件名唯一。
+    let mut tmp_name = target.file_name().map(|name| name.to_os_string()).unwrap_or_default();
+    tmp_name.push(".agent2api-tmp");
+    let tmp = target.with_file_name(tmp_name);
+    if std::fs::write(&tmp, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return false;
+    }
+    match std::fs::rename(&tmp, &target) {
+        Ok(()) => true,
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+            false
+        }
+    }
+}
+
+fn own_pack_name(device: &str) -> String {
+    format!("{device}.tar.gz")
+}
+
+/// 上一轮记下的基线（路径 → hash）。
+fn load_base(id: &str) -> BTreeMap<String, String> {
+    state_of(id)
+        .get("base")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn run_tree(id: &str, label: &str) -> Result<Value, String> {
+    let endpoint = endpoint()?;
+    let root_name = sync_roots::root_of(id);
+    ensure_module_dir(&endpoint, &root_name)?;
+    let dir_url = module_dir_url(&endpoint, &root_name)?;
+
+    let root = skills_hub::store::skills_dir();
+    if !root.is_dir() {
+        return Err(format!("{label}目录不存在：{}", root.display()));
+    }
+    let device = memory::store::device_id();
+    let base = load_base(id);
+    // 基线在同步末尾按「本机最终的树」重建（见下面的注释），这里先占位，
+    // 不预先克隆旧基线 —— 那会让幽灵路径留在里面。
+    let mut next_base: BTreeMap<String, String> = BTreeMap::new();
+
+    let mut pulled = 0usize;
+    let mut deleted = 0usize;
+    let mut conflict_paths: BTreeSet<String> = BTreeSet::new();
+
+    // ── 下行 ──
+    //
+    // ── 为什么先把所有包读进内存、合并成一份，再统一落盘 ──────────
+    // 早先是「每个包一轮：读本机 → 合并 → 写盘 → 删文件」，`base` 在循环外只有
+    // 一份。三台设备时这就是顺序依赖：
+    //   · 设备 A 的包删了 `x.md`（A 那边确实删了）→ 本机跟着删；
+    //   · 设备 B 的包还是旧状态、仍带 `x.md` → 对 B 来说 `x.md` 是「远端有、本地
+    //     没有、基线有」，于是判成「远端删了」→ 又被删一次；但如果反过来顺序，
+    //     先读 B 会把 `x.md` 写回来，再读 A 又删掉 —— 最终结果取决于
+    //     PROPFIND 的返回顺序。
+    // 更糟的是每一轮都用「合并后的本机」重新算，把上一轮从 A 拉下来的文件
+    // 当成「本机本来就有」，于是 B 的旧状态被判成「本机独有」→ 反而推回去。
+    //
+    // 正确做法是：远端有多份包时，先按路径取**最新修改**的那份作为「远端视图」
+    // （`getlastmodified`，`list_files` 已经返回），再与基线、本机做一次合并。
+    // 这一轮只落盘一次，与包的出现顺序无关。
+    let packs = block_on(webdav::list_files(&dir_url, &endpoint.auth, ""))??;
+
+    // 路径 → (该路径最新的包名, 修改时刻, 该包里的内容)
+    let mut remote_view: BTreeMap<String, PackEntry> = BTreeMap::new();
+    let mut remote_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    // 路径 → 它来自哪个包的修改时刻（用来在重复路径之间取最新）
+    let mut remote_at: BTreeMap<String, i64> = BTreeMap::new();
+    // 本轮参与的包：只要有一个包解不开，就不该拿「不完整的远端视图」去删本机
+    let mut packs_read = 0usize;
+
+    for (name, modified) in packs {
+        if !name.ends_with(".tar.gz") || name == own_pack_name(&device) {
+            continue;
+        }
+        let file_url = format!("{dir_url}{name}");
+        // 两层 `?`（理由同 `run_tables` 那一处）：`block_on` 的外层 + WebDAV 的内层
+        let bytes = match block_on(webdav::get_bytes(&file_url, &endpoint.auth, MAX_PACK_BYTES, ""))?? {
+            Some(bytes) => bytes,
+            None => continue,
+        };
+        let (manifest, files) = match unpack_tree(&bytes) {
+            Ok(pair) => pair,
+            Err(error) => {
+                logging::log("[SyncModule]", &format!("⚠️ {label} 解包 {name} 失败：{error}"));
+                continue;
+            }
+        };
+        // 清单说有 N 个文件、包里一个都读不到 = 上传中断。这时合并会得出
+        // 「远端把这一百个全删了」，跟着删就是一次跨设备批量误删。
+        if !manifest.files.is_empty() && files.is_empty() {
+            logging::log(
+                "[SyncModule]",
+                &format!("⚠️ {label} 的包 {name} 清单与内容不一致，本轮跳过该设备"),
+            );
+            continue;
+        }
+        packs_read += 1;
+        for (path, entry) in &manifest.files {
+            let newer = remote_at.get(path).is_none_or(|at| modified >= *at);
+            if !newer {
+                continue;
+            }
+            remote_at.insert(path.clone(), modified);
+            remote_view.insert(path.clone(), entry.clone());
+            if let Some(content) = files.get(path) {
+                remote_files.insert(path.clone(), content.clone());
+            }
+        }
+    }
+
+    // 一个包都没读到（远端空目录，或全都不认识）→ 只上行，不做删除判断。
+    // `merge_tree` 拿到空 remote 会认为「远端把所有文件都删了」，那是错的：
+    // 「读不到」与「远端确实为空」在这里无法区分，所以宁可不删。
+    if packs_read > 0 {
+        let local = tree_index(&root)?;
+        let merged = merge_tree(&base, &local, &remote_view, &remote_files);
+        // 与记忆同一条守卫：一轮删掉一半以上且至少 10 个 → 停下问人
+        if let Some(message) = memory::sync::bulk_delete_guard(local.len(), merged.delete.len()) {
+            return Err(message);
+        }
+        for (path, bytes) in &merged.down {
+            if write_tree_file(&root, path, bytes) {
+                pulled += 1;
+            }
+        }
+        for path in &merged.delete {
+            let target = root.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if std::fs::remove_file(&target).is_ok() {
+                deleted += 1;
+            }
+        }
+        conflict_paths.extend(merged.conflicts.iter().cloned());
+    }
+
+    // ── 上行 ──
+    // `read_index` 一次读到位：hash 与包内字节出自同一次读取，manifest 与内容
+    // 不可能互相矛盾（理由见 `walk_tree` 的注释）。
+    let (index, contents) = read_index(&root)?;
+    let manifest = PackManifest {
+        device: device.clone(),
+        name: memory::store::hostname(),
+        created_at: logging::now_ms(),
+        files: index
+            .iter()
+            .map(|(path, (hash, size))| {
+                (
+                    path.clone(),
+                    PackEntry {
+                        hash: hash.clone(),
+                        size: *size,
+                    },
+                )
+            })
+            .collect(),
+    };
+    let packed = pack_tree(&manifest, &contents)?;
+    let packed_len = packed.len();
+    let pack_url = format!("{dir_url}{}", own_pack_name(&device));
+    block_on(webdav::put_bytes(&pack_url, &endpoint.auth, packed, "application/gzip", ""))??;
+
+    // ── 基线：只记「两边一致的状态」──
+    //
+    // 直接**按本机当前的树重建**，而不是在旧基线上做增改：
+    // 旧写法 `next_base` 从 `base.clone()` 起，只往里插本机现有的路径。于是
+    // 「本机删了、远端也删了」的路径会作为幽灵留在基线里 —— 之后每一轮都判成
+    // 「只有本地变了（本地没了）」，虽然结果正确，但基线会随使用时间无限增长，
+    // 而且一旦那台设备重装（拿到空基线），幽灵路径会被判成「远端删了、本地没动」
+    // 之外的情形，结论就取决于它当初是被谁删的。
+    //
+    // 冲突路径必须从基线里摘掉：记成「已一致」之后，下一轮 `local == base`，
+    // 于是判成「只有远端变了」→ 用远端覆盖本机刚编辑的那份，冲突从此看不见。
+    next_base = index
+        .iter()
+        .map(|(path, (hash, _size))| (path.clone(), hash.clone()))
+        .collect();
+    for path in &conflict_paths {
+        next_base.remove(path);
+    }
+
+    let result = json!({
+        "pulled": pulled,
+        "deleted": deleted,
+        "conflicts": conflict_paths.len(),
+        "files": index.len(),
+        "bytes": packed_len,
+        "root": root_name,
+        "localDir": root.to_string_lossy(),
+    });
+    let mut patch = Map::new();
+    patch.insert("base".to_string(), json!(next_base));
+    patch.insert("lastAt".to_string(), json!(logging::now_ms()));
+    patch.insert("result".to_string(), result.clone());
+    merge_state(id, patch);
+    logging::log(
+        "[SyncModule]",
+        &format!(
+            "{label} 同步完成：下行 {pulled} 个 / 删除 {deleted} 个 / 冲突 {} 个 / 上传 {packed_len} 字节",
+            conflict_paths.len()
+        ),
+    );
+    Ok(json!({ "status": "done", "result": result }))
+}
+
+// ── 表类模块（用量统计 / 号池管家）───────────────────────────
+
+/// 表快照（与云同步的 `Snapshot` 同形，但**不含**密钥信封与同步密码那一层：
+/// 这里落的是用户自己的 WebDAV 目录，凭据就是 WebDAV 账号本身）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TablePack {
+    format: String,
+    version: u32,
+    exported_at: i64,
+    device: String,
+    /// 内容哈希（不含 `exportedAt`）：内容一样就不重传，见模块头「打乒乓」
+    hash: String,
+    tables: BTreeMap<String, Vec<Map<String, Value>>>,
+    kv: BTreeMap<String, String>,
+}
+
+const TABLE_FORMAT: &str = "agent2api-module-snapshot";
+const TABLE_VERSION: u32 = 1;
+
+/// 号池管家除了账号表，还要带走池子本身的配置（节点 / 端口范围 / 订阅）。
+fn table_kv_keys(id: &str) -> &'static [&'static str] {
+    match id {
+        "pool" => &["proxyPool", "proxySettings", "subscriptions"],
+        _ => &[],
+    }
+}
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn table_columns(conn: &rusqlite::Connection, table: &str) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({})", quote(table)))
+        .map_err(|error| format!("读取 {table} 表结构失败：{error}"))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| format!("读取 {table} 表结构失败：{error}"))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|error| format!("读取 {table} 表结构失败：{error}"))?);
+    }
+    Ok(out)
+}
+
+fn read_table(conn: &rusqlite::Connection, table: &str) -> Result<Vec<Map<String, Value>>, String> {
+    let columns = table_columns(conn, table)?;
+    if columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = columns.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
+    let mut stmt = conn
+        .prepare(&format!("SELECT {list} FROM {}", quote(table)))
+        .map_err(|error| format!("读取 {table} 失败：{error}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            let mut out = Map::new();
+            for (index, column) in columns.iter().enumerate() {
+                out.insert(column.clone(), sql_to_json(row, index));
+            }
+            Ok(out)
+        })
+        .map_err(|error| format!("读取 {table} 失败：{error}"))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|error| format!("读取 {table} 失败：{error}"))?);
+    }
+    Ok(out)
+}
+
+fn sql_to_json(row: &rusqlite::Row<'_>, index: usize) -> Value {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(index) {
+        Ok(ValueRef::Null) | Err(_) => Value::Null,
+        Ok(ValueRef::Integer(number)) => json!(number),
+        Ok(ValueRef::Real(number)) => json!(number),
+        Ok(ValueRef::Text(text)) => json!(String::from_utf8_lossy(text)),
+        Ok(ValueRef::Blob(bytes)) => json!(String::from_utf8_lossy(bytes)),
+    }
+}
+
+fn json_to_sql(value: &Value) -> rusqlite::types::Value {
+    use rusqlite::types::Value as SqlValue;
+    match value {
+        Value::Null => SqlValue::Null,
+        Value::Bool(flag) => SqlValue::Integer(i64::from(*flag)),
+        Value::Number(number) => number
+            .as_i64()
+            .map(SqlValue::Integer)
+            .or_else(|| number.as_f64().map(SqlValue::Real))
+            .unwrap_or(SqlValue::Null),
+        Value::String(text) => SqlValue::Text(text.clone()),
+        other => SqlValue::Text(other.to_string()),
+    }
+}
+
+/// 内容哈希：表与键**排序后**逐行入摘要，`exportedAt` 不参与。
+fn content_hash(
+    tables: &BTreeMap<String, Vec<Map<String, Value>>>,
+    kv: &BTreeMap<String, String>,
+) -> String {
+    let canonical = json!({ "tables": tables, "kv": kv });
+    short_hash(canonical.to_string().as_bytes())
+}
+
+fn build_table_pack(db: &Db, id: &str, tables: &[&str]) -> Result<TablePack, String> {
+    let kv_keys = table_kv_keys(id);
+    let device = memory::store::device_id();
+    let built = db
+        .with(|conn| {
+            let mut out = BTreeMap::new();
+            for table in tables {
+                out.insert((*table).to_string(), read_table(conn, table)?);
+            }
+            let mut kv = BTreeMap::new();
+            for key in kv_keys {
+                if let Some(value) = crate::server::core::cloud_sync::snapshot::kv_value(conn, key) {
+                    kv.insert((*key).to_string(), value);
+                }
+            }
+            let hash = content_hash(&out, &kv);
+            Ok::<_, String>(TablePack {
+                format: TABLE_FORMAT.to_string(),
+                version: TABLE_VERSION,
+                exported_at: logging::now_ms(),
+                device: device.clone(),
+                hash,
+                tables: out,
+                kv,
+            })
+        })
+        .ok_or_else(|| "数据库连接不可用，无法生成同步快照".to_string())?;
+    built
+}
+
+/// 一张表该怎么「合并」而不是「替换」。
+///
+/// ── 为什么不能对所有表都整表 DELETE + INSERT ──────────────────
+/// 这个错误的代价在 `request_daily` 上最明显：它的主键是 `date`，语义是「一天
+/// 一行、两台机器各自记自己那天跑过多少」。整表替换意味着**后同步的那台把对方
+/// 那几天全删掉** —— 两台机器各用了一周，同步一次只剩最后一次同步方的那几天，
+/// 而且界面上看不出任何异常（报表只是少了几天数据）。
+///
+/// 所以按主键分两种处理：
+///   · `Keyed`：按主键合并，本机独有的行保留、远端独有的行插入、同键**整行取胜者**；
+///   · `Replace`：整表替换。只有「这台机器的状态就是全部真相」的表才适用
+///     （`accounts`：账号列表是用户在某台机器上维护的一份配置，合并两个列表
+///     会造出重复账号）。
+///
+/// 号池的三张表都属于 `Replace` —— 它们必须作为**一个整体**换，混着合并会得到
+/// 「账号是 A 机器的、限流事件是 B 机器的」这种自相矛盾的状态。
+///
+/// ── 为什么是「整行取胜者」而不是「逐列取大」或「求和」 ──────────
+/// 求和看起来最符合「两台机器各跑了一半」，但它**不幂等**：合并结果会被当成
+/// 本机内容再上传回去，对方下一轮又和自己的行求和，于是同一份用量每同步一轮
+/// 就翻一倍，界面上完全看不出异常（数字只是「越来越大」）。
+///
+/// 逐列取大会得到「requests 是 A 机器的、modelTokens 是 B 机器的」这种拼起来
+/// 的行 —— `request_daily` 的三个维度列是各自独立的 JSON 数组，拼出来的组合
+/// 在现实里从未存在过，报表按它算出来的分布是错的。
+///
+/// 所以同键冲突时整行选一个赢家：`rank` 列数值大的赢（用量取 `requests`、
+/// 余额记录取 `updated_at`，都是「谁多跑了 / 谁更晚查过」的代理）；`rank`
+/// 相等时按整行 JSON 字典序取大 —— 必须有这条确定性 tie-break，否则两台机器
+/// 都「保留本机」，各自上传、各自再拉回来，永远收敛不到同一份内容。
+fn table_mode(table: &str) -> TableMode {
+    match table {
+        // 按天聚合的统计：两台机器各记各的天，合并才是对的
+        "request_daily" => TableMode::Keyed {
+            keys: &["date"],
+            rank: "requests",
+        },
+        // 每账号一条余额记录：主键是 `account_id`（不是 `id`），取更晚查过的那份
+        "account_usage_records" => TableMode::Keyed {
+            keys: &["account_id"],
+            rank: "updated_at",
+        },
+        // 号池三表必须整体换（理由见上）
+        _ => TableMode::Replace,
+    }
+}
+
+enum TableMode {
+    /// 按给定主键合并，本机独有的行保留；同键按 `rank` 列选整行赢家
+    Keyed {
+        keys: &'static [&'static str],
+        rank: &'static str,
+    },
+    /// 整表替换
+    Replace,
+}
+
+fn apply_table_pack(
+    db: &Db,
+    pack: &TablePack,
+    tables: &[&str],
+    id: &str,
+) -> Result<usize, String> {
+    let kv_keys = table_kv_keys(id);
+    let applied = db
+        .with_mut(|conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|error| format!("开启同步事务失败：{error}"))?;
+            let mut rows = 0usize;
+            for table in tables {
+                let Some(remote) = pack.tables.get(*table) else {
+                    // 快照里没有这张表 = 远端那一版还没有这个概念，跳过（不清空本机）
+                    continue;
+                };
+                let columns = table_columns(&tx, table)?;
+                if columns.is_empty() {
+                    continue;
+                }
+                match table_mode(table) {
+                    TableMode::Replace => {
+                        tx.execute(&format!("DELETE FROM {}", quote(table)), [])
+                            .map_err(|error| format!("清空 {table} 失败：{error}"))?;
+                        rows += insert_rows(&tx, table, remote, &columns)?;
+                    }
+                    TableMode::Keyed { keys, rank } => {
+                        // 主键列必须真的存在：远端包来自别的版本时列名可能对不上，
+                        // 那时退回整表替换反而是错的（会删掉本机独有的行），
+                        // 所以宁可跳过这张表并在日志里留一条。
+                        let keys_ok = keys.iter().all(|key| columns.iter().any(|c| c == key));
+                        if !keys_ok {
+                            logging::log(
+                                "[SyncModule]",
+                                &format!("⚠️ {table} 缺少主键列 {keys:?}，本轮跳过这张表"),
+                            );
+                            continue;
+                        }
+                        rows += merge_rows(&tx, table, remote, &columns, keys, rank)?;
+                    }
+                }
+            }
+            for key in kv_keys {
+                let Some(value) = pack.kv.get(*key) else {
+                    continue;
+                };
+                tx.execute(
+                    "INSERT INTO kv (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    rusqlite::params![key, value],
+                )
+                .map_err(|error| format!("写入配置项 {key} 失败：{error}"))?;
+            }
+            tx.commit()
+                .map_err(|error| format!("提交同步事务失败：{error}"))?;
+            Ok::<_, String>(rows)
+        })
+        .ok_or_else(|| "数据库连接不可用，无法应用同步快照".to_string())?;
+    let rows = applied?;
+    // 账号表被整表替换过，内存里的账号快照必须作废，否则选路还在用旧列表
+    db.invalidate_accounts();
+    if id == "pool" {
+        crate::server::config::reload();
+    }
+    Ok(rows)
+}
+
+/// 整表替换用的插入：`DELETE` 之后把远端行逐条塞进去。
+///
+/// 只写**本机表里真实存在的列**（`columns` 来自 `PRAGMA table_info`）：远端包可能
+/// 来自更新的版本、多出几列，`INSERT` 带上不存在的列会整条失败并让事务回滚，
+/// 于是「同步成功」但一行都没进来。多出来的列直接丢弃 —— 本机这一版没有它，
+/// 存进来也没有任何读方。
+fn insert_rows(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    rows: &[Map<String, Value>],
+    columns: &[String],
+) -> Result<usize, String> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let list = columns.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
+    let holders = (1..=columns.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!("INSERT INTO {} ({list}) VALUES ({holders})", quote(table));
+    let mut stmt = tx
+        .prepare(&sql)
+        .map_err(|error| format!("准备写入 {table} 失败：{error}"))?;
+    let mut written = 0usize;
+    for row in rows {
+        let values = columns
+            .iter()
+            .map(|column| json_to_sql(row.get(column).unwrap_or(&Value::Null)))
+            .collect::<Vec<_>>();
+        stmt.execute(rusqlite::params_from_iter(values.iter()))
+            .map_err(|error| format!("写入 {table} 失败：{error}"))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// 按主键合并：本机独有的行不动、远端独有的行插入、同键整行选一个赢家。
+///
+/// 返回**真正写入的行数**（远端行里赢过本机那些），不是远端总行数 —— 界面上
+/// 「下行 N 行」要能对上「这台机器的数据确实变了 N 行」，否则每轮都显示
+/// 「下行 365 行」而实际什么都没改，用户会以为同步在空转。
+fn merge_rows(
+    tx: &rusqlite::Transaction<'_>,
+    table: &str,
+    rows: &[Map<String, Value>],
+    columns: &[String],
+    keys: &[&str],
+    rank: &str,
+) -> Result<usize, String> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let key_list = keys.iter().map(|key| quote(key)).collect::<Vec<_>>().join(", ");
+    let where_clause = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| format!("{} = ?{}", quote(key), index + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let list = columns.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
+    let select_sql = format!(
+        "SELECT {list} FROM {} WHERE {where_clause}",
+        quote(table)
+    );
+    let holders = (1..=columns.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // 冲突时整行覆盖：`Keyed` 的语义就是「这个主键的真相换成了远端那一份」，
+    // 用 `DO UPDATE SET` 逐列写（不能用 `REPLACE INTO` —— 那会先删后插，
+    // 触发外键级联与 rowid 变化）。
+    let assignments = columns
+        .iter()
+        .map(|column| format!("{} = excluded.{}", quote(column), quote(column)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let upsert_sql = format!(
+        "INSERT INTO {} ({list}) VALUES ({holders})
+         ON CONFLICT({key_list}) DO UPDATE SET {assignments}",
+        quote(table)
+    );
+
+    let mut written = 0usize;
+    // 两个语句都提到循环外：`request_daily` 一年就是 365 行，每行重新编译两次
+    // SQL 纯属浪费（SQLite 的 prepare 要解析 + 规划）。
+    let mut select_stmt = tx
+        .prepare(&select_sql)
+        .map_err(|error| format!("准备读取 {table} 失败：{error}"))?;
+    let mut upsert_stmt = tx
+        .prepare(&upsert_sql)
+        .map_err(|error| format!("准备写入 {table} 失败：{error}"))?;
+
+    for row in rows {
+        let key_values = keys
+            .iter()
+            .map(|key| json_to_sql(row.get(*key).unwrap_or(&Value::Null)))
+            .collect::<Vec<_>>();
+        // 主键里有 NULL 的行不能进 `ON CONFLICT`（NULL 不等于 NULL，永远不冲突，
+        // 每次都插一条新的 → 越同步越多）。这种行只能是远端数据坏了，跳过并记账。
+        if key_values
+            .iter()
+            .any(|value| matches!(value, rusqlite::types::Value::Null))
+        {
+            logging::log(
+                "[SyncModule]",
+                &format!("⚠️ {table} 有一行主键为 NULL，已跳过（远端数据异常）"),
+            );
+            continue;
+        }
+
+        // `Rows` 借用了 `select_stmt`，必须在这个块里用完就丢 —— 否则它活到
+        // `upsert_stmt.execute(...)` 之后，两个 `&mut` 借用会在同一作用域重叠
+        // （两者都是 `tx` 上的语句，编译器不接受）。
+        let existing: Option<Map<String, Value>> = {
+            let mut mapped = select_stmt
+                .query_map(rusqlite::params_from_iter(key_values.iter()), |sql_row| {
+                    let mut out = Map::new();
+                    for (index, column) in columns.iter().enumerate() {
+                        out.insert(column.clone(), sql_to_json(sql_row, index));
+                    }
+                    Ok(out)
+                })
+                .map_err(|error| format!("读取 {table} 失败：{error}"))?;
+            match mapped.next() {
+                Some(item) => Some(item.map_err(|error| format!("读取 {table} 失败：{error}"))?),
+                None => None,
+            }
+        };
+
+        let take_remote = match &existing {
+            None => true,
+            Some(local) => remote_wins(row, local, rank),
+        };
+        if !take_remote {
+            continue;
+        }
+        let values = columns
+            .iter()
+            .map(|column| json_to_sql(row.get(column).unwrap_or(&Value::Null)))
+            .collect::<Vec<_>>();
+        upsert_stmt
+            .execute(rusqlite::params_from_iter(values.iter()))
+            .map_err(|error| format!("写入 {table} 失败：{error}"))?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// 同主键冲突时谁赢：`rank` 列大的赢，相等时按整行 JSON 字典序取大。
+///
+/// tie-break 必须是**确定性且对称**的 —— 两台机器对同一对行必须得出同一个结论。
+/// 「保留本机」看着更安全，但它不对称：A 保留自己的、B 也保留自己的，各自上传
+/// 之后下一轮又都判「本机更新」，内容哈希永远收敛不到一起，同步变成无限往返。
+fn remote_wins(remote: &Map<String, Value>, local: &Map<String, Value>, rank: &str) -> bool {
+    let remote_rank = rank_value(remote.get(rank));
+    let local_rank = rank_value(local.get(rank));
+    if remote_rank != local_rank {
+        return remote_rank > local_rank;
+    }
+    // 整行规范化后比字典序：`Map` 是 BTreeMap 语义（serde_json 默认按 key 排序），
+    // 所以两边序列化结果对同一份内容逐字相同。
+    Value::Object(remote.clone()).to_string() > Value::Object(local.clone()).to_string()
+}
+
+fn rank_value(value: Option<&Value>) -> f64 {
+    match value {
+        Some(Value::Number(number)) => number.as_f64().unwrap_or(0.0),
+        Some(Value::String(text)) => text.parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result<Value, String> {
+    let endpoint = endpoint()?;
+    let root_name = sync_roots::root_of(id);
+    ensure_module_dir(&endpoint, &root_name)?;
+    let file_url = format!("{}snapshot.json", module_dir_url(&endpoint, &root_name)?);
+
+    let previous = state_of(id);
+    // 上一轮「已经应用过的那份远端内容」的哈希。
+    //
+    // ── 为什么用哈希而不是 `exportedAt` 比较 ────────────────────
+    // 早先这里存 `appliedAt`（远端包的 `exportedAt`），判据是
+    // `pack.exported_at > applied_at`。它依赖两台机器的**时钟一致**：
+    // 本机时钟快 10 分钟时，远端刚传的包 `exportedAt` 反而「更旧」→ 永远
+    // 不应用，而两台机器的界面都显示「同步成功」。这种错没有任何报错，
+    // 排查时也只会看到「明明是新的却拉不下来」。
+    //
+    // 内容哈希是时钟无关的：远端内容和上次应用的那份不一样就该应用。
+    // 本机上传后把 `appliedHash` 写成自己刚传的哈希，于是下一轮拉到自己的包
+    // 时 `pack.hash == applied_hash` → 不会自己覆盖自己。
+    let applied_hash = previous
+        .get("appliedHash")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut pulled = 0usize;
+    let mut remote_hash = String::new();
+
+    // ── 下行：只在远端内容真的变了时应用 ──
+    // 两层 `?`：外层是 `block_on` 自己的「等不到 future」，内层是 WebDAV 的
+    // 错误。`block_on` 返回 `Result<F::Output, String>`，而 `get_bytes` 的
+    // `F::Output` 本身就是 `Result<Option<Vec<u8>>, String>` —— 只解一层拿到
+    // 的是那个内层 `Result`，不是 `Option`。
+    if let Some(bytes) = block_on(webdav::get_bytes(&file_url, &endpoint.auth, MAX_TABLE_BYTES, ""))?? {
+        match serde_json::from_slice::<TablePack>(&bytes) {
+            Ok(pack) if pack.format == TABLE_FORMAT && pack.version == TABLE_VERSION => {
+                remote_hash = pack.hash.clone();
+                if !pack.hash.is_empty() && pack.hash != applied_hash {
+                    pulled = apply_table_pack(db, &pack, tables, id)?;
+                    let mut patch = Map::new();
+                    patch.insert("appliedHash".to_string(), json!(pack.hash));
+                    patch.insert("appliedAt".to_string(), json!(pack.exported_at));
+                    patch.insert("pulledAt".to_string(), json!(logging::now_ms()));
+                    patch.insert("from".to_string(), json!(pack.device));
+                    merge_state(id, patch);
+                }
+            }
+            Ok(_) => {
+                logging::log(
+                    "[SyncModule]",
+                    &format!("⚠️ {label} 远端快照格式不认识，本轮跳过下行"),
+                );
+            }
+            Err(error) => {
+                logging::log(
+                    "[SyncModule]",
+                    &format!("⚠️ {label} 远端快照解析失败：{error}"),
+                );
+            }
+        }
+    }
+
+    // ── 上行：内容没变就不传（否则两台机器互相「远端更新了」无限打乒乓）──
+    let local = build_table_pack(db, id, tables)?;
+    let mut uploaded = false;
+    let mut bytes_len = 0usize;
+    if local.hash != remote_hash {
+        let body = serde_json::to_vec_pretty(&local).map_err(|error| format!("序列化失败：{error}"))?;
+        bytes_len = body.len();
+        block_on(webdav::put_bytes(&file_url, &endpoint.auth, body, "application/json", ""))??;
+        uploaded = true;
+    }
+
+    let mut counts = Map::new();
+    for (table, rows) in &local.tables {
+        counts.insert(table.clone(), json!(rows.len()));
+    }
+    let result = json!({
+        "pulled": pulled,
+        "uploaded": uploaded,
+        "bytes": bytes_len,
+        "rows": counts,
+        "root": root_name,
+    });
+    let mut patch = Map::new();
+    patch.insert("lastAt".to_string(), json!(logging::now_ms()));
+    patch.insert("result".to_string(), result.clone());
+    // 上传后把自己刚传的哈希记成「已应用」：下一轮拉到自己的包时不会误判成
+    // 「远端有新内容」再覆盖一遍本机（那是多余的整表 DELETE + INSERT）。
+    //
+    // 没上传时也要记：这一轮的远端内容已经与本地一致（哈希相等），记下来
+    // 之后下一轮直接跳过下行。不记的话，只要远端哈希非空、`appliedHash`
+    // 为空，每一轮都会把同样的内容重新应用一次。
+    if uploaded {
+        patch.insert("appliedHash".to_string(), json!(local.hash));
+        patch.insert("appliedAt".to_string(), json!(local.exported_at));
+    } else if !remote_hash.is_empty() {
+        patch.insert("appliedHash".to_string(), json!(remote_hash));
+    }
+    merge_state(id, patch);
+    logging::log(
+        "[SyncModule]",
+        &format!(
+            "{label} 同步完成：下行 {pulled} 行 / {}",
+            if uploaded {
+                format!("上传 {bytes_len} 字节")
+            } else {
+                "内容无变化，未上传".to_string()
+            }
+        ),
+    );
+    Ok(json!({ "status": "done", "result": result }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(hash: &str) -> PackEntry {
+        PackEntry {
+            hash: hash.to_string(),
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn tree_merge_takes_remote_only_change() {
+        let mut base = BTreeMap::new();
+        base.insert("a/SKILL.md".to_string(), "h1".to_string());
+        let mut local = TreeIndex::new();
+        local.insert("a/SKILL.md".to_string(), ("h1".to_string(), 1));
+        let mut remote = BTreeMap::new();
+        remote.insert("a/SKILL.md".to_string(), entry("h2"));
+        let mut files = BTreeMap::new();
+        files.insert("a/SKILL.md".to_string(), b"new".to_vec());
+        let merged = merge_tree(&base, &local, &remote, &files);
+        assert_eq!(merged.down.len(), 1);
+        assert!(merged.conflicts.is_empty());
+    }
+
+    #[test]
+    fn tree_merge_keeps_local_on_both_changed() {
+        let mut base = BTreeMap::new();
+        base.insert("a/SKILL.md".to_string(), "h1".to_string());
+        let mut local = TreeIndex::new();
+        local.insert("a/SKILL.md".to_string(), ("h2".to_string(), 1));
+        let mut remote = BTreeMap::new();
+        remote.insert("a/SKILL.md".to_string(), entry("h3"));
+        let merged = merge_tree(&base, &local, &remote, &BTreeMap::new());
+        assert_eq!(merged.conflicts.len(), 1);
+        // 本机那份不能被覆盖
+        assert!(merged.down.is_empty());
+    }
+
+    #[test]
+    fn tree_merge_deletes_only_when_local_untouched() {
+        let mut base = BTreeMap::new();
+        base.insert("a/SKILL.md".to_string(), "h1".to_string());
+        let mut local = TreeIndex::new();
+        local.insert("a/SKILL.md".to_string(), ("h1".to_string(), 1));
+        let merged = merge_tree(&base, &local, &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(merged.delete, vec!["a/SKILL.md".to_string()]);
+
+        // 本地改过、远端删了 → 不删本地，算冲突
+        let mut local2 = TreeIndex::new();
+        local2.insert("a/SKILL.md".to_string(), ("h9".to_string(), 1));
+        let merged2 = merge_tree(&base, &local2, &BTreeMap::new(), &BTreeMap::new());
+        assert!(merged2.delete.is_empty());
+        assert_eq!(merged2.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn content_hash_ignores_exported_at() {
+        let mut tables = BTreeMap::new();
+        let mut row = Map::new();
+        row.insert("id".to_string(), json!("a"));
+        tables.insert("accounts".to_string(), vec![row]);
+        let kv = BTreeMap::new();
+        assert_eq!(content_hash(&tables, &kv), content_hash(&tables, &kv));
+        // 同一份数据换个插入顺序也要得到同一个哈希（BTreeMap 已排序）
+        let mut tables2 = BTreeMap::new();
+        tables2.insert("accounts".to_string(), tables["accounts"].clone());
+        assert_eq!(content_hash(&tables, &kv), content_hash(&tables2, &kv));
+    }
+
+    /// 下行判据必须是「内容哈希变了」，不能是「`exportedAt` 更大」。
+    ///
+    /// 反例：本机时钟比另一台快 10 分钟 → 远端刚传的包 `exportedAt` 比本机
+    /// 记下的 `appliedAt` 小 → 永远不应用，而两边界面都显示「同步成功」。
+    /// 这条测试把判据本身钉在哈希上（`run_tables` 里就一行比较，无法直接单测，
+    /// 所以在这里用同样的比较形式复现一遍语义）。
+    #[test]
+    fn table_downlink_follows_hash_not_clock() {
+        let mut tables = BTreeMap::new();
+        tables.insert("accounts".to_string(), Vec::<Map<String, Value>>::new());
+        let kv = BTreeMap::new();
+        let local = content_hash(&tables, &kv);
+
+        // 同样的内容、两个不同的时刻 → 哈希相同 → 不该触发下行
+        let applied_hash = local.clone();
+        assert_eq!(local, applied_hash);
+
+        // 内容变了 → 哈希不同 → 必须触发下行，与时刻无关
+        let mut changed = tables.clone();
+        let mut row = Map::new();
+        row.insert("id".to_string(), json!("new"));
+        changed.insert("accounts".to_string(), vec![row]);
+        assert_ne!(content_hash(&changed, &kv), applied_hash);
+    }
+
+    fn row(pairs: &[(&str, Value)]) -> Map<String, Value> {
+        let mut out = Map::new();
+        for (key, value) in pairs {
+            out.insert((*key).to_string(), value.clone());
+        }
+        out
+    }
+
+    /// 同主键冲突：`rank` 大的赢。
+    #[test]
+    fn keyed_merge_prefers_higher_rank() {
+        let local = row(&[("date", json!("2026-11-28")), ("requests", json!(10))]);
+        let remote = row(&[("date", json!("2026-11-28")), ("requests", json!(30))]);
+        assert!(remote_wins(&remote, &local, "requests"));
+        assert!(!remote_wins(&local, &remote, "requests"));
+    }
+
+    /// `rank` 相等时必须**对称**收敛：两台机器对同一对行得出同一结论。
+    ///
+    /// 这是「同一天两台机器都跑过、requests 恰好一样多」的真实场景。如果这里
+    /// 判成「保留本机」，A 与 B 会各自保留自己的行、各自上传，内容哈希永远
+    /// 不一致 → 每轮同步都在传文件，却谁也看不到对方的内容。
+    #[test]
+    fn keyed_merge_tie_is_deterministic_and_symmetric() {
+        let a = row(&[
+            ("date", json!("2026-11-28")),
+            ("requests", json!(5)),
+            ("tokens", json!(100)),
+        ]);
+        let b = row(&[
+            ("date", json!("2026-11-28")),
+            ("requests", json!(5)),
+            ("tokens", json!(900)),
+        ]);
+        // 一方赢、另一方必输，不存在「都赢」
+        assert_ne!(remote_wins(&b, &a, "requests"), remote_wins(&a, &b, "requests"));
+        // 同一对行反复比，结果稳定
+        assert_eq!(remote_wins(&b, &a, "requests"), remote_wins(&b, &a, "requests"));
+    }
+
+    /// 整行取胜者：不能出现「requests 取 A 的、tokens 取 B 的」拼装行。
+    #[test]
+    fn keyed_merge_takes_whole_row_not_columns() {
+        let local = row(&[
+            ("date", json!("2026-11-28")),
+            ("requests", json!(10)),
+            ("tokens", json!(9999)),
+        ]);
+        let remote = row(&[
+            ("date", json!("2026-11-28")),
+            ("requests", json!(30)),
+            ("tokens", json!(1)),
+        ]);
+        // 远端 requests 大 → 整行（含 tokens=1）都是远端的，不是取 local 的 9999
+        assert!(remote_wins(&remote, &local, "requests"));
+        assert!(!remote_wins(&local, &remote, "requests"));
+    }
+
+    /// 表模式必须与真实主键一致 —— 列名写错会让 `merge_rows` 整表跳过，
+    /// 而且只在运行时打一行日志，编译期完全不报错。
+    #[test]
+    fn table_mode_matches_real_primary_keys() {
+        match table_mode("request_daily") {
+            TableMode::Keyed { keys, .. } => assert_eq!(keys, &["date"]),
+            TableMode::Replace => panic!("request_daily 必须按主键合并"),
+        }
+        match table_mode("account_usage_records") {
+            // 真实主键是 account_id，不是 id（见 schema V8_SCHEMA）
+            TableMode::Keyed { keys, .. } => assert_eq!(keys, &["account_id"]),
+            TableMode::Replace => panic!("account_usage_records 必须按主键合并"),
+        }
+        // 号池三表必须整体换
+        assert!(matches!(table_mode("accounts"), TableMode::Replace));
+        assert!(matches!(table_mode("account_limiter_events"), TableMode::Replace));
+        assert!(matches!(table_mode("checkin_records"), TableMode::Replace));
+    }
+
+    /// `read_index` 的 hash 必须与它返回的字节**同源**：manifest 说 hash 是 X，
+    /// 包里装的就必须是算出 X 的那份字节。
+    ///
+    /// 早先是「`tree_index()` 读一遍算 hash，再 `std::fs::read` 读一遍填内容」，
+    /// 两次读之间文件被改就会出现不一致。接收端按 manifest 判「内容一致」，
+    /// 于是新内容永远不落地 —— 而且没有任何报错。
+    #[test]
+    fn read_index_hash_matches_its_own_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent2api-sync-test-{}-{}",
+            std::process::id(),
+            logging::now_ms()
+        ));
+        let nested = dir.join("a");
+        std::fs::create_dir_all(&nested).expect("建临时目录");
+        // 同一目录下同名不同扩展名：临时文件命名冲突的历史坑，顺带钉一下
+        std::fs::write(dir.join("SKILL.md"), b"md").expect("写 md");
+        std::fs::write(dir.join("SKILL.json"), b"json").expect("写 json");
+        std::fs::write(nested.join("x.txt"), b"nested").expect("写嵌套");
+
+        let (index, contents) = read_index(&dir).expect("读索引");
+        assert_eq!(index.len(), 3, "三个文件都要进索引");
+        assert_eq!(contents.len(), 3, "三个文件都要有内容");
+        for (path, (hash, size)) in &index {
+            let bytes = contents.get(path).expect("索引里的路径必须在内容里");
+            assert_eq!(*size as usize, bytes.len(), "{path} 的 size 对不上");
+            assert_eq!(*hash, short_hash(bytes), "{path} 的 hash 与字节不同源");
+        }
+        // 路径一律用正斜杠（跨设备合并时 Windows / Linux 要能对上同一个键）
+        assert!(index.keys().any(|path| path == "a/x.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -446,10 +446,126 @@ pub(crate) async fn get_bytes(
     download::get_bytes(url, auth, max_bytes, user_agent).await
 }
 
+/// 列一个目录下的文件（PROPFIND，Depth: 1），返回 `(文件名, 修改时刻 epoch ms)`。
+///
+/// 只取 `<D:href>` 的尾段与同块里的 `getlastmodified`，不做 XML 解析：不同
+/// 实现的命名空间前缀大小写不一（`<D:href>` / `<d:href>` / 无前缀），按
+/// 「`href>` 到下一个 `<`」取文本三种写法都能命中；引一个 XML 解析器只为读
+/// 两个字段，代价与踩坑面都不划算。
+///
+/// 目录本身（以 `/` 结尾的 href）会被过滤掉 —— 调用方要的是「有哪些包」，
+/// 拿到一个和自己的父目录同名的条目只会让它多写一行「这不是 .tar.gz」。
+pub(crate) async fn list_files(
+    dir_url: &str,
+    auth: &WebDavAuth,
+    user_agent: &str,
+) -> Result<Vec<(String, i64)>, String> {
+    let body = r#"<?xml version="1.0" encoding="utf-8" ?>
+<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:getcontentlength/><D:getlastmodified/></D:prop></D:propfind>"#;
+    let response = apply_auth(
+        client(user_agent)?
+            .request(method_propfind(), dir_url)
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .body(body)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|error| transport_error("PROPFIND", dir_url, &error))?;
+    let status = response.status();
+    // 404 / 409 = 目录还不存在，对调用方是「远端还没有包」而不是错误
+    if status == StatusCode::NOT_FOUND || status == StatusCode::CONFLICT {
+        return Ok(Vec::new());
+    }
+    let text = response.text().await.unwrap_or_default();
+    if !(status.is_success() || status == StatusCode::MULTI_STATUS) {
+        return Err(status_error_with_body("PROPFIND", status, dir_url, &text));
+    }
+    Ok(parse_file_list(&text))
+}
+
+/// 从 PROPFIND 响应里取 `(文件名, 修改时刻)`（拆出来是为了能离线测游标逻辑）。
+fn parse_file_list(text: &str) -> Vec<(String, i64)> {
+    let mut out: Vec<(String, i64)> = Vec::new();
+    let lowered = text.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while let Some(found) = lowered[cursor..].find("href>") {
+        let start = cursor + found + "href>".len();
+        let Some(end) = text[start..].find('<') else {
+            break;
+        };
+        let href = text[start..start + end].trim();
+        // `end` 是相对 `text[start..]` 的偏移，绝对位置得加上 `start` ——
+        // 直接拿 `end` 切片会指回文档开头（撞巧还能切在 UTF-8 字符中间 panic）。
+        let after = start + end;
+        cursor = after;
+        let name = href.rsplit('/').next().unwrap_or("");
+        // 目录条目（href 以 / 结尾）与百分号编码的空名一律跳过
+        if name.is_empty() || href.ends_with('/') {
+            continue;
+        }
+        let window_end = char_boundary_at_or_before(text, (after + 1200).min(text.len()));
+        let window = &text[after..window_end];
+        let modified = last_modified(window);
+        out.push((percent_decode(name), modified));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+/// 把一个字节下标收到最近的字符起点上（向前收）。
+fn char_boundary_at_or_before(text: &str, index: usize) -> usize {
+    let mut at = index.min(text.len());
+    while at > 0 && !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// 取 `<D:response>` 块里的 `getlastmodified`，转成 epoch ms；取不到返回 0。
+fn last_modified(block: &str) -> i64 {
+    let lowered = block.to_ascii_lowercase();
+    let Some(found) = lowered.find("getlastmodified>") else {
+        return 0;
+    };
+    let start = found + "getlastmodified>".len();
+    let Some(end) = block[start..].find('<') else {
+        return 0;
+    };
+    let raw = block[start..start + end].trim();
+    chrono::DateTime::parse_from_rfc2822(raw)
+        .or_else(|_| chrono::DateTime::parse_from_rfc3339(raw))
+        .map(|time| time.timestamp_millis())
+        .unwrap_or(0)
+}
+
+/// `%E4%B8%AD` → 中文。href 里的文件名是百分号编码的，不解码会让「中文技能名」
+/// 在日志与冲突列表里变成一串 `%E…`。
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 /// 删除一个文件（当前只在「上传失败后清理半截数据」之外使用；保留给将来的
 /// 「清空远端」按钮）。404 视为成功。
-#[allow(dead_code)]
-pub(crate) async fn delete(url: &str, auth: &WebDavAuth, user_agent: &str) -> Result<(), String> {
+#[allow(dead_code)]pub(crate) async fn delete(url: &str, auth: &WebDavAuth, user_agent: &str) -> Result<(), String> {
     let response = apply_auth(
         client(user_agent)?
             .delete(url)

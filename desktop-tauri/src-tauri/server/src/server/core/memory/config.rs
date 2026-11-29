@@ -600,12 +600,16 @@ static SCHEMA: &[Knob] = &[
 
     // ===== WebDAV 同步 =====
     //
-    // ── 本仓只有「记忆」自己上云 ───────────────────────────────
-    // 同步包的内容是记忆目录下的 general / projects / profile（见 `sync::sync_roots`）。
+    // ── 同步范围：记忆 + 另外三个模块（2026-11-28 起）─────────────
+    // 记忆的同步包是记忆目录下的 general / projects / profile（见 `sync::sync_roots`）。
     // 这里原本还有一组 `sync.modules.*`（技能仓库 / 用量统计 / 号池 / 提示词库的
-    // 远端根目录）：本仓从来没实现过那四个模块的同步，那些目录名只用于界面展示，
-    // 改了不会让任何东西开始传 —— 已连同界面上那四个输入框一起删除。记忆的远端
-    // 目录只有 `sync.remoteDir` 一个键，不再有第二个投影。
+    // 远端根目录），但那时本仓没实现过那四个模块的同步，那些目录名只用于界面
+    // 展示，改了不会让任何东西开始传 —— 2026-11-25 整组删除。
+    //
+    // 现在技能仓库 / 用量统计 / 号池管家三条通道真的跑起来了，它们的目录改存在
+    // **另一个键** `syncModuleRoots`（kv 保留键，见 `core::sync_roots`），不在
+    // 这张旋钮表里 —— 那四格属于同步页的「模块根目录」，不是配置页的旋钮。
+    // 这里只剩记忆这一个 `sync.remoteDir`，它现在也归同步页管（见下）。
     // ── 这一整组为什么都不在配置页画控件（2026-11-25）────────────
     // 「同步」页已经有完整的一套：地址 / 账号 / 密码 / 预设 / 显示名各有输入框
     // （`memory-tab-sync.tsx` 的凭据卡，保存走 `POST /api/memory/sync/setup`），
@@ -640,10 +644,19 @@ static SCHEMA: &[Knob] = &[
         "经系统密钥加密后落 config.json，接口只回「已设置」；不进同步包", "\"\""), "webdav-sync"),
     owned_by(knob_d("sync.deviceName", Kind::Text, Tier::Advanced, "同步", "本机显示名",
         "留空 = 用系统电脑名（也读不到才退到设备 id）；随同步包上传，别的设备在设备列表里看到的就是它", "\"\""), "webdav-sync"),
-    // 远端目录的编辑入口**只在配置页**（上面已说明理由）：同步页的凭据卡撤掉了
-    // 这个框，所以这里不能标 `owned_by(…, "webdav-sync")`。
-    knob_d("sync.remoteDir", Kind::Text, Tier::Advanced, "同步", "远端目录名",
-        "同一账号下的多台设备必须一致：改它等于换一个远端包，两边都「成功」却看不到对方的数据", "\"agent2api-memory\""),
+    // 远端目录的编辑入口**已搬到同步页**（2026-11-28）。
+    //
+    // 早先它留在这里，是因为同步页的凭据卡只管「怎么连」、不给目录框，配置页是
+    // 唯一入口。现在「WebDAV 同步」页有了「模块根目录」一组四个框（技能仓库 /
+    // 用量统计 / 号池管家 / 记忆中枢），记忆中枢那一格就是这件事的编辑入口 ——
+    // 而且它写的是新键 `syncModuleRoots.memory`，`sync_roots` 读它时会把本键当
+    // 老配置回落（`legacy` 标记会在页面上提示「沿用旧配置，保存一次即写入新位置」）。
+    //
+    // 所以这里必须标 `owned_by(…, "webdav-sync")`：留着可编辑会变成「配置页改了
+    // 没反应」—— 只要 `syncModuleRoots.memory` 已有值，本键就被回落逻辑越过。
+    owned_by(knob_d("sync.remoteDir", Kind::Text, Tier::Advanced, "同步", "远端目录名",
+        "同一账号下的多台设备必须一致：改它等于换一个远端包，两边都「成功」却看不到对方的数据",
+        "\"agent2api-memory\""), "webdav-sync"),
     owned_by(opts(knob_d("sync.preset", Kind::Enum, Tier::Advanced, "同步", "存储预设",
         "仅备忘：帮你记住这台服务器是哪家的，不改变任何同步行为", "\"custom\""),
         &["custom", "jianguoyun", "nextcloud", "synology", "fnos"]), "webdav-sync"),

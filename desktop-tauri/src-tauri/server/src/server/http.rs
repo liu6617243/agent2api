@@ -453,6 +453,20 @@ pub fn panel_router(state: ServerState) -> Router {
         )
         .route("/api/memory/sync/log", get(api::memory::get_sync_log))
         .route("/api/memory/sync/preview", get(api::memory::get_sync_preview))
+        // ── WebDAV 同步页的四个模块根目录 ──
+        // 技能仓库 / 用量统计 / 号池管家 / 记忆中枢各传一个远端目录。
+        // `run` 只服务前三个：记忆中枢的「立即同步」仍走 `/api/memory/sync/run`
+        // （它有自己的冲突队列与裁决流程，两处入口会让冲突状态对不上）。
+        .route("/api/sync-modules", get(api::sync_modules::get_overview))
+        .route(
+            "/api/sync-modules/roots",
+            axum::routing::put(api::sync_modules::put_roots),
+        )
+        .route(
+            "/api/sync-modules/roots/reset",
+            post(api::sync_modules::post_root_reset),
+        )
+        .route("/api/sync-modules/run", post(api::sync_modules::post_run))
         // ── 技能仓库（侧边栏「资源库 → 技能仓库」）──
         // 读接口 GET（可被排障工具按 URL 直接打开），写接口一律 POST。
         // 全部挂 protected：sync 会把渠道目录里的副本收进中央、把目录换成交接

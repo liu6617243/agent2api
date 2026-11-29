@@ -89,6 +89,12 @@ pub(crate) mod title_routing;
 // 云同步（设置页「数据 → 云同步」）：WebDAV / S3 兼容存储上的业务数据快照。
 // 范围、密钥封装与自动同步的触发口径见该模块头
 pub mod cloud_sync;
+// 各模块的 WebDAV 远端根目录（技能仓库 / 用量统计 / 号池管家 / 记忆中枢）：
+// 「WebDAV 同步」页那一组目录框的配置层，见该模块头
+pub mod sync_roots;
+// 上述四个模块的同步通道：技能走目录树三方合并，用量 / 号池走表快照切片，
+// 记忆仍由 `memory::sync` 自己的引擎跑，见该模块头
+pub mod sync_modules;
 pub mod credential_maintenance;
 pub mod crypto;
 pub mod custom_providers;

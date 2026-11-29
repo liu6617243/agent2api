@@ -1452,6 +1452,76 @@ export function resolveSyncConflict(id: number, resolution: 'local' | 'remote' |
   return api('POST', '/api/memory/sync/conflicts', { id, resolution })
 }
 
+/* ─── WebDAV 同步 · 四个模块根目录（`core::sync_roots` + `core::sync_modules`）───
+
+   ── 为什么这四个框不在记忆的同步接口里 ──────────────────────
+   它们服务的是四个**平级**的数据域（技能仓库 / 用量统计 / 号池管家 / 记忆中枢），
+   只是共用同一台 WebDAV 服务器。挂在 `/api/memory/sync/*` 下面会让「技能仓库
+   同步」看起来是记忆的一个开关，而它连数据类型都不同（目录树 vs SQLite 表）。
+
+   ── `root` 是什么 ────────────────────────────────────────
+   网盘上的**远端目录名**，不带前后斜杠。不是本机路径 —— 本机路径由各模块自己
+   决定（技能是 `skills_dir()`、记忆是 `store::root()`、用量 / 号池在 SQLite）。
+   页面上写「根目录」而不是「路径」，就是为了不让用户去填 `D:\...`。 */
+
+/** 一个模块的目录 + 上次同步结论。 */
+export type SyncModuleRow = {
+  id: 'skills' | 'usage' | 'pool' | 'memory' | string
+  label: string
+  /** 生效的远端目录名（已含老配置回落） */
+  root: string
+  /** 出厂默认值，「恢复默认」要显示它 */
+  defaultRoot: string
+  /** 这一格是否被改过 */
+  custom: boolean
+  /**
+   * 值来自老配置项 `sync.remoteDir`（2026-11-25 之前记忆只有一个目录键）。
+   * 前端据此提示「沿用了旧配置，保存一次就写进新位置」—— 不提示的话，
+   * 用户会以为这一格是新填的，改回去也说不清改的是什么。
+   */
+  legacy?: boolean
+  /**
+   * 是否由本模块自己的「立即同步」跑。
+   *
+   * `memory` 为 false：它的立即同步走 `/api/memory/sync/run`（带冲突队列），
+   * 这里再给一个入口会让「冲突裁决」和「同步结果」对不上。
+   */
+  selfManaged: boolean
+  /** 上次同步的结论（`result` / `lastAt` / `appliedAt`…），没跑过是空对象 */
+  state: Record<string, unknown>
+}
+
+export type SyncModulesView = {
+  modules: SyncModuleRow[]
+  /** WebDAV 账号填了没有（决定「立即同步」可不可点） */
+  ready: boolean
+}
+
+export function loadSyncModules(): Promise<SyncModulesView> {
+  return api('GET', '/api/sync-modules')
+}
+
+/**
+ * 保存目录名（部分更新）。
+ *
+ * 只传改过的那几格：页面可能已经过期，把四格整份回写会把别处刚改的值覆盖掉。
+ * 返回整份生效值，直接拿去铺输入框 —— 不用再发一次 GET，也就没有「保存成功
+ * 但框里还是旧值」这种中间态。
+ */
+export function saveSyncRoots(patch: Record<string, string>): Promise<{ roots: SyncModuleRow[] }> {
+  return api('PUT', '/api/sync-modules/roots', patch)
+}
+
+/** 某一格恢复出厂默认。 */
+export function resetSyncRoot(id: string): Promise<{ roots: SyncModuleRow[] }> {
+  return api('POST', '/api/sync-modules/roots/reset', { id })
+}
+
+/** 立即同步一个模块（`memory` 不要走这里，见 `SyncModuleRow.selfManaged`）。 */
+export function runSyncModule(id: string): Promise<{ outcome: unknown; modules: SyncModulesView }> {
+  return api('POST', '/api/sync-modules/run', { id })
+}
+
 export function previewImport(path?: string, limit = 60): Promise<ImportPreview> {
   return api('POST', '/api/memory/import/preview', { path, limit })
 }

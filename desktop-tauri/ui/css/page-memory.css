@@ -2971,6 +2971,37 @@
   .mm-sync-pair { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* ── 模块根目录：四行「标签 / 输入框 + 恢复默认」──
+   为什么不做成 .mm-sync-pair 那种两列网格：四个目录名的长度差很多
+   （`agent2api-skills` / `agent2api-memory`），两列时每一格的输入框宽度跟着
+   邻居走，短名字那格会空出一大截，看起来像没填。一行一格的宽度是稳定的。
+
+   这一组与上面的「存储预设 / 电脑名」之间用一条分隔线断开：上面的两格只是备忘
+   （不改变任何同步行为），下面四格**真的决定数据落到网盘哪个目录** —— 用留白
+   而不是换卡片来表达，是因为它们同属「本机与存储预设」这一件事的配置面。 */
+.mm-sync-roots {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.mm-sync-roots-head { min-width: 0; }
+.mm-sync-root { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+/* 目录名前那个固定的 `/`：它是远端路径的根，不属于用户可编辑的部分。
+   单独一个 span 而不是塞进 Input 的前缀，是为了让「输入框里那串就是目录名」
+   这件事在视觉上成立 —— 复制粘贴时也不会带上斜杠。 */
+.mm-sync-root-slash {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-3);
+  flex: none;
+}
+/* 输入框吃掉剩余宽度，但留出「恢复默认」的位置：那一格按钮只在改过时出现，
+   所以宽度是动态的 —— 用 flex:1 + min-width:0 让它自己算，不用固定宽度。 */
+.mm-sync-root-input { flex: 1 1 auto; min-width: 0; }
+
 .mm-conflict {
   border: 1px solid var(--border);
   border-left: 3px solid var(--warn);

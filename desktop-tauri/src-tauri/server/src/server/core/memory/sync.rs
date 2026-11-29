@@ -318,23 +318,47 @@ fn has_credentials() -> bool {
     !config::text_of("sync.username").trim().is_empty()
 }
 
+/// 记忆的远端目录名。
+///
+/// ── 为什么改成向 `sync_roots` 取 ────────────────────────────
+/// 「WebDAV 同步」页现在把四个模块的远端目录摆在一起（技能 / 用量 / 号池 /
+/// 记忆），其中记忆那一格就是这一页的第 4 个输入框。如果这里仍然只读
+/// `sync.remoteDir`，那一格改了不会生效 —— 用户在页面上把 `agent2api-memory`
+/// 改成别的，记忆同步照旧传到旧目录，而界面显示的是新目录。
+///
+/// `sync_roots` 对记忆的回落顺序是「`syncModuleRoots.memory` → `sync.remoteDir`
+/// → 默认 `agent2api-memory`」，所以老配置（只写过 `sync.remoteDir`）照样生效。
 fn remote_dir() -> String {
-    let configured = config::text_of("sync.remoteDir").trim().to_string();
-    // 用户手填时经常带前导斜杠（`/agent2api-memory`），而 `remote_url()` 自己会
-    // 补那一个 —— 不剥掉就拼出 `https://host//agent2api-memory`。多数 WebDAV
-    // 服务端能容忍双斜杠，但有些（含部分反代）会 404，而错误信息里那串双斜杠
-    // 看起来像客户端 bug。同理，尾随斜杠会让空目录变成一个多余的段。
-    let trimmed = configured.trim_matches('/').to_string();
-    if trimmed.is_empty() {
-        "agent2api-memory".to_string()
-    } else {
-        trimmed
-    }
+    super::super::sync_roots::root_of("memory")
 }
 
 /// 远端目录地址。
 fn remote_url() -> String {
     format!("{}/{}", base_url(), remote_dir())
+}
+
+/// WebDAV 连接参数（地址 / 账号 / 密码明文），给同页的其它模块同步通道复用。
+///
+/// ── 为什么对外暴露「密码明文」──────────────────────────────
+/// 「WebDAV 同步」页上的四个模块框共用同一台服务器、同一套凭据 —— 技能仓库与
+/// 用量统计要连的是同一个网盘。若各自再读一遍 `sync.password` 并各自解一次密，
+/// 就会有四份解密封装、四处口径；更糟的是将来换 `Kind::Secret` 的实现（比如加
+/// 主密码）时漏改一处，表现是「记忆能同步、技能报 401」。
+///
+/// 明文只活在本次调用栈里（返回值是 `String`，调用方用完即弃），不落盘、
+/// 不写日志、不进任何响应体。这条边界的唯一消费方是 `core::sync_modules`。
+pub fn webdav_endpoint() -> (String, String, String) {
+    (
+        base_url(),
+        config::text_of("sync.username").trim().to_string(),
+        // `text_of` 对 Secret 类的键会解密，这里拿到的就是明文
+        config::text_of("sync.password").to_string(),
+    )
+}
+
+/// 凭据齐不齐（页面用它决定「立即同步」按钮是否可点）。
+pub fn webdav_ready() -> bool {
+    has_credentials()
 }
 
 // ── 这里原本有一张「各模块同步目录」表（`MODULES` / `modules_json`）────
@@ -1893,7 +1917,7 @@ pub fn purge_cache() -> Result<usize, String> {
 ///
 /// 纯函数，能离线测 —— 这条判据如果写错，要么永远拦（同步变成摆设），
 /// 要么永远不拦（误删没人挡）。
-fn bulk_delete_guard(local_files: usize, deleting: usize) -> Option<String> {
+pub(crate) fn bulk_delete_guard(local_files: usize, deleting: usize) -> Option<String> {
     if deleting < 10 || deleting * 2 < local_files {
         return None;
     }
