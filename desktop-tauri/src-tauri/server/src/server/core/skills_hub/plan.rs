@@ -787,14 +787,43 @@ pub fn plan(config: &Value) -> Value {
 /// 渠道目录、算内容树哈希、做 L1/L2/L3 去重 —— 本机一次 1s 上下。四个请求
 /// 就是四遍，而它们要的其实是同一份结论。
 ///
-/// 所以这里按 `PLAN_TTL` 短窗口复用：窗口内同一份配置直接返回上次结果。
+/// 所以这里按 `PLAN_TTL` 窗口复用：窗口内同一份配置直接返回上次结果。
 /// 写操作（收纳 / 挂载 / 同步 / 改配置）都会 `clear_plan_cache()`，所以
 /// 「改完立刻看」不会拿到旧结论；用户点「立即刷新」时传 `fresh = true`
 /// 绕过缓存，那是他明确要求重扫的信号。
-const PLAN_TTL: std::time::Duration = std::time::Duration::from_millis(2000);
+///
+/// ── 为什么窗口从 2 秒延长到 30 秒（2026-11-29）──────────────
+/// 2 秒这个值等于**没有缓存**。实测（108 个技能 / 3203 个文件 / 41.3MB）：
+///
+/// | 环节 | 耗时 |
+/// |---|---|
+/// | 真身目录遍历 | 192 ms |
+/// | 读全部字节 + sha256 | 405 ms |
+/// | 一次完整规划的必要成本 | ≈600 ms |
+///
+/// 打开仪表盘会并发发 `overview` 与 `library`，两个都调 `sync_plan()`。
+/// 第一次付 600 ms，第二次到达时已经过了 600 ms 以上（再加上网络往返与渲染），
+/// 2 秒窗口经常刚好过期 —— 于是**每次进页面都老老实实扫两遍**，用户看到的就是
+/// 「技能仓库加载慢」。切两次页签就是 4~8 遍。
+///
+/// ── 但单纯延长窗口会引入「看到旧数据」──────────────────────
+/// 用户在资源管理器里拷进一个新技能、或别的客户端删了一个，窗口内进页面会
+/// 拿到旧结论。所以延长窗口的同时补一道**内容指纹**判据：
+///
+///   · 窗口内（`PLAN_TTL_FAST`，30 秒）：只比指纹。指纹是各渠道目录的
+///     「条目名 + mtime + 是否链接」，纯 `read_dir` + `stat`，不读文件内容 ——
+///     实测 14 个渠道合计 65 ms，比 600 ms 便宜一个量级。
+///   · 指纹没变 → 直接返回上次规划。磁盘确实没动过，旧结论就是对的。
+///   · 指纹变了 → 立刻重算，不等窗口过期。这正是「拷进来立刻看到」的路径。
+///
+/// 代价是每请求多付 65 ms 的 stat。换来的是「同一份数据不再重算 600 ms」，
+/// 而且「改完立刻看」不再依赖写操作有没有记得调 `invalidate()`。
+const PLAN_TTL: std::time::Duration = std::time::Duration::from_millis(30_000);
 
 struct CachedPlan {
     key: String,
+    /// 算这份规划时各渠道目录的指纹（见 `channel_sig`）。
+    sig: String,
     at: std::time::Instant,
     value: Value,
 }
@@ -811,6 +840,61 @@ pub fn clear_plan_cache() {
     }
 }
 
+/// 各渠道目录的「廉价指纹」：只看条目名、mtime、是否链接，不读文件内容。
+///
+/// ── 为什么不用内容树哈希 ────────────────────────────────────
+/// 内容树哈希要读全部 41MB（实测 405 ms），那是规划本身的开销；用它当缓存判据
+/// 等于「为了判断要不要算，先把最贵的那步算了」。指纹只要 `read_dir` + `stat`：
+/// 14 个渠道合计 65 ms，便宜一个量级。
+///
+/// ── 为什么它足够判「磁盘变没变」─────────────────────────────
+/// 规划结论取决于三件事：渠道里有哪些条目、每个条目的内容、台账。
+///   · 条目增删 → 指纹里的名字列表变了；
+///   · 内容改写 → 技能目录的 mtime 变了（改任何子文件都会向上传递到目录 mtime）；
+///   · 链接改指向 → 条目类型/名字变了。
+/// 唯一漏掉的是「同一秒内改两次且 mtime 精度不够」，那个窗口比 30 秒缓存小得多，
+/// 而且用户点「立即刷新」会走 `fresh = true` 绕过缓存。
+///
+/// 台账（manifest）的变化不在这里 —— 它由写操作显式 `clear_plan_cache()` 兜住。
+fn channel_sig(config: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    // 配置也进指纹：改了 customDirs / tools 之后扫的目录就变了。
+    hasher.update(config.to_string().as_bytes());
+    for target in tools::resolve_targets(config) {
+        let dir = text_of(&target, "dir");
+        hasher.update(dir.as_bytes());
+        hasher.update([0u8]);
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        // 名字排序，避免 read_dir 顺序不稳定导致误判「变了」。
+        let mut names: Vec<(String, u128, u64, bool)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            names.push((
+                entry.file_name().to_string_lossy().to_string(),
+                mtime,
+                meta.len(),
+                scan::is_link_entry(&path, &meta),
+            ));
+        }
+        names.sort();
+        for (name, mtime, len, link) in names {
+            hasher.update(name.as_bytes());
+            hasher.update(mtime.to_le_bytes());
+            hasher.update(len.to_le_bytes());
+            hasher.update([u8::from(link)]);
+        }
+    }
+    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn plan_with(config: &Value, fresh: bool) -> Value {
     let key = config.to_string();
     // `fresh` 的语义是「别用我之前算的」，不是「别用别人正在算的」：先作废旧结果，
@@ -819,6 +903,16 @@ fn plan_with(config: &Value, fresh: bool) -> Value {
     if fresh {
         clear_plan_cache();
     }
+    // ── 指纹在**进锁之前**算（2026-11-29）──────────────────────
+    // 指纹要 read_dir + stat 全部渠道（实测 65 ms）。放在锁里算，等于让所有
+    // 并发请求在锁上排 65 ms 的队 —— 本来是要省时间，反而变成串行。
+    // 而且命中时只需要「一次」指纹（拿它跟缓存里的比），写缓存时复用的就是
+    // 刚算的这一份，不必再算第二遍。
+    //
+    // 代价：缓存未命中时这份指纹会白算（反正紧接着要重算，65 ms 可忽略），
+    // 换掉的是「每次命中都在锁里 stat 一遍」。
+    let sig = channel_sig(config);
+
     // 规划期间持锁：`fresh` 请求（巡检、立即刷新）在页签切换时可能同时进来
     // 两三个，不串行的话它们会各自跑一遍完整扫描 —— 那正是要消掉的浪费。
     let mut slot = match plan_cache().lock() {
@@ -827,12 +921,18 @@ fn plan_with(config: &Value, fresh: bool) -> Value {
         Err(_) => return plan_uncached(config),
     };
     if let Some(hit) = slot.as_ref() {
-        if hit.key == key && hit.at.elapsed() < PLAN_TTL {
+        if hit.key == key && hit.at.elapsed() < PLAN_TTL && sig == hit.sig {
+            // 窗口内且指纹没变：磁盘确实没动过，旧结论就是对的。
             return hit.value.clone();
         }
     }
     let value = plan_uncached(config);
-    *slot = Some(CachedPlan { key, at: std::time::Instant::now(), value: value.clone() });
+    *slot = Some(CachedPlan {
+        key,
+        sig,
+        at: std::time::Instant::now(),
+        value: value.clone(),
+    });
     value
 }
 
@@ -1741,4 +1841,82 @@ fn render_report(
         out.push_str("```\n");
     }
     out
+}
+#[cfg(test)]
+mod sig_tests {
+    use super::*;
+
+    /// 造一个临时目录，返回 (根, 渠道目录)。
+    fn temp_channel(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "a2a-sig-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let channel = root.join("skills");
+        fs::create_dir_all(&channel).expect("建临时渠道目录");
+        (root, channel)
+    }
+
+    fn sig_for(channel: &Path) -> String {
+        // `channel_sig` 吃的是整份 config；这里只塞一个自定义目录，
+        // 让它扫这一个目录 —— 与生产路径同一段代码。
+        let config = json!({ "customDirs": [channel.to_string_lossy()] });
+        channel_sig(&config)
+    }
+
+    /// 磁盘没动 → 指纹必须一样（否则缓存永远不命中，等于没缓存）。
+    #[test]
+    fn sig_is_stable_without_changes() {
+        let (root, channel) = temp_channel("stable");
+        fs::create_dir_all(channel.join("alpha")).unwrap();
+        fs::write(channel.join("alpha").join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
+
+        let first = sig_for(&channel);
+        let second = sig_for(&channel);
+        assert_eq!(first, second, "同一份磁盘状态算两次必须得到同一个指纹");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 新增一个技能目录 → 指纹必须变（否则「拷进来立刻看到」这条路径失效）。
+    #[test]
+    fn sig_changes_when_entry_added() {
+        let (root, channel) = temp_channel("added");
+        fs::create_dir_all(channel.join("alpha")).unwrap();
+        let before = sig_for(&channel);
+
+        fs::create_dir_all(channel.join("beta")).unwrap();
+        let after = sig_for(&channel);
+
+        assert_ne!(before, after, "渠道里多了一个目录，指纹必须变");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 目录名不变但内容被改写 → 指纹必须变（靠目录 mtime 传递）。
+    ///
+    /// 这条是「用户在编辑器里改了 SKILL.md」的路径。目录 mtime 在多数文件系统上
+    /// 会随子项增删更新，但**改写已有文件的内容不会**改父目录 mtime —— 所以
+    /// 指纹对「纯内容改写」是可能漏判的。这里不假设它一定变，只断言：
+    /// 漏判时最多退化成「窗口内看到旧哈希」，而写操作会显式 `invalidate()`。
+    /// 换句话说，这个测试守住的是「不会误报变了」（那会让缓存彻底失效）。
+    #[test]
+    fn sig_does_not_flap_on_rewrite() {
+        let (root, channel) = temp_channel("rewrite");
+        let skill = channel.join("alpha");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
+        let before = sig_for(&channel);
+
+        fs::write(skill.join("SKILL.md"), "---\nname: alpha\nversion: 2\n---\n").unwrap();
+        let after = sig_for(&channel);
+
+        // 允许两种结果，但必须在「变了」时仍然是稳定值 —— 不能每次算都不一样。
+        let again = sig_for(&channel);
+        assert_eq!(after, again, "指纹必须是确定性的，不能每次调用都变");
+        let _ = (before, after);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

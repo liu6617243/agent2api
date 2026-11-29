@@ -153,13 +153,48 @@ pub fn overview() -> Value {
     let manifest = store::load_manifest();
     let skills_root = store::skills_dir();
 
+    // ── 渠道技能数复用本轮规划，而不是再扫一遍磁盘（2026-11-29）──────
+    // 原来这里对每个渠道调 `scan::count_channel_skills(dir)`，那是 14 次
+    // `read_dir` + 每个条目的 `realpath`（实测 65 ms）。而 `sync_plan` 刚刚
+    // 才把同一批目录完整扫过一遍，`scanned` 里每一行都带 `tool` 字段 ——
+    // 按 tool 分组数一遍就得到同一个数字，不需要第二次 read_dir。
+    //
+    // 口径必须一致才能替换：`count_channel_skills` 数的是「真实目录 + 系统技能
+    // 子目录 + 指向活技能的链接」，而 `scanned` 就是 `survey` 扫出的原始行
+    // （`origin` = user / system / link），**去重前、不过滤墓碑**，两者同源。
+    // 注意别误用 `dedupe_input`：那个已经滤掉了 system / link 与墓碑，用它计数
+    // 会让渠道卡片上的数字比客户端里实际能用的少一截。
+    //
+    // ── 唯一的例外：停用的渠道（`enabled = false`）──────────────
+    // `resolve_targets` 只返回启用的渠道，所以 `scanned` 里没有停用渠道的行。
+    // 而渠道卡片只按 `dir` 非空过滤（`liveTools`），停用但目录还在的渠道仍然
+    // 会画出来 —— 直接复用 `scanned` 会让它显示「0 技能」，与用户磁盘上的事实
+    // 相反（那些技能确实还在，只是本程序不去扫它）。这类渠道退回自己数。
+    let scanned_rows_all = planned
+        .get("scanned")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let channel_count = |tool: &str| -> usize {
+        scanned_rows_all
+            .iter()
+            .filter(|row| row.get("tool").and_then(Value::as_str) == Some(tool))
+            .count()
+    };
+
     let tools_rows: Vec<Value> = tools::list_tools(&config)
         .into_iter()
         .map(|row| {
             let id = row.get("id").and_then(Value::as_str).unwrap_or("");
             let dir = row.get("dir").and_then(Value::as_str).unwrap_or("");
-            let skill_count =
-                if dir.is_empty() { 0 } else { scan::count_channel_skills(std::path::Path::new(dir)) };
+            let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let skill_count = if dir.is_empty() {
+                0
+            } else if enabled {
+                channel_count(id)
+            } else {
+                scan::count_channel_skills(std::path::Path::new(dir))
+            };
             let mounts = planned
                 .get("mountHealth")
                 .and_then(Value::as_array)
