@@ -1,4 +1,4 @@
-import { creditPacksOf, isCreditUnit, usageNumberOrNull, usageUnitLabel } from './usage-readings'
+import { creditPacksOf, isAmountBearingCreditPack, isCreditUnit, usageNumberOrNull, usageUnitLabel } from './usage-readings'
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
 type Format = (value: number) => string
@@ -42,7 +42,14 @@ export function creditExpiryUnitOf(value: unknown): string {
   return unitOf(data.unit) || (Object.prototype.hasOwnProperty.call(data, 'totalLeft') ? '积分' : '')
 }
 
+/**
+ * 一份积分包 → 它在「7 天内到期」里的那一条（不该进这一组的返回 null）。
+ *
+ * 无金额的周期规则条目在这里就被 {@link isAmountBearingCreditPack} 挡掉；
+ * 判据与理由都在那个函数上。
+ */
 export function expiringCreditOf(pack: Record<string, unknown>, defaultUnit: string, now = Date.now()): ExpiringCredit | null {
+  if (!isAmountBearingCreditPack(pack)) return null
   if (['snapshot', 'record', 'daily', 'rolling', 'unlimited'].some(key => pack[key] === true)) return null
   const remain = usageNumberOrNull(pack.remain)
   const total = usageNumberOrNull(pack.total)

@@ -52,7 +52,7 @@ import * as React from 'react'
 import { Meter, Popover, PopoverContent, PopoverTrigger, Button } from '@ui'
 import { t } from '../i18n'
 import { formatTime, numberText, type UsageEntry } from './accounts-shared'
-import { creditPacksOf, snapshotReadingOf, usageUnitLabel, type UsageAggregate } from '../../../ui-shared/usage-readings'
+import { creditPacksOf, isAmountBearingCreditPack, snapshotReadingOf, usageUnitLabel, type UsageAggregate } from '../../../ui-shared/usage-readings'
 import { creditExpiryLabel, creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf, expiringCreditOf, type ExpiringCredit } from '../../../ui-shared/credit-expiry'
 
 /** 明细里的一行（`creditRowsOf` 的产物；渲染输入与 `usageDetailOf` 的行同形） */
@@ -81,6 +81,19 @@ export type CreditRow = {
   spent: boolean
   /** 钱包余额 / 计数器快照，不表示一份会被耗尽或过期的积分包。 */
   snapshot?: boolean
+  /**
+   * 这一行是**周期规则**，不是一笔积分（`rule: true`）。
+   *
+   * 上游 `credits[]` 里会混着只有起止时刻、没有任何金额的条目 —— Trae 的
+   * `{name:"免费", grantAt, expireAt}` 就是这种：它表达「免费额度这个月开到
+   * 30 日 23:59」，不是「你有一笔会在那天作废的积分」（同一账号同一时刻另有
+   * 一条 `每月登录赠送` 才是真积分包）。
+   *
+   * 这类行右边写「周期规则」而不是「—」：`—` 在这个弹层里已经固定表示
+   * 「上游没给读数」，而这里不是缺失，是**本来就没有金额**。它也不参与
+   * 「即将到期」分组与「已用完 / 已过期」分组 —— 见 `expiringCreditOf`。
+   */
+  rule?: boolean
   /**
    * 这一行是**流水一笔**（`record: true`）而不是积分包：有它时右侧读数是带符号
    * 的金额（`+1000` / `-0.96`），没有「剩 / 共」那套措辞、也不画比例条。
@@ -209,6 +222,43 @@ export function creditRowsOf(entry: UsageEntry, now = Date.now()): CreditRow[] {
     const declaredPercent = numberOrNull(pack?.remainingPercent)
     const reason = String(pack?.grantReason || '').trim()
     const expired = expireAt !== null && expireAt > 0 && expireAt <= now
+
+    // ── 周期规则条目：不是积分包（见 CreditRow.rule）────────────
+    // 上游只给了起止时刻、一个金额都没有 —— 这是「这个周期开到哪天」的说明，
+    // 不是一笔能花也会被花完的积分。右边写「周期规则」而不是 `—`：两种意思完全
+    // 不同（缺失 vs 本来就没有金额），同一个符号会把它们混成一件事。
+    // 它的时间窗仍照实显示（那是这条规则唯一有效的信息），但不进任何分组。
+    if (!isAmountBearingCreditPack(pack)) {
+      const ruleParts: string[] = []
+      if (grantAt !== null && grantAt > 0) {
+        ruleParts.push(t('{time} 起', { time: detailTime(grantAt) }))
+      } else if (startAt !== null && startAt > 0) {
+        ruleParts.push(t('{time} 起', { time: detailTime(startAt) }))
+      }
+      if (expireAt !== null && expireAt > 0) {
+        ruleParts.push(t('{time} 止', { time: detailTime(expireAt) }))
+      }
+      const ruleView = t('周期规则')
+      return {
+        name,
+        view: ruleView,
+        tone: 'muted',
+        percent: null,
+        window: ruleParts.length ? ruleParts.join(' · ') : null,
+        title: [
+          name,
+          ruleView,
+          grantAt !== null && grantAt > 0 ? t('起 {time}', { time: formatTime(grantAt) }) : '',
+          expireAt !== null && expireAt > 0 ? t('止 {time}', { time: formatTime(expireAt) }) : '',
+          t('上游只给周期起止时刻、没有金额：这不是一笔积分包，不参与到期与用完统计'),
+        ].filter(Boolean).join(' · '),
+        // 周期规则既不算「还能花」也不算「已用完」，两组都不进（见 CreditDetailButton）
+        spent: false,
+        rule: true,
+        amount: null,
+        expiry: null,
+      }
+    }
 
     // ── 读数 ────────────────────────────────────────────────
     // 「不限」写在读数里而不是画一个数：-1 那种哨兵值摆上屏会被读成"欠费"。
@@ -346,8 +396,9 @@ export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, ag
    * 一个刚刚展开过的人在重新打开时又要再点一次，只会觉得它坏了。
    */
   const [spentOpen, setSpentOpen] = React.useState(false)
-  const liveRows = rows.filter(row => !row.spent)
+  const liveRows = rows.filter(row => !row.spent && !row.rule)
   const spentRows = rows.filter(row => row.spent)
+  const ruleRows = rows.filter(row => row.rule)
   const detailLabel = rows.length > 0 && rows.every(row => row.snapshot) ? t('余额详情') : t('积分明细')
   const soonRows = liveRows.filter(row => row.expiry !== null)
   const restRows = liveRows.filter(row => row.expiry === null)
@@ -457,6 +508,17 @@ export function CreditDetailButton({ rows, now, expiryUnit, subscriptionLine, ag
                   <CreditRowView key={`spent-${row.name}-${index}`} row={row} now={now} />
                 ))
                 : null}
+            </div>
+          ) : null}
+          {/* 周期规则收在最末尾、**默认就展开**：它不是"用完的积分"（那组要折叠，
+              因为多半没用），而是这一列读数怎么算出来的说明，一两行、值得看见。
+              排在最底部是为了不打断"还能花的有哪几笔"这条主线。 */}
+          {ruleRows.length > 0 ? (
+            <div className='usage-pop-rules'>
+              <div className='usage-pop-group'>{t('周期规则（不是积分包）')}</div>
+              {ruleRows.map((row, index) => (
+                <CreditRowView key={`rule-${row.name}-${index}`} row={row} now={now} />
+              ))}
             </div>
           ) : null}
         </div>

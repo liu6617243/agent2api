@@ -59,6 +59,44 @@ export function isSnapshotWallet(value: unknown): boolean {
   return wallet?.snapshot === true || wallet?.type === 'magicubes'
 }
 
+/**
+ * 这一条 `credits[]` 到底是不是**一笔能被花掉、也能被花完的积分**。
+ *
+ * ── 为什么必须单开这条判据（2026-11-29）──────────────────────
+ * Trae 的 `credits[]` 里混着**周期规则条目**：`{name:"免费", grantAt, expireAt}`
+ * —— 只有起止时刻，没有 total / used / remain / remainingPercent。它表达的是
+ * 「免费额度这个月开到 30 日 23:59」，不是「你有一笔会在那天作废的积分」。
+ * 同一账号同一时刻另有一条 `每月登录赠送`（total 500 / used 500 / remain 0）
+ * 才是真积分包，那条已被「剩余 0」判据正常剔除。两条到期时刻相同，于是
+ * 「有效期」那一栏看起来像钉死在「11月30日」，其实那是周期规则每月都在那天。
+ *
+ * 旧逻辑在两处把它当积分包，各错一次、症状不同：
+ *   · 「有效期」列（{@link creditExpiryBatchOfUsage}）只判 `remain <= 0`，
+ *     而这条的 `remain` 是 `null` —— 于是它成了「最先到期的批次」，
+ *     直接导致用户报的「有效期一直卡在11月30日」；
+ *   · 「7 天内到期」汇总（`credit-expiry.ts` 的 `expiringCreditOf`）把它算进
+ *     份数，逼出「另 1 份余量未知」，把能读的「30.83 积分」挤成「7天 2份」——
+ *     即用户报的「不显示有多少积分到期」。
+ *
+ * 判据取「一个金额字段都没有」而不是「名字叫免费」：名字是上游文案，各家叫法
+ * 不同且随时会改；「有没有金额」正是「能不能被耗尽」这件事本身。
+ *
+ * 认的字段里带上 `amount` / `balance`：流水行（`record`）与钱包快照
+ * （`snapshot`）各有自己的读法，它们即便不带 total/used/remain 也仍然有金额，
+ * 不该被连带认成周期规则（它们另有更早的分支拦下）。
+ *
+ * 放在本模块而不是 `credit-expiry.ts`：`credit-expiry` 依赖本模块，
+ * 反向引用会成环，而这两条路径都必须用同一份判据。
+ */
+export function isAmountBearingCreditPack(pack: UsageObject): boolean {
+  return usageNumberOrNull(pack.remain) !== null
+    || usageNumberOrNull(pack.total) !== null
+    || usageNumberOrNull(pack.used) !== null
+    || usageNumberOrNull(pack.remainingPercent) !== null
+    || usageNumberOrNull(pack.amount) !== null
+    || usageNumberOrNull(pack.balance) !== null
+}
+
 /** 旧版魔粒明细把钱包余额和已用次数都写成了 remain，兼容时只转换这一种钱包。 */
 export function creditPacksOf(value: unknown): UsageObject[] {
   const usage = object(value)
@@ -278,6 +316,10 @@ export function creditExpiryBatchOfUsage(value: unknown, now = Date.now()): Cred
   let best: CreditExpiryBatch | null = null
   for (const pack of creditPacksOf(value)) {
     if (pack.snapshot === true || pack.record === true || pack.daily === true || pack.unlimited === true) continue
+    // 无金额的周期规则条目不是积分包（见 `isAmountBearingCreditPack`）：
+    // 少了这一句，Trae 的 `{name:"免费", expireAt: 月末}` 就成「最先到期的批次」，
+    // 「有效期」永远停在月末那天 —— 这正是用户报的「一直卡在11月30日」。
+    if (!isAmountBearingCreditPack(pack)) continue
     const expire = usageNumberOrNull(pack.expireAt)
     if (expire === null || expire <= 0 || expire <= now) continue
     const remain = usageNumberOrNull(pack.remain)

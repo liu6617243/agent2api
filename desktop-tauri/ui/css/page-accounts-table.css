@@ -1024,6 +1024,19 @@ body.queue-dragging * { cursor: grabbing; }
   border-top: 1px solid var(--hairline);
 }
 
+/* 周期规则组：上游只给起止时刻、没有金额的条目（如 Trae 的「免费」）。
+   它与「已用完」不是一类东西 —— 那组是"曾经是积分、现在花完了"，这组是
+   "从来就不是积分，只是这个周期开到哪天"的说明，所以不折叠、也不共用表头样式：
+   折叠会让它看着像一类要被忽略的东西，而它恰恰是这一列读数的解释。
+   分隔线同上（贴在前一组下方），色比正文低一档，不抢"还能花"那几行的注意力。 */
+.usage-pop-rules {
+  margin-top: 8px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 2px;
+}
+.usage-pop-rules .usage-pop-group { color: var(--text-3); }
+.usage-pop-rules .usage-pop-view.muted { font-weight: 500; }
+
 .usage-pop-spent-head {
   display: flex;
   align-items: center;
