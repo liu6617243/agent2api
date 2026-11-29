@@ -149,7 +149,10 @@ pub fn roots() -> Vec<Value> {
                 .trim()
                 .trim_matches('/')
                 .to_string();
-            let root = if !custom.is_empty() {
+            // 先记下「这一格是不是用户自己配过」，再把 `custom` move 进 `root`。
+            // 反过来写（先 move 后借用）编译不过 —— 第一版就是这么错的。
+            let from_config = !custom.is_empty();
+            let root = if from_config {
                 custom
             } else {
                 let legacy = legacy_root(module.id);
@@ -168,7 +171,7 @@ pub fn roots() -> Vec<Value> {
                 "custom": root != module.default_root,
                 // 值来自老配置项而不是 `syncModuleRoots` —— 前端可以据此提示
                 // 「这一格沿用了旧配置，保存一次就会写进新位置」
-                "legacy": custom.is_empty() && root != module.default_root,
+                "legacy": !from_config && root != module.default_root,
             })
         })
         .collect()

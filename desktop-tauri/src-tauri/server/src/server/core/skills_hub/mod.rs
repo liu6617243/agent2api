@@ -46,6 +46,11 @@ use serde_json::{json, Value};
 
 pub use plan::{normalize_name, plan as sync_plan};
 pub use schedule::spawn as spawn_daily_check;
+/// 技能真身目录（`WebDAV 同步`页的技能仓库通道要它）。
+///
+/// 只再导出这一个函数，不把整个 `store` 模块放开：那个模块里还有认领 / 台账
+/// 写入 / 自动采用的缓存失效等内部动作，外部拿到只会绕过 `invalidate()`。
+pub use store::skills_dir;
 pub use tools::{default_config, KV_KEY};
 
 /// 磁盘或配置被改过之后，把两层缓存一起作废。

@@ -180,7 +180,7 @@ pub fn reset_root(id: &str) -> Result<Value, String> {
 
 /// 技能仓库真身目录（页面要显示「同步的是哪个目录」）。
 pub fn skills_root() -> PathBuf {
-    skills_hub::store::skills_dir()
+    skills_hub::skills_dir()
 }
 
 // ── 对外：跑一次 ─────────────────────────────────────────────
@@ -542,15 +542,15 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
     ensure_module_dir(&endpoint, &root_name)?;
     let dir_url = module_dir_url(&endpoint, &root_name)?;
 
-    let root = skills_hub::store::skills_dir();
+    let root = skills_hub::skills_dir();
     if !root.is_dir() {
         return Err(format!("{label}目录不存在：{}", root.display()));
     }
     let device = memory::store::device_id();
     let base = load_base(id);
-    // 基线在同步末尾按「本机最终的树」重建（见下面的注释），这里先占位，
-    // 不预先克隆旧基线 —— 那会让幽灵路径留在里面。
-    let mut next_base: BTreeMap<String, String> = BTreeMap::new();
+    // 基线不在这里初始化：它在同步末尾按「本机最终的树」整份重建（见下面的
+    // 注释）。先占一个空 map 再整体覆盖会触发 `unused_assignments` —— 而且
+    // 那个空 map 一旦被漏用，就会静默把整份基线清空。
 
     let mut pulled = 0usize;
     let mut deleted = 0usize;
@@ -683,7 +683,7 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
     //
     // 冲突路径必须从基线里摘掉：记成「已一致」之后，下一轮 `local == base`，
     // 于是判成「只有远端变了」→ 用远端覆盖本机刚编辑的那份，冲突从此看不见。
-    next_base = index
+    let mut next_base: BTreeMap<String, String> = index
         .iter()
         .map(|(path, (hash, _size))| (path.clone(), hash.clone()))
         .collect();
