@@ -3128,7 +3128,10 @@
    用 `--surface-inset` 而不是透明底：同一行里紧挨着 `code` 路径，没有底色的
    话两者在视觉上连成一句，读不出哪一段是模块名。 */
 .mm-mod-tag {
+  /* 两个宿主：冲突行是 flex（`flex: none` 防被路径挤扁），日志行是 grid
+     （`justify-self: start` 防胶囊被拉满整格），两个属性在对方宿主里都无副作用。 */
   flex: none;
+  justify-self: start;
   font-size: 10.5px;
   line-height: 1.5;
   padding: 0 5px;
