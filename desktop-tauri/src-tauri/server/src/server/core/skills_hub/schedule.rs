@@ -17,9 +17,9 @@
 //! 60 秒轮询最坏晚一分钟，但每次都能看到最新配置。巡检本身是几十毫秒的
 //! 磁盘 stat，一分钟一次的开销可以忽略。
 
-use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
+// 生产代码也要构造 JSON（自动分发的结果），所以 `json!` 属于常态导入；
+// 测试同样用它，无需再 `#[cfg(test)]` 重复引入一遍（会 E0252 重复导入）。
+use serde_json::{json, Value};
 
 use super::{invalidate, run_daily_check, tools};
 
@@ -257,6 +257,9 @@ fn auto_dispatch_tick(config: &Value, now: i64) -> Option<Value> {
         .unwrap_or(true);
     if !enabled {
         clear_pending();
+        // 关掉时把冷却记录也清掉：用户关一轮再开，是明确要求「重新开始看」。
+        // 不清的话，重新打开后前 10 分钟对同一批完全静默 —— 那看起来像功能坏了。
+        crate::server::access::kv_put(STUCK_KEY, "");
         return None;
     }
 
@@ -268,6 +271,10 @@ fn auto_dispatch_tick(config: &Value, now: i64) -> Option<Value> {
     let pending = super::pending_hub_extra();
     if pending.is_empty() {
         clear_pending();
+        // 未登记集合空了 = 那批「纳管不动」的技能已经不在中央库了（用户删了、
+        // 或改成真身又被收走了）。冷却记录随之作废：留着它只会在之后某批
+        // 恰好签名相同时把检查挡住，而那批与本批毫无关系。
+        crate::server::access::kv_put(STUCK_KEY, "");
         return None;
     }
 
@@ -296,10 +303,10 @@ fn auto_dispatch_tick(config: &Value, now: i64) -> Option<Value> {
     // 所以：一条都没纳管成功 = 这批是「纳管也解决不了」的，记下签名与时刻，
     // 冷却期（10 分钟）内不再对同一批重试。签名变了（用户真放了新技能进来、
     // 或把那几个链接改成了真身）就立刻恢复。
-    let adopted_count = adopted
-        .get("adopted")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let adopted_count = match super::adopt_all_skills().get("adopted").and_then(Value::as_u64) {
+        Some(count) => count,
+        None => 0,
+    };
     if adopted_count == 0 {
         crate::server::access::kv_put(STUCK_KEY, &format!("{now}\u{1}{sig}"));
         crate::server::access::kv_put(PENDING_KEY, "");
@@ -314,6 +321,9 @@ fn auto_dispatch_tick(config: &Value, now: i64) -> Option<Value> {
     }
     let dispatched = super::sync_now();
     crate::server::access::kv_put(PENDING_KEY, "");
+    // 这一批已经办掉了 → 上次留的「困境记录」必须清掉。否则下一批如果恰好
+    // 签名撞上（同名同数的一批反复出现），会莫名其妙被旧冷却挡住。
+    crate::server::access::kv_put(STUCK_KEY, "");
     Some(json!({
         "at": now,
         "pending": pending.len(),

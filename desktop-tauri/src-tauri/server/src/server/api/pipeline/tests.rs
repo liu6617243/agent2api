@@ -6,6 +6,11 @@ const UNSPACED_DONE: &str = "data:[DONE]\n\n";
 const SPACED_DONE: &str = "data: [DONE]\n\n";
 const OLD_CHAT: TerminalFrames = &[b"data: [DONE]\n\n"];
 const LAST_CHUNK: &str = r#"data: {"id":"c1","choices":[{"index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":71476}}"#;
+/// 与 `LAST_CHUNK` 同形状但**不带 usage**、且以 `\n\n` 收尾的完整帧。
+///
+/// 用来钉住「中间帧 / 普通帧带不带 usage 不算数」：`RecordingStream` 只认
+/// 截至断开的**最后一条完整帧**（见 `UsageScan`），这条帧代表「正文还在继续」。
+const PLAIN_CHUNK: &str = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n";
 
 fn seen_after(frames: TerminalFrames, chunks: &[&str]) -> bool {
     let mut scan = TerminalScan::new(frames);

@@ -1,5 +1,6 @@
 use super::{
-    terminal, RecordContext, RecordingStream, TerminalFrames, LAST_CHUNK, OLD_CHAT, UNSPACED_DONE,
+    terminal, RecordContext, RecordingStream, TerminalFrames, LAST_CHUNK, OLD_CHAT, PLAIN_CHUNK,
+    UNSPACED_DONE,
 };
 use std::sync::Arc;
 
@@ -106,10 +107,64 @@ async fn hangup_right_after_unspaced_done_records_success_with_usage() {
 
 #[tokio::test]
 async fn the_old_needle_would_have_recorded_the_same_stream_as_an_abort() {
+    // 换成**不带 usage** 的帧：`LAST_CHUNK` 带 usage，会被新加的「最后一条帧带
+    // usage 即视为上游已宣告结束」兜底救回来，钉不住「旧特征表认不出无空格 DONE」
     let row =
-        record_after_hangup(&[LAST_CHUNK.as_bytes(), UNSPACED_DONE.as_bytes()], OLD_CHAT).await;
+        record_after_hangup(&[PLAIN_CHUNK.as_bytes(), UNSPACED_DONE.as_bytes()], OLD_CHAT).await;
     assert!(row["error"].as_str().unwrap().contains("未完整下发"));
     assert_eq!(row["promptTokens"], 0);
+}
+
+/// 2026-11-29 线上形态：最后一帧是带 usage 的完整 chunk，之后既没有 `[DONE]`
+/// 也没有 EOF（客户端在这一帧后收连接）。内容与用量都已产生，必须记成功并保留用量。
+#[tokio::test]
+async fn hangup_after_a_usage_frame_without_done_keeps_the_usage() {
+    const USAGE_FRAME: &str =
+        "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":71476,\"completion_tokens\":56,\"total_tokens\":71532}}\n\n";
+    let row = record_after_hangup(&[USAGE_FRAME.as_bytes()], terminal::CHAT).await;
+    assert_success(&row);
+}
+
+/// 反向钉住：usage 出现在**中间帧**、最后一条完整帧不带 usage ⇒ 这一轮还没说完，
+/// 仍记中断并清零。否则「每帧都回累计 usage」的兼容实现会让所有中断都变成成功。
+#[tokio::test]
+async fn usage_in_an_earlier_frame_does_not_mask_a_hangup() {
+    const USAGE_FRAME: &str =
+        "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":71476}}\n\n";
+    let row = record_after_hangup(
+        &[USAGE_FRAME.as_bytes(), PLAIN_CHUNK.as_bytes()],
+        terminal::CHAT,
+    )
+    .await;
+    assert!(row["error"].as_str().unwrap().contains("未完整下发"));
+    assert_eq!(row["totalTokens"], 0);
+}
+
+/// 上游在 usage 帧之后报错：仍然是上游故障，usage 判据不能把它洗成成功
+/// （`Drop` 里 `upstream_error` 的分支排在 usage 之前）。
+#[tokio::test]
+async fn upstream_error_after_usage_still_records_upstream_abort() {
+    const USAGE_FRAME: &str =
+        "data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":71476}}\n\n";
+    let (_dir, stats) = temp_stats();
+    let (context, _telemetry) = context_for(stats.clone());
+    let source = futures::stream::iter(vec![
+        Ok(Bytes::from_static(USAGE_FRAME.as_bytes())),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "上游连接被重置",
+        )),
+    ]);
+    let mut stream = RecordingStream::with_terminals(Box::new(source), context, terminal::CHAT);
+    assert!(stream.next().await.unwrap().is_ok());
+    assert!(stream.next().await.unwrap().is_err(), "上游错误必须原样透传");
+    drop(stream);
+    let row = only_row(&stats);
+    assert!(
+        row["error"].as_str().unwrap().contains("上游响应流中断"),
+        "上游报错不能被 usage 洗成成功：{}",
+        row["error"]
+    );
 }
 
 #[tokio::test]
@@ -184,6 +239,11 @@ async fn dropping_before_first_frame_records_an_abort_without_first_response() {
     assert!(row["error"].as_str().unwrap().contains("未完整下发"));
     assert!(row["firstResponseMs"].is_null());
     assert_eq!(row["totalTokens"], 0);
+    assert!(
+        row["error"].as_str().unwrap().contains("已下发 0 字节"),
+        "一帧都没下发时要能从摘要里看出「还没出字就断了」：{}",
+        row["error"]
+    );
 }
 
 #[tokio::test]
@@ -204,3 +264,52 @@ async fn io_error_is_forwarded_and_does_not_replace_the_recorded_cause() {
     assert_eq!(row["error"], "上游连接中断");
     assert_eq!(row["totalTokens"], 0);
 }
+
+/// 上游体流报错、且协议层没写下自己的错误摘要时，摘要必须是
+/// 「上游响应流中断 + io::Error 原文」，而不是笼统的「客户端中断」。
+///
+/// 这是 2026-11-29 那 11 条 raccoon 中断的教训：`Err(_) => {}` 把唯一能
+/// 区分「上游断了」和「客户端不读了」的证据扔掉了。
+#[tokio::test]
+async fn upstream_stream_error_alone_is_recorded_as_upstream_abort() {
+    let (_dir, stats) = temp_stats();
+    let (context, _telemetry) = context_for(stats.clone());
+    let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+        Ok(Bytes::from_static(b"data: {\"choices\":[]}\n\n")),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "上游连接被重置",
+        )),
+    ];
+    let mut stream = RecordingStream::with_terminals(
+        Box::new(futures::stream::iter(chunks)),
+        context,
+        terminal::CHAT,
+    );
+    assert!(stream.next().await.unwrap().is_ok());
+    assert!(
+        stream.next().await.unwrap().is_err(),
+        "错误要原样透给 hyper，不能吞掉"
+    );
+    drop(stream);
+    let row = only_row(&stats);
+    let error = row["error"].as_str().expect("应当记一条错误摘要");
+    assert!(
+        error.contains("上游响应流中断"),
+        "上游断流必须与客户端断开分开记：{error}"
+    );
+    assert!(
+        error.contains("上游连接被重置"),
+        "要带上 io::Error 原文：{error}"
+    );
+    assert!(
+        !error.contains("未完整下发"),
+        "不能再落到「客户端中断」那条文案：{error}"
+    );
+    assert!(
+        !error.contains("已下发 0 字节"),
+        "已经下发过一帧，字节数不该是 0：{error}"
+    );
+    assert_eq!(row["totalTokens"], 0);
+}
+

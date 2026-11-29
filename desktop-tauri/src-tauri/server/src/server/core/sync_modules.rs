@@ -911,7 +911,8 @@ pub fn resolve_tree_conflict(
                 let Some(bytes) = block_on(webdav::get_bytes(&file_url, &endpoint.auth, MAX_PACK_BYTES, ""))?? else {
                     continue;
                 };
-                let Ok((manifest, files)) = unpack_tree(&bytes) else {
+                // 台账那一项这里用不到（冲突裁决只取文件内容），丢弃即可。
+                let Ok((manifest, _ledger, files)) = unpack_tree(&bytes) else {
                     continue;
                 };
                 // 以冲突行里记的哈希为准，而不是「包里有没有这个路径」：

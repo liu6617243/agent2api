@@ -57,6 +57,20 @@ pub(super) const ERROR_SUMMARY_CHARS: usize = 200;
 /// HTTP 状态早就发出去了（2xx），明细里只能靠这条文案解释「为什么没有 token」。
 pub const STREAM_ABORTED: &str = "响应流未完整下发（客户端中断或服务退出）";
 
+/// 上游把响应流掐断（连接重置 / 分块截断 / 读超时）时的错误摘要前缀。
+///
+/// ── 为什么必须与 [`STREAM_ABORTED`] 分开 ────────────────────
+/// 两者在 HTTP 层长得一模一样：都没跑到 EOF，客户端那边看到的都是「回答
+/// 说到一半没了」。但排查方向完全相反 —— 一条该去查下游会话（用户点了
+/// 停止、会话被压缩重启、客户端超时放弃），一条该去查上游（连接被重置）。
+/// 改前把它们混成一条文案，于是只能靠猜。
+///
+/// 2026-11-29 就是这么卡住的：当天 11 条 raccoon 中断全记成
+/// [`STREAM_ABORTED`]，而 `poll_next` 拿到的那条 `Err` 被 `Err(_)` 直接丢掉，
+/// 上游断没断这件事**在台账里没有任何痕迹**，只能靠「同期客户端在反复重建
+/// 会话」这种旁证推断。此后上游断流走这条前缀，附带 `io::Error` 原文。
+pub const UPSTREAM_ABORTED: &str = "上游响应流中断";
+
 /// 一条「本协议收尾帧」的字节特征（见 [`RecordingStream`] 的说明）。
 ///
 /// 由**调用方**按自己那条协议给出（三条入口各知道自己发什么收尾），本模块
@@ -551,8 +565,17 @@ pub fn truncate_chars(text: &str, limit: usize) -> String {
 /// 之后客户端怎么关都算正常收尾。收尾帧表由调用方给（各入口知道自己发什么），
 /// 本类型只做字节比对。
 ///
-/// 注意这不改变「谁先到算谁」的语义：真中断（客户端在收尾帧之前就跑掉）仍然
-/// 按 `STREAM_ABORTED` 记，`error` 也仍然由各转发层写进 telemetry。
+/// ── 还有一条兜底：最后一条帧带 usage ────────────────────────
+/// 有些流根本没走到收尾帧就断了，但断之前已经把 usage 发下来了（2026-11-29
+/// 实测 11 条：最后一帧是 `{"choices":[],"usage":{...130012 tokens}}`，后面
+/// 没有 `[DONE]`）。上游报 usage 即宣告本轮结束，正文与用量都完整，此时记成
+/// 「未完整下发」并把 token 清零会把真实用量抹掉。判据与实现见 [`UsageScan`]。
+///
+/// 注意这不改变「谁先到算谁」的语义：真中断（客户端在收尾帧 / usage 帧之前就
+/// 跑掉）仍然按 [`STREAM_ABORTED`] 记；**上游**把流掐断的走 [`UPSTREAM_ABORTED`]
+/// 并带上 `io::Error` 原文，且优先级高于 usage 判据（上游报了错就是上游的错，
+/// 不能被 usage 洗成成功）；协议层自己认出的错误（错误帧 / 翻译失败）仍由各
+/// 转发层写进 telemetry，且**优先于**这三条兜底。
 struct TerminalScan {
     /// 待匹配的收尾帧字节特征
     frames: TerminalFrames,
@@ -596,6 +619,70 @@ impl TerminalScan {
     }
 }
 
+/// 「上游已经报过这一轮用量」的跨 chunk 扫描器（`Drop` 兜底判据之一）。
+///
+/// ── 为什么除了收尾帧还要认 usage ────────────────────────────
+/// 2026-11-29 实测的 11 条 `STREAM_ABORTED` 是这样收的尾：最后一条下发帧是
+/// `data: {"choices":[],"usage":{"prompt_tokens":129909,...}}`，之后既没有
+/// `data: [DONE]` 也没有 EOF —— 连接在这一帧之后就被收了。内容与用量都已经
+/// 完整产生（上游把 usage 报出来就等于宣告本轮结束），按「未完整下发」记失败
+/// 并把 token 清零是错的：那 11 条合计抹掉了 60 万+ token 的账。
+///
+/// ── 判据为什么是「最后一条完整帧」而不是「曾经出现过 usage」──
+/// 部分兼容实现每帧都回累计 usage，只认「出现过」会把所有中断都判成成功，
+/// 那就从一个极端跑到另一个极端。这里只认**截至断开的最后一条完整帧**带
+/// 顶层 `usage` —— 它对上「上游刚宣告结束、客户端就收连接」这个形状，
+/// 对「说了一半被掐」不成立。
+///
+/// ── 与 `carries_terminal_signal` 的关系 ─────────────────────
+/// 那边（`upstream::sse`）是「这帧能不能整帧吞掉」的判据，服务于帧构造；
+/// 这里只管记账，不需要解析 JSON，纯字节扫 `"usage"`。两者判据不同是因为
+/// 目的不同，没有合并的必要（合并会逼记账层依赖 JSON 解析与协议细节）。
+struct UsageScan {
+    /// 尾部字节窗口：够装下最后一条完整帧。usage 帧通常几百字节，给 8 KB
+    /// 是为了容忍超长帧被 TCP 切开时仍能看到帧尾
+    tail: Vec<u8>,
+    /// 最后一条完整帧是否带顶层 `usage`
+    last_frame_had_usage: bool,
+}
+
+impl UsageScan {
+    fn new() -> Self {
+        Self { tail: Vec::new(), last_frame_had_usage: false }
+    }
+
+    /// 吃一段刚下发的字节，更新「最后一条完整帧是否带 usage」。
+    fn push(&mut self, chunk: &[u8]) {
+        const KEEP: usize = 8 * 1024;
+        self.tail.extend_from_slice(chunk);
+        if self.tail.len() > KEEP {
+            let drop = self.tail.len() - KEEP;
+            self.tail.drain(..drop);
+        }
+        // 最后一条完整帧 = 最后一个 `\n\n` 之前、再上一个 `\n\n` 之后
+        let Some(end) = rfind(&self.tail, b"\n\n") else {
+            return;
+        };
+        let start = rfind(&self.tail[..end], b"\n\n").map(|at| at + 2).unwrap_or(0);
+        let frame = &self.tail[start..end];
+        // 空帧（连续空行）说明不了载荷，不改判据 —— 否则帧尾多一个空行就会
+        // 把上一条带 usage 的结论擦掉
+        if !frame.is_empty() {
+            self.last_frame_had_usage = contains(frame, b"\"usage\"");
+        }
+    }
+}
+
+/// 反向查找 `needle` 的最后一次出现（空 needle 恒 `None`）。
+fn rfind(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    (0..=haystack.len() - needle.len())
+        .rev()
+        .find(|&at| &haystack[at..at + needle.len()] == needle)
+}
+
 /// `haystack` 里是否包含 `needle`（空 needle 恒假）。
 ///
 /// 逐字节朴素匹配：特征串最长也就 30 来个字节、窗口不超过它的两倍，
@@ -613,6 +700,23 @@ pub struct RecordingStream {
     context: Option<RecordContext>,
     /// 收尾帧扫描器（`None` = 该入口没提供特征，等价于改前的行为）
     terminal: Option<TerminalScan>,
+    /// 「上游已宣告本轮结束」的兜底判据：最后一条完整帧带 usage（见 [`UsageScan`]）
+    usage: UsageScan,
+    /// 上游体流自己报的错（`poll_next` 拿到 `Err` 时记下第一条）
+    ///
+    /// ── 它与 `Drop` 里那条兜底文案的分工 ────────────────────────
+    /// `Some(..)` = **上游**不给了（连接重置、分块截断、读超时）；
+    /// `None` + `Drop` = **下游**不读了（客户端挂断 / 服务退出），因为客户端
+    /// 断开时 hyper 是直接丢弃响应体，不会再 poll 到一个 `Err`。
+    ///
+    /// 改前这个分支写的是 `Err(_) => {}`：错误照常透给 hyper（连接该断还是
+    /// 断），但「是谁断的」这条唯一证据被扔掉了。见 [`UPSTREAM_ABORTED`] 的说明。
+    upstream_error: Option<String>,
+    /// 已下发给客户端的响应字节数（累计）
+    ///
+    /// 只为一个用途：中断摘要里带上它，读台账的人才知道「断在多早」——
+    /// 0 字节是还没出字就没了，几十 KB 是说了一半。
+    sent_bytes: usize,
     /// 响应正文累积缓冲（`request_raw` 表的响应侧采集，见 [`RawCapture`]）
     raw: RawCapture,
     /// 请求后留存的正文捕获（`None` = 这条路径不留存，如模型测试 / 后台路由）
@@ -638,7 +742,16 @@ impl RecordingStream {
         // 响应侧采集与请求侧同一道闸：调试模式关着就不攒缓冲（零开销）——
         // 这里定格一次，本请求的响应侧行为此后不再看开关（见 `RawCapture` 的说明）
         let raw = RawCapture::new(crate::server::core::debug_traffic::enabled());
-        Self { inner, context: Some(context), terminal, raw, turn: None }
+        Self {
+            inner,
+            context: Some(context),
+            terminal,
+            usage: UsageScan::new(),
+            upstream_error: None,
+            sent_bytes: 0,
+            raw,
+            turn: None,
+        }
     }
 
     /// 挂上请求后留存的正文捕获（不挂 = 这条路径不留存）。
@@ -712,6 +825,9 @@ impl futures::Stream for RecordingStream {
                 }
                 // 采集完整响应副本，透传字节原样不动。
                 this.raw.push(bytes);
+                // 已下发字节数：中断摘要要用（见字段说明），saturating 只为
+                // 防 usize 溢出这种理论情况，不该影响透传
+                this.sent_bytes = this.sent_bytes.saturating_add(bytes.len());
                 // 留存攒正文：只读不改，字节照旧下发
                 if let Some(turn) = &mut this.turn {
                     turn.push(bytes);
@@ -725,8 +841,19 @@ impl futures::Stream for RecordingStream {
                         );
                     }
                 }
+                // 「上游已宣告结束」的兜底判据（见 `UsageScan` 的说明）：只在
+                // 没有收尾帧的协议里才用得上，但每帧都喂——判断发生在 `Drop`，
+                // 那时已经拿不到字节了
+                this.usage.push(bytes);
             }
-            std::task::Poll::Ready(Some(Err(_))) => {}
+            std::task::Poll::Ready(Some(Err(err))) => {
+                // 上游体流报错：**记下原因**，交给 `Drop` 写成可分辨的摘要。
+                // 不改返回值 —— 错误照常透给 hyper（连接该断还是断），
+                // 这里只是不再把「谁断的」这条唯一证据丢掉。
+                if this.upstream_error.is_none() {
+                    this.upstream_error = Some(truncate_chars(&err.to_string(), 140));
+                }
+            }
             std::task::Poll::Ready(None) => {}
             std::task::Poll::Pending => {}
         }
@@ -739,14 +866,40 @@ impl futures::Stream for RecordingStream {
 
 impl Drop for RecordingStream {
     fn drop(&mut self) {
-        // 走到这里说明响应流**没有**跑到 None 就被丢弃了。分两种：
+        // 走到这里说明响应流**没有**跑到 None 就被丢弃了。分四种：
         //   · 本协议的收尾帧已经下发过 → 客户端按协议收尾（正常），不写摘要；
-        //   · 否则是真的提前丢弃（客户端中途断开 / 服务退出）→ 记一条中断摘要。
-        // 两者都仍记一条 —— 请求确实发生了，控制流已经走到 settle 之外。
+        //   · 上游体流报过错 → 是上游把流掐了，写 `UPSTREAM_ABORTED` + 原文；
+        //   · 最后一条下发帧带 usage → 上游已经宣告本轮结束（内容与用量都完整），
+        //     客户端在这一帧之后收连接属于正常收尾 —— 只是 `[DONE]` 没来得及下发；
+        //   · 其余 → 客户端中途断开 / 服务退出，写 `STREAM_ABORTED`。
+        // 四者都仍记一条 —— 请求确实发生了，控制流已经走到 settle 之外。
+        //
+        // 顺序是判据的优先级，不是随手排的：`upstream_error` 必须排在 usage 之前，
+        // 因为「上游先在 usage 帧之后报错」仍是上游故障，不能被 usage 洗成成功。
         if self.terminal_seen() {
             self.settle(None);
+        } else if let Some(err) = self.upstream_error.take() {
+            // 上游断流：文案与「客户端断开」严格分开，否则读台账的人不知道该
+            // 去查上游还是查客户端（2026-11-29 的 11 条就卡在这里）
+            let text = format!(
+                "{}：{}（已下发 {} 字节）",
+                UPSTREAM_ABORTED, err, self.sent_bytes
+            );
+            self.settle(Some(text));
+        } else if self.usage.last_frame_had_usage {
+            // 上游把 usage 报出来就等于宣告本轮结束（DeepSeek / raccoon 的 usage
+            // 恒在最后一帧）。这一帧既然已经下发给客户端，正文与用量就都是完整的，
+            // 差的那一帧 `data: [DONE]` 不承载任何内容 —— 记成失败并把 token 清零
+            // 会把真实发生的 13 万 token 抹成 0（2026-11-29 实测 11 条）。
+            logging::verbose(
+                "[Stats]",
+                "最后一条下发帧带 usage 但未见收尾帧：按上游已宣告结束记账（用量保留）",
+            );
+            self.settle(None);
         } else {
-            self.settle(Some(STREAM_ABORTED.to_string()));
+            // 带上已下发字节数：0 字节 = 还没出字就断了，几十 KB = 说了一半才断
+            let text = format!("{}，已下发 {} 字节", STREAM_ABORTED, self.sent_bytes);
+            self.settle(Some(text));
         }
     }
 }
