@@ -2971,36 +2971,45 @@
   .mm-sync-pair { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* ── 模块根目录：四行「标签 / 输入框 + 恢复默认」──
-   为什么不做成 .mm-sync-pair 那种两列网格：四个目录名的长度差很多
-   （`agent2api-skills` / `agent2api-memory`），两列时每一格的输入框宽度跟着
-   邻居走，短名字那格会空出一大截，看起来像没填。一行一格的宽度是稳定的。
+/* ── 快速同步行里的「根目录」：点一下就地改 ──
+   2026-11-29 之前这块只读，编辑入口在下面一张独立的「模块根目录」卡上 ——
+   同一份目录名画了两遍。现在它就在这一行里：`code` 是只读态，点开换成
+   一个去掉边框的 input，视觉上几乎不长出第二个控件。
 
-   这一组与上面的「存储预设 / 电脑名」之间用一条分隔线断开：上面的两格只是备忘
-   （不改变任何同步行为），下面四格**真的决定数据落到网盘哪个目录** —— 用留白
-   而不是换卡片来表达，是因为它们同属「本机与存储预设」这一件事的配置面。 */
-.mm-sync-roots {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  margin-top: 4px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hairline);
-}
-.mm-sync-roots-head { min-width: 0; }
-.mm-sync-root { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-/* 目录名前那个固定的 `/`：它是远端路径的根，不属于用户可编辑的部分。
-   单独一个 span 而不是塞进 Input 的前缀，是为了让「输入框里那串就是目录名」
-   这件事在视觉上成立 —— 复制粘贴时也不会带上斜杠。 */
-.mm-sync-root-slash {
+   只读态给虚线下划线而不是做成按钮：这一行左边的文字都不是可点的，突然出现
+   一个描边按钮会让「立即同步」那个真按钮失去重量；下划线是「这里能改」的最小
+   信号，hover 时才补上底色与文本色。 */
+.mm-quick-root { display: inline-flex; align-items: baseline; gap: 0; }
+.mm-quick-root-slash {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-3);
   flex: none;
 }
-/* 输入框吃掉剩余宽度，但留出「恢复默认」的位置：那一格按钮只在改过时出现，
-   所以宽度是动态的 —— 用 flex:1 + min-width:0 让它自己算，不用固定宽度。 */
-.mm-sync-root-input { flex: 1 1 auto; min-width: 0; }
+/* 宽度跟着内容走，最少 12ch：目录名通常 15 个字符上下，给太宽会让这一行
+   看起来像有个空输入框常驻；给太窄则一进来就被截断。 */
+.mm-quick-root-input {
+  flex: none;
+  width: 17ch;
+  max-width: 100%;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--primary-bd);
+  border-radius: var(--r-xs);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+}
+.mm-quick-root-input:focus { outline: none; border-color: var(--primary); }
+.mm-quick-root-edit {
+  border-bottom: 1px dashed var(--border-strong);
+  cursor: text;
+  border-radius: 0;
+}
+.mm-quick-root-edit:hover { color: var(--text); border-bottom-color: var(--text-3); }
+.mm-quick-root-edit:focus-visible { outline: 1px solid var(--primary); outline-offset: 2px; }
 
 .mm-conflict {
   border: 1px solid var(--border);

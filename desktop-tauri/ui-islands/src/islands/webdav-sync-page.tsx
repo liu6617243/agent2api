@@ -462,7 +462,10 @@ function WebdavSync(): React.ReactElement {
   const preview = useLoad(() => (showPreview ? m.loadSyncPreview() : Promise.resolve(null)), [showPreview])
 
   /**
-   * 模块根目录的草稿：`id → 输入框里的值`。
+   * 模块根目录的草稿：`id → 输入框里的值`。**有键 = 这一行正在编辑**。
+   *
+   * 编辑入口在「快速同步」那一行的目录名上（2026-11-29 从下面那张独立卡并过去），
+   * 点一下目录名就把当前值铺进草稿、换成输入框；失焦 / 回车提交，Esc 撤回。
    *
    * 与「间隔」同一套口径 —— 中间态只活在草稿里，失焦 / 回车才提交。不 onChange
    * 直接存的理由更硬：目录名一改就会让两台设备指向**两个互不相干的包**，各自
@@ -627,8 +630,9 @@ function WebdavSync(): React.ReactElement {
    *   · 值和生效值一样（用户只是点进来看了看）；
    *   · 只改了首尾斜杠 / 空格 —— 后端会把它们去掉，等于没改。
    *
-   * 清空 = 恢复默认（后端的 `save` 对空串就是 `remove` 语义）。这与「恢复默认」
-   * 按钮走的是同一条路，只是不显示「沿用了旧配置」那句提示。
+   * 清空 = 恢复默认（后端的 `save` 对空串就是 `remove` 语义）。原来那张独立卡上
+   * 还有一个「恢复默认」按钮，并卡删掉后这条路径就是唯一的恢复方式，所以输入框的
+   * `placeholder` 填的就是默认目录名 —— 清空时看到的那串灰字就是「退回去是哪个」。
    */
   const commitRoot = (row: m.SyncModuleRow) => {
     const draft = rootDrafts[row.id]
@@ -919,96 +923,6 @@ function WebdavSync(): React.ReactElement {
             </Button>
           </div>
         </div>
-
-        {/* ── 模块根目录 ──
-            四个模块各传一个远端目录。与上面的「存储预设」分开一段，是因为两者
-            的语义完全不同：预设只是备忘（不改变任何行为），这四格**真的决定数据
-            落到网盘哪个目录**。
-
-            ── 为什么逐格失焦保存，而不是一个「保存全部」──
-            改一格和改四格是两件事。四格一起提交时，只要其中一格没通过校验
-            （比如误敲了一个 `?`），另外三格的修改也一起被拒 —— 用户得挨个试
-            是哪一格的问题。逐格提交时错误只落在那一格上。
-
-            ── 为什么「恢复默认」是每格一个 ──
-            四个默认值互不相干。做成一个全局按钮，用户改了两格、只想退掉其中一格
-            时就无路可走。 */}
-        <div className='mm-sync-roots'>
-          <div className='mm-sync-roots-head'>
-            <span className='mm-sync-field-label'>
-              {t('模块根目录')}
-              <span className='mm-sync-field-aside'>
-                {t('（网盘上的目录名，不是本机路径）')}
-              </span>
-            </span>
-          </div>
-          {moduleRows.length ? (
-            moduleRows.map(row => {
-              const draft = rootDrafts[row.id]
-              const value = draft ?? row.root
-              const key = `root:${row.id}`
-              return (
-                <div className='mm-sync-root' key={row.id}>
-                  <label className='mm-sync-field-label' htmlFor={`mm-sync-root-${row.id}`}>
-                    {t(row.label)}
-                    {row.legacy ? (
-                      <span className='mm-sync-field-aside'>
-                        {t('（沿用旧配置，保存一次即写入新位置）')}
-                      </span>
-                    ) : null}
-                  </label>
-                  <div className='mm-sync-inline'>
-                    <span className='mm-sync-root-slash'>/</span>
-                    <Input
-                      id={`mm-sync-root-${row.id}`}
-                      className='mm-sync-root-input'
-                      value={value}
-                      spellCheck={false}
-                      placeholder={row.defaultRoot}
-                      onChange={event =>
-                        setRootDrafts(current => ({ ...current, [row.id]: event.target.value }))
-                      }
-                      /* 失焦 / 回车提交：与「间隔」同一套口径（见 `commitInterval`）。
-                         值没变就什么都不做 —— 用户点一下框再点走，不该产生一次写盘。 */
-                      onBlur={() => commitRoot(row)}
-                      onKeyDown={event => {
-                        if (event.key === 'Enter') {
-                          event.currentTarget.blur()
-                        }
-                      }}
-                    />
-                    {row.custom || draft !== undefined ? (
-                      <Button
-                        type='button'
-                        size='default'
-                        variant='ghost'
-                        disabled={busy === key}
-                        onClick={() =>
-                          void act(key, async () => {
-                            await m.resetSyncRoot(row.id)
-                            setRootDrafts(current => {
-                              const next = { ...current }
-                              delete next[row.id]
-                              return next
-                            })
-                          })
-                        }
-                      >
-                        {t('恢复默认')}
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-              )
-            })
-          ) : (
-            <span className='mm-sync-field-hint'>
-              {modules.error
-                ? t('读不到模块目录：{error}', { error: modules.error })
-                : t('正在读取模块目录…')}
-            </span>
-          )}
-        </div>
       </section>
 
       {/* ── 快速同步 ──
@@ -1051,7 +965,7 @@ function WebdavSync(): React.ReactElement {
           </div>
         </div>
         <div className='mm-cfg-card-sub'>
-          {t('四个模块共用上面那台服务器，各自传到自己的根目录')}
+          {t('四个模块共用上面那台服务器，各自传到自己的根目录（点目录名可改，清空恢复默认）')}
         </div>
 
         {moduleRows.map(row => {
@@ -1080,8 +994,69 @@ function WebdavSync(): React.ReactElement {
                     i
                   </span>
                 </div>
+                {/* 根目录就在这一行里改（2026-11-29）。
+                    这里原来只是一个只读的 `/{row.root}`，另有一整张「模块根目录」
+                    卡在下面承担编辑 —— 同一份数据画了两遍，而两处对不上时（比如
+                    某一行已经改过、卡片还显示旧值）没有任何提示。现在编辑入口
+                    回到「这个目录属于哪个模块」的那一行：点目录名变输入框，
+                    失焦 / 回车提交，清空 = 恢复默认（后端 `save` 对空串就是
+                    `remove` 语义，与原来那个「恢复默认」按钮同一条路）。
+                    逐格提交的理由不变：改一格和改四格是两件事，四格一起提交时
+                    一格没通过校验会连坐另外三格。 */}
                 <div className='mm-quick-sub'>
-                  {t('根目录')} <code>/{row.root}</code>
+                  {t('根目录')}{' '}
+                  {rootDrafts[row.id] !== undefined ? (
+                    <span className='mm-quick-root'>
+                      <span className='mm-quick-root-slash'>/</span>
+                      <input
+                        className='mm-quick-root-input'
+                        value={rootDrafts[row.id]}
+                        spellCheck={false}
+                        autoFocus
+                        aria-label={t('{name}的网盘根目录', { name: t(row.label) })}
+                        placeholder={row.defaultRoot}
+                        onChange={event =>
+                          setRootDrafts(current => ({ ...current, [row.id]: event.target.value }))
+                        }
+                        onBlur={() => commitRoot(row)}
+                        onKeyDown={event => {
+                          if (event.key === 'Enter') {
+                            event.currentTarget.blur()
+                          }
+                          if (event.key === 'Escape') {
+                            setRootDrafts(current => {
+                              const next = { ...current }
+                              delete next[row.id]
+                              return next
+                            })
+                          }
+                        }}
+                      />
+                    </span>
+                  ) : (
+                    <code
+                      className='mm-quick-root-edit'
+                      role='button'
+                      tabIndex={0}
+                      title={t('点击修改网盘上的目录名（清空 = 恢复默认 /{root}）', {
+                        root: row.defaultRoot,
+                      })}
+                      onClick={() =>
+                        setRootDrafts(current => ({ ...current, [row.id]: row.root }))
+                      }
+                      onKeyDown={event => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault()
+                          setRootDrafts(current => ({ ...current, [row.id]: row.root }))
+                        }
+                      }}
+                    >
+                      /{row.root}
+                    </code>
+                  )}
+                  {row.legacy ? (
+                    <span className='mm-quick-warn'> · {t('沿用旧配置，改一次即写入新位置')}</span>
+                  ) : null}
                   {/* 号池是唯一会删数据的通道，那句警告必须常驻（见 `poolNote`）。 */}
                   {row.id === 'pool' ? (
                     <span className='mm-quick-warn'> · {poolNote()}</span>
@@ -1135,6 +1110,17 @@ function WebdavSync(): React.ReactElement {
             </div>
           )
         })}
+
+        {/* 模块表读不到时的空态。原来这句挂在那张「模块根目录」卡上，卡删掉后
+            如果不搬过来，`/api/sync-modules` 一挂这张卡就只剩标题和副标题 ——
+            看起来像「同步功能不存在」，而不是「读不到目录」。 */}
+        {moduleRows.length ? null : (
+          <span className='mm-sync-field-hint'>
+            {modules.error
+              ? t('读不到模块目录：{error}', { error: modules.error })
+              : t('正在读取模块目录…')}
+          </span>
+        )}
 
         {/* 「上一次整体跑成什么样」的收尾提示。原来跟着「同步状态」卡一起被删，
             但它不在别处出现：上面那条戳只报时刻与体积，徽标只报三档状态，
