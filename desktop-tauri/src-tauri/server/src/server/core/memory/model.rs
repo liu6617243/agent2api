@@ -415,11 +415,18 @@ impl MemoryEntry {
         if !self.summary_text.trim().is_empty() {
             return truncate_chars(self.summary_text.trim(), limit);
         }
+        // 跳过标题行与整行 HTML 注释：老文件正文首行常是
+        // `<!-- 本文件由 AgentHub 记忆中枢生成；... -->` 这类生成器说明，
+        // 若把它当摘要回退，展示/检索里就会出现一串注释文字（真库实测 11 条）。
         let first = self
             .body
             .lines()
             .map(str::trim)
-            .find(|line| !line.is_empty() && !line.starts_with('#'))
+            .find(|line| {
+                !line.is_empty()
+                    && !line.starts_with('#')
+                    && !(line.starts_with("<!--") && line.ends_with("-->"))
+            })
             .unwrap_or("");
         let cleaned = first.trim_start_matches(['-', '*', '>', ' ']).trim();
         truncate_chars(cleaned, limit)
@@ -1229,6 +1236,15 @@ mod tests {
         let mut entry = sample();
         entry.body = "# 小标题\n\n- 第一句要点\n第二行".into();
         assert_eq!(entry.summary(50), "第一句要点");
+    }
+
+    /// 正文首行是生成器写的整行 HTML 注释时，摘要应回退到下一行正文，
+    /// 而不是把这串注释当摘要（真库实测 11 条被污染）。
+    #[test]
+    fn summary_skips_leading_html_comment() {
+        let mut entry = sample();
+        entry.body = "<!-- 本文件由 AgentHub 记忆中枢生成；手改内容请加 [pinned] 前缀 -->\n\n真正的第一句内容".into();
+        assert_eq!(entry.summary(50), "真正的第一句内容");
     }
 
     #[test]

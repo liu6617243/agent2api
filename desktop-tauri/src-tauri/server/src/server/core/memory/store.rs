@@ -585,6 +585,9 @@ fn section_marker(entry: &MemoryEntry) -> String {
         "starred": entry.starred,
         "files": entry.files,
         "supersedes": entry.supersedes,
+        // 模型写过的摘要必须落进标记行，否则容器条目重载后 `summary_text` 永远是空，
+        // summarize 任务每轮都会把它当成「还没摘要」再跑一遍（死循环烧 token）。
+        "summary": entry.summary_text,
     });
     format!("<!-- mem {} -->\n", serde_json::to_string(&meta).unwrap_or_else(|_| "{}".into()))
 }
@@ -1186,6 +1189,13 @@ fn read_container(text: &str, relative: &str, path: &Path, out: &mut Vec<MemoryE
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(|item| item.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
+        // 与 `section_marker()` 的写入侧对应：把模型摘要从标记行读回，
+        // 否则 `store::load_all()` 看到的容器条目 `summary_text` 恒为空。
+        entry.summary_text = meta
+            .get("summary")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         entry.importance = meta
             .get("importance")
             .and_then(Value::as_f64)
@@ -2010,6 +2020,29 @@ mod tests {
         let meta = parse_marker(line.trim_end()).expect("能解析");
         assert_eq!(meta.get("title").and_then(Value::as_str), Some("标题 里 有 空格"));
         assert_eq!(meta.get("tags").and_then(Value::as_array).map(Vec::len), Some(2));
+    }
+
+    /// 容器条目的 `summary_text` 必须能写进标记行、再读回来。
+    ///
+    /// 这条回归的是 summarize 死循环的根因：`section_marker()` 曾经不写 summary、
+    /// `read_container()` 也不读 summary，于是容器条目每次重载 `summary_text` 都
+    /// 是空，summarize 每轮都把它当成「还没摘要」再跑一遍（真机 45 轮烧了 104 万 token）。
+    #[test]
+    fn container_summary_round_trips() {
+        let mut entry = MemoryEntry::draft("s1", "带摘要", MemoryKind::Daily, "正文内容");
+        entry.created_at = FIXED_AT;
+        entry.updated_at = FIXED_AT;
+        entry.summary_text = "这是模型写过的一句摘要".into();
+
+        let mut text = container_head("2026-11-16", "manual", None);
+        text.push_str(&section_text(&entry));
+
+        let mut out = Vec::new();
+        read_container(&text, "general/l1/manual/2026-11-16.md", std::path::Path::new("x"), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].summary_text, "这是模型写过的一句摘要");
+        // 回读后 `summary()` 应该优先取模型摘要，而不是回退正文
+        assert_eq!(out[0].summary(40), "这是模型写过的一句摘要");
     }
 
     /// 造一份「某一天的 l1 容器」。

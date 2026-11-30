@@ -925,11 +925,22 @@ fn detail_of(task: &str, outcome: &Outcome) -> String {
                         )
                     }
                 }
-                // 归类巡检报两个数：扫了多少条没项目的、其中新提了几条建议。
-                // 只报「扫描 0 条」读起来像它没干活；只报建议数又在全部 skipped
-                // 的轮次里没有内容 —— 两件事分开写，用户看得出「扫过了、没命中」
-                // 与「扫都没扫」的区别。
-                "classify" => format!("扫描 {} 条未归类，新增 {} 条建议", n("unclassified"), n("suggested")),
+                // 归类巡检要报三个数：扫了多少条没项目的、真正入队几条、只是
+                // 「提及某项目」几条（按设计不入队）。以前把后两者都算成
+                // 「新增建议」，于是每轮都报同一个大数字（真机 38 条），读起来
+                // 像「每小时重复新建 38 条」，实际队列里一条都没多 —— 文案在撒谎。
+                // 只报「扫描 0 条」又像没干活，所以两组数分开写。
+                "classify" => {
+                    let (unclassified, queued, mentioned) =
+                        (n("unclassified"), n("queued"), n("mentioned"));
+                    if mentioned > 0 {
+                        format!(
+                            "扫描 {unclassified} 条未归类，入队 {queued} 条，提及 {mentioned} 条（不入队）"
+                        )
+                    } else {
+                        format!("扫描 {unclassified} 条未归类，入队 {queued} 条")
+                    }
+                }
                 "supersede" => format!("检查 {} 条，产出 {} 条失效建议", n("checked"), n("suggestions")),
                 // 判重报三个数：看了几对、模型判了几对、其中几对当场落地。
                 // 「检查 0 对」与「判 0 对」必须分开写 —— 前者是没活干（队列里
@@ -1066,7 +1077,8 @@ fn classify_pending(project: Option<&str>) -> Outcome {
         .into_iter()
         .map(|row| row.target)
         .collect();
-    let mut suggested = 0usize;
+    let mut queued = 0usize;
+    let mut mentioned = 0usize;
     let mut queued_ids: Vec<i64> = Vec::new();
     for entry in unclassified.iter().copied() {
         if known.contains(&entry.id) {
@@ -1078,10 +1090,10 @@ fn classify_pending(project: Option<&str>) -> Outcome {
         // ── 只有路径证据才入队 ──────────────────────────────────
         // 标签/标题命中（`Mention`）不进队列，理由见 `ClassifyEvidence`：真机上
         // 这批全是「在讨论某个项目」，归进去就是把别人的架构笔记记成自己的活。
-        // 不入队不等于丢掉线索：`suggested` 照样计数，日志里能看出「这轮有多少
-        // 条提到了某个项目」，只是不产出需要人点头的条目。
+        // 不入队不等于丢掉线索：单独记 `mentioned`，日志里能看出「这轮有多少条
+        // 提到了某个项目」，只是它们不产出需要人点头的条目。
         if evidence == ClassifyEvidence::Mention {
-            suggested += 1;
+            mentioned += 1;
             continue;
         }
         if let Some(id) = index::global().enqueue(
@@ -1092,7 +1104,7 @@ fn classify_pending(project: Option<&str>) -> Outcome {
         ) {
             queued_ids.push(id);
         }
-        suggested += 1;
+        queued += 1;
     }
     // ── 入队后立刻问一次「够不够格自动归」────────────────────────
     // 这条路以前只入队，于是每小时把同一批建议重新确认一遍、队列只增不减
@@ -1105,7 +1117,11 @@ fn classify_pending(project: Option<&str>) -> Outcome {
     let auto = super::auto_resolve_ids(&queued_ids);
     Outcome::Done(json!({
         "unclassified": unclassified.len(),
-        "suggested": suggested,
+        "queued": queued,
+        "mentioned": mentioned,
+        // 兼容旧口径：`suggested` 仍是「命中项目线索的总数」（入队 + 仅提及），
+        // 但不再用于日志文案；新文案由 `queued` / `mentioned` 两个数组成。
+        "suggested": queued + mentioned,
         "autoApplied": auto.applied,
         // 作废条数也要报：归类建议里的「只有提及」一类会被当场作废（判据永远不会
         // 让它们落地），只报 `autoApplied` 会让「这一轮什么都没干」变成一个错觉。
@@ -1839,7 +1855,13 @@ fn supersede_recent(project: Option<&str>) -> Outcome {
         }
     }
     if suggestions == 0 {
-        return Outcome::Skipped(format!("{skipped} 条都没有被取代"));
+        // 这里其实已经对 `recent.len()` 条跑了模型判定、消耗了 token，
+        // 旧文案「{skipped} 条都没有被取代」读起来像这一轮什么都没干。
+        // 改成「已判定 N 条，无失效建议」，如实表达「跑了但没产出」。
+        return Outcome::Skipped(format!(
+            "已判定 {} 条，无失效建议（跳过 {skipped} 条）",
+            recent.len()
+        ));
     }
     Outcome::Done(json!({ "suggestions": suggestions, "checked": recent.len() }))
 }
@@ -2274,6 +2296,22 @@ fn first_weekly_after(base: i64, day: i64, hour: u32, minute: u32) -> Option<i64
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// classify 文案必须把「入队」和「仅提及」分开：旧文案把两者都算成
+    /// 「新增建议」，于是每轮都报同一个大数字（真机 38 条），读起来像重复新建。
+    #[test]
+    fn classify_detail_separates_queued_from_mentioned() {
+        let payload = json!({ "unclassified": 643, "queued": 2, "mentioned": 38 });
+        let text = detail_of("classify", &Outcome::Done(payload));
+        assert_eq!(text, "扫描 643 条未归类，入队 2 条，提及 38 条（不入队）");
+
+        // 没有「仅提及」时省掉那半句，避免出现「提及 0 条」
+        let clean = json!({ "unclassified": 10, "queued": 3, "mentioned": 0 });
+        assert_eq!(
+            detail_of("classify", &Outcome::Done(clean)),
+            "扫描 10 条未归类，入队 3 条"
+        );
+    }
 
     #[test]
     fn every_task_has_an_interval() {
