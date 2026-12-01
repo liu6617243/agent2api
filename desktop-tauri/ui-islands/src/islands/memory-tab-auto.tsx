@@ -606,7 +606,40 @@ function TaskCard({
   )
 }
 
+/**
+ * 自动化页的静默轮询间隔。
+ *
+ * ── 为什么这一页要轮询，而记忆页其它页签不要 ────────────────
+ * 其它九个页签的内容都是「用户刚才做了什么」的结果（批准、导入、编辑），
+ * 用户不动它就真的不会变。这一页是唯一的例外：它显示的是**后台任务**的
+ * 状态，而调度器每 60 秒扫一次、各任务按自己的节奏在跑。用户完全可以停在
+ * 这一页不动，看着「上次运行 10:07」发呆，而 10:37 那一轮早就跑完、token
+ * 已经花掉、审计表里已经多了一行，页面却还是十分钟前的样子。
+ *
+ * 真机反馈就是这一条：请求日志页能实时看到 `Agent2API-MemoryBrain` 的调用，
+ * 自动化页却看不到对应的审计行 —— 因为前者有轮询（`logs-panel.tsx`），
+ * 后者只拉一次。
+ *
+ * ── 为什么是 10 秒 ──────────────────────────────────────────
+ * 后端 `status()` 是纯内存计算 + 一次 SQLite `GROUP BY`（11 个任务共用同一
+ * 次查询），比一次页面渲染还便宜，10 秒一次的代价可以忽略。再稀（30 秒）
+ * 「刚跑完的那一轮」就赶不上用户当下的注意力了。
+ */
+const POLL_MS = 10_000
+
 function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: () => void }): React.ReactElement {
+  /**
+   * 首屏那一份。**只用于首次加载**（`loading` / `error` 两个状态由它决定）。
+   *
+   * ── 为什么不开 `refreshOnEnter` ─────────────────────────────
+   * 面板里 `useLoad` 的 `refreshOnEnter` 会把新值写进 `loaded`，而本页渲染读的
+   * 是 `latest ?? loaded` —— `latest` 一旦被写入过就永远遮蔽 `loaded`。两条
+   * 数据线并存，必然要在 `loaded` 变化时手动倒一次，而「倒」又要跟写入抢先后。
+   *
+   * 与其维护两条线，不如让**所有刷新都走 `latest` 这一条**：进入、轮询、
+   * 立即执行后统一调 `refreshQuietly()`，它们共用同一道写入代际闸门。`useLoad`
+   * 退回它最擅长的事 —— 首屏加载与错误重试。
+   */
   const { data: loaded, loading, error, reload } = useLoad(() => m.loadAuto(), [])
   /**
    * 「手上这份状态」。
@@ -614,8 +647,7 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
    * ── 为什么不用 `reload()` 刷新 ──────────────────────────────
    * `useLoad` 的 loading 是整页级的：`loading=true` 时这个组件直接返回一个
    * 转圈的 Panel。点一下开关就整页闪一次，再点一下再闪一次 —— 而开关恰恰是
-   * 用户会连点的地方。所以写入成功后用**接口返回的整份 status** 就地替换，
-   * 页面不闪；只有首次进入和用户主动「刷新」才走整体重取。
+   * 用户会连点的地方。所以刷新走 `refreshQuietly()`：只换数据，不进 loading。
    */
   const [latest, setLatest] = React.useState<m.AutoStatus | null>(null)
   const [busy, setBusy] = React.useState('')
@@ -631,27 +663,172 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
 
   const data = latest ?? loaded
 
-  /** 重取一份状态但不进 loading：用于「立即执行」之后刷新统计与执行记录。 */
-  const refreshQuietly = async () => {
+  /**
+   * 写入代际：每次「用户改了东西」+1。
+   *
+   * ── 为什么每一处刷新都要过这道闸 ────────────────────────────
+   * 请求发出去到响应回来之间有个空窗（本地网关通常几十毫秒，磁盘慢时到几百
+   * 毫秒）。用户在这个空窗里点了开关，`setAutoTask` 的响应带回**新**状态并
+   * `setLatest`；紧接着一个**早于**这次写入的快照回来，把新状态盖回去 ——
+   * 表现就是「开关点下去了，一秒后又弹回去」，而且没有任何报错。
+   *
+   * 判据不是「两个响应谁先到」，而是「这份响应出发时，用户还没改过东西」：
+   * 出发前记下代际，回来时代际变了就整份丢弃。丢弃是安全的 —— 下一次刷新
+   * 会拿到不旧于本地事实的状态。
+   */
+  const writeStamp = React.useRef(0)
+
+  /**
+   * 接受一份服务端状态。
+   *
+   * **接受本身也要 +1** —— 这条是整套判据的关键。只看「出发前记下的代际有没有
+   * 变」还不够：一个在写入窗口**内部**出发的轮询（用户点了开关、写请求还在路上
+   * 时轮询恰好触发），它的 `issued` 已经是写入后的新代际，回来时对得上，但它读
+   * 到的很可能是写入之前的那一版数据。让「接受」推进代际，所有还在路上的请求
+   * 就一律作废，只留最先回来的那一份 —— 而最先回来的通常是用户操作的那个请求。
+   */
+  const accept = React.useCallback((next: m.AutoStatus) => {
+    writeStamp.current += 1
+    setLatest(next)
+  }, [])
+
+  /**
+   * 在途写操作计数：`changeEnabled` / `saveDraft` / `run` 进出各加减一次。
+   *
+   * 顶栏那个「刷新」按钮走的是 `notifyMemoryRefresh()`，它会绕过本组件自己的
+   * 刷新节奏、强制重拉 `useLoad`。那条响应是不是比用户刚点的开关更新，前端
+   * 无从判断（`/auto` 没有版本号）。能在本地判的只有一件事：**写入还在路上时
+   * 不接受外部快照**。这挡住了「点了开关，正好顶栏刷新回来把开关顶回去」这一条；
+   * 写入结束之后的刷新一律照收 —— 那时它已经是较新的事实。
+   */
+  const pendingWrites = React.useRef(0)
+
+  /**
+   * `useLoad` 的那份数据 → `latest`。
+   *
+   * 首屏与顶栏「刷新」都从这里进来。写入路径不走这里（它们只 `accept` 自己拿到
+   * 的服务端回包），所以不会出现「用 `loaded` 覆盖刚写进去的开关」。
+   */
+  const syncedLoaded = React.useRef<m.AutoStatus | null>(null)
+  React.useEffect(() => {
+    if (!loaded || loaded === syncedLoaded.current) return
+    syncedLoaded.current = loaded
+    // 还有写在路上 → 这份可能是写入前的快照，先不收；写入结束后的下一次刷新会补。
+    if (pendingWrites.current > 0) return
+    accept(loaded)
+  }, [loaded, accept])
+
+  /**
+   * 取一份新状态写进 `latest`。
+   *
+   * `write === true` 表示这次刷新**本身**是一次写入的后续（立即执行），它代表
+   * 服务器的最新事实，允许无视代际强制接受 —— 并且接受后会把代际推上去，
+   * 让更早出发的轮询快照作废。
+   */
+  const refreshQuietly = React.useCallback(async (options?: { write?: boolean }) => {
+    // 有写在路上时不出发：这时发出去读到的必然是写入**之前**的数据，而它的
+    // `issued` 又已经带上写入后的代际（写入自己推的），回来后判据对得上 ——
+    // 于是旧值被当成新值接受，开关闪回。最省事的解法是根本不让它出发。
+    if (pendingWrites.current > 0 && options?.write !== true) return
+    const issued = writeStamp.current
     try {
-      setLatest(await m.loadAuto())
+      const next = await m.loadAuto()
+      // 收尾再判一次：等待期间可能又进了新的写入，这份照样作废。
+      if (pendingWrites.current > 0 && options?.write !== true) return
+      if (options?.write === true || writeStamp.current === issued) accept(next)
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : String(caught))
     }
-  }
+  }, [accept])
 
+  /**
+   * 定时器回调里读不到的当轮 state，全部经过 ref。
+   *
+   * 回调只挂一次（依赖为空，否则每次渲染都重建 interval，等于永不触发）。
+   * - `paused`：用户正在操作时（有任务在跑、改节奏弹窗开着）不抢数据；
+   * - `expanded`：展开态要把 50 行也一起刷新，否则新行还是进不来。
+   */
+  const pollPaused = React.useRef(false)
+  pollPaused.current = busy !== '' || draft !== null || savingDraft
+  const expandedRef = React.useRef(showAllRuns)
+  expandedRef.current = showAllRuns
+  const reloadRunsRef = React.useRef(allRuns.reload)
+  reloadRunsRef.current = allRuns.reload
+  const refreshRef = React.useRef(refreshQuietly)
+  refreshRef.current = refreshQuietly
+
+  /** 一次「顺手刷新」：状态 + （展开态才有的）审计表。 */
+  const pollOnce = React.useCallback(() => {
+    void refreshRef.current()
+    if (expandedRef.current) reloadRunsRef.current()
+  }, [])
+
+  React.useEffect(() => {
+    const timer = window.setInterval(() => {
+      // 页面不可见（最小化 / 切到别的应用）时不拉：后台任务跑完也看不到，
+      // 白花一次请求；切回来时下面的「回到这一页」会补。
+      if (document.hidden) return
+      // 顶级页面已经切走（记忆页的 React root 不重建，本组件仍在树上）。
+      // `currentPage` 缺失（老外壳）时按「就在这一页」处理，宁可多刷一次。
+      const page = (window as unknown as { wbApp?: { currentPage?: string } }).wbApp?.currentPage
+      if (page && page !== 'memory') return
+      if (pollPaused.current) return
+      pollOnce()
+    }, POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  /**
+   * 回到这一页时补一次 —— 不必等下一个 10 秒，也不必手动点刷新。
+   *
+   * ── 为什么能靠 `wb:page` 与 `visibilitychange` 触发自动刷新 ──
+   * 本组件只在「自动化」页签挂载（`memory-page.tsx` 里是条件渲染），所以**切换
+   * 页签**会重新挂载、自己就拉一遍。真正的缺口是切换**顶级页面**（去日志页看
+   * 请求、再回记忆页）：页签没变、组件不卸载，用户回来看到的还是离开那一刻的
+   * 快照 —— 这正是「收起看不到新审计行」的另一半原因：数据本身没进内存。
+   *
+   * 两路事件与 `memory-page.tsx` 的口径一致：`wb:page` 的 detail 是页面名；
+   * `visibilitychange` 管「窗口被切走又切回来」。
+   */
+  React.useEffect(() => {
+    const onVisible = () => {
+      if (document.hidden) return
+      const page = (window as unknown as { wbApp?: { currentPage?: string } }).wbApp?.currentPage
+      if (page && page !== 'memory') return
+      pollOnce()
+    }
+    const onPage = (event: Event) => {
+      if ((event as CustomEvent<unknown>).detail !== 'memory') return
+      onVisible()
+    }
+    window.addEventListener('wb:page', onPage)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('wb:page', onPage)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [pollOnce])
+
+  /**
+   * 展开态的那张表由 `pollOnce()` 一起刷新，这里不再单独挂一套事件监听 ——
+   * 两套会重复请求，而 `pollOnce` 已经读了 `expandedRef`（见上面）。
+   */
   const run = async (task: string) => {
     setBusy(task)
     setActionError('')
     setOutcome(null)
+    pendingWrites.current += 1
     try {
       const result = await m.runAutoTask(task)
       setOutcome(result)
-      await refreshQuietly()
+      // 这一轮多了一行审计、统计也变了 → 标成「写入后刷新」，自己把代际推上去，
+      // 免得被一个更早出发的轮询快照盖掉（那会让刚跑完那行看起来没出现过）。
+      await refreshQuietly({ write: true })
       if (showAllRuns) allRuns.reload()
     } catch (caught) {
       setActionError(caught instanceof Error ? caught.message : String(caught))
     } finally {
+      pendingWrites.current -= 1
       setBusy('')
     }
   }
@@ -667,9 +844,14 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
    */
   const changeEnabled = async (task: m.AutoTask, label: string, value: boolean) => {
     setActionError('')
+    // 请求发出前就把代际推上去：从这一毫秒起，任何「早于这次写入」出发的、
+    // 以及任何「在这之后才回来」的轮询快照，都不许再覆盖用户这次操作
+    // （详见 `writeStamp` / `accept` 的说明）。
+    writeStamp.current += 1
+    pendingWrites.current += 1
     setToggles(current => ({ ...current, [task.task]: value }))
     try {
-      setLatest(await m.setAutoTask(task.task, { enabled: value }))
+      accept(await m.setAutoTask(task.task, { enabled: value }))
       setToggles(current => {
         const next = { ...current }
         delete next[task.task]
@@ -689,6 +871,8 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
         delete next[task.task]
         return next
       })
+    } finally {
+      pendingWrites.current -= 1
     }
   }
 
@@ -696,12 +880,16 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
     if (!draft) return
     setSavingDraft(true)
     setDraftError('')
+    // 同 `changeEnabled`：节奏也是写操作，同样要先立代际。
+    writeStamp.current += 1
+    pendingWrites.current += 1
     try {
-      setLatest(await m.setAutoTask(draft.task, draftPatch(draft)))
+      accept(await m.setAutoTask(draft.task, draftPatch(draft)))
       setDraft(null)
     } catch (caught) {
       setDraftError(caught instanceof Error ? caught.message : String(caught))
     } finally {
+      pendingWrites.current -= 1
       setSavingDraft(false)
     }
   }
@@ -834,6 +1022,23 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
             </div>
           </div>
         )}
+        {/* 折叠态的脚注：预览区只放最新 10 行，库里还有更多。
+            不写的话，「10 行」看起来就是全部 —— 用户翻完这一屏发现没有 8:36
+            那一轮，第一反应是「没记录」，而不是「被折叠在下面」。展开按钮在
+            标题栏右侧，离这张表有半个屏幕远；这一行贴着表格下沿，才看得见。
+            展开态有它自己的脚注（下面那条），两条不会同时出现。 */}
+        {!showAllRuns && runs.length > 0 && runRows > runs.length ? (
+          <div className='mm-run-more'>
+            {t('以上是最新 {n} 行，库里共 {m} 行。', { n: num(runs.length), m: num(runRows) })}
+            <button
+              type='button'
+              className='mm-run-more-link'
+              onClick={() => setShowAllRuns(true)}
+            >
+              {t('展开全部')}
+            </button>
+          </div>
+        ) : null}
         {/* 展开态的脚注：把「看到的是最新 50 行、库里一共多少行」说清楚。
             不写的话用户会以为这张表就是全部，然后去质疑「怎么 12 天前的没了」。
             `runs.length < runRows` 才写：库里只有 30 行时展开就已经是全部，

@@ -2397,6 +2397,24 @@
   text-align: right;
 }
 
+/* 折叠脚注里的「展开全部」：和脚注同字号，用链接色而不是按钮色 ——
+   它贴着表格下沿，是个「顺手的下一句」，不该长得像操作区的主按钮
+   （那个在标题栏右侧）。颜色走 `--primary`，与 `.mm-link` 同一个 token
+   （本项目没有 `--accent` 这个别名）。 */
+.mm-run-more-link {
+  margin-left: 6px;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: var(--primary);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mm-run-more-link:hover { opacity: 0.8; }
+
 .mm-mono { font-family: var(--font-mono); font-size: 11.5px; }
 
 /* ── 导入 ── */
