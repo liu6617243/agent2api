@@ -1024,19 +1024,15 @@ function Auto({ onGo, onReview }: { onGo: (tab: 'browse') => void; onReview?: ()
         )}
         {/* 折叠态的脚注：预览区只放最新 10 行，库里还有更多。
             不写的话，「10 行」看起来就是全部 —— 用户翻完这一屏发现没有 8:36
-            那一轮，第一反应是「没记录」，而不是「被折叠在下面」。展开按钮在
-            标题栏右侧，离这张表有半个屏幕远；这一行贴着表格下沿，才看得见。
-            展开态有它自己的脚注（下面那条），两条不会同时出现。 */}
+            那一轮，第一反应是「没记录」，而不是「被折叠在下面」。
+
+            这里**不放**展开按钮：标题栏右侧那个「展开 {n} 条」已经是入口，
+            而且它带条数（展开 50 条），比一个笼统的「展开全部」准确 ——
+            库里 200 行时，展开一次只到 50 条，写「展开全部」是骗人。
+            同一个动作放两处，用户会以为是两件事。脚注只负责说清「这是预览」。 */}
         {!showAllRuns && runs.length > 0 && runRows > runs.length ? (
           <div className='mm-run-more'>
             {t('以上是最新 {n} 行，库里共 {m} 行。', { n: num(runs.length), m: num(runRows) })}
-            <button
-              type='button'
-              className='mm-run-more-link'
-              onClick={() => setShowAllRuns(true)}
-            >
-              {t('展开全部')}
-            </button>
           </div>
         ) : null}
         {/* 展开态的脚注：把「看到的是最新 50 行、库里一共多少行」说清楚。

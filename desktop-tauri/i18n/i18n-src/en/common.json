@@ -741,7 +741,6 @@
   "层级": "Layer",
   "展开": "Expand",
   "展开 {n} 条": "Show {n} rows",
-  "展开全部": "Show all",
   "巡检中…": "Checking…",
   "巡检失败：{error}": "Check failed: {error}",
   "巡检完成": "Check complete",
