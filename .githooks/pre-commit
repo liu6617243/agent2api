@@ -32,6 +32,20 @@ staged="$(mktemp)"
 trap 'rm -f "$staged"' EXIT
 git diff --cached --name-only --diff-filter=ACMR > "$staged"
 
+# ── 合并冲突标记（无条件跑）──────────────────────────────────
+# 2026-12-02：`desktop-tauri/ui/sidebar-layout.js` 残留了一段冲突块，
+# 整个文件解析失败 → `window.wbSidebarLayout` 未定义 → 侧边栏一项菜单都不渲染，
+# 而 tsc 不管 `.js`、frontend-artifacts 只校验构建产物，CI 全绿。
+# 这类错只能靠「扫全文」抓，与改动的是什么语言无关，所以放在最前面无条件执行。
+if command -v node > /dev/null 2>&1; then
+  if ! node scripts/precheck-conflicts.mjs; then
+    echo "" >&2
+    echo "pre-commit: 有文件残留合并冲突标记，已中止提交。" >&2
+    echo "  确认该块应保留哪一侧后删掉标记（两侧都要时手工合并）。" >&2
+    exit 1
+  fi
+fi
+
 # ── Rust 静态预检（不需要 cargo）──────────────────────────────
 # 本机通常没有 Rust 工具链，「改了结构体定义忘了同步字面量」这类错误只能
 # 推上去等 CI 红灯。2026-11-20 连着踩了两次（make_id 参数、MemoryConfig 字段），

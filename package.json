@@ -8,7 +8,7 @@
     "prepare": "git config core.hooksPath .githooks || exit 0",
     "deliver": "node scripts/deliver.mjs",
     "ci": "node scripts/ci-watch.mjs",
-    "precheck": "node scripts/precheck-rust.mjs && node scripts/precheck-knobs.mjs && node scripts/precheck-flaky-clock.mjs && node scripts/precheck-workflows.mjs && node scripts/precheck-hooks.mjs && node scripts/precheck-pages.mjs",
+    "precheck": "node scripts/precheck-conflicts.mjs && node scripts/precheck-rust.mjs && node scripts/precheck-knobs.mjs && node scripts/precheck-flaky-clock.mjs && node scripts/precheck-workflows.mjs && node scripts/precheck-hooks.mjs && node scripts/precheck-pages.mjs",
     "release:prepare": "node scripts/prepare-release.mjs",
     "release:plugins": "node scripts/release-plugins.mjs",
     "test:rust": "node scripts/cargo-test.mjs",

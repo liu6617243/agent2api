@@ -267,17 +267,13 @@
         { id: 'g-forward', label: '转发链路', custom: false, hidden: false,
           items: ['routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs'] },
         { id: 'g-diag', label: '诊断', custom: false, hidden: false,
-<<<<<<< db3fc67c97a1b6a2a8844e0edebab9d19411a44e
-          items: ['requests', 'logs', 'tasks'] },
+          items: ['requests', 'logs', 'scheduled', 'tasks'] },
         // 记忆中枢与技能仓库的家，WebDAV 同步也在这里（三者都是「本机攒下来的资料」）。
         // 老用户布局里没有这一组，由 `normalizeLayout` 里的「资源库迁移」一次性
         // 建组并把 memory 搬进来（见那里的注释）；WebDAV 同步与技能仓库是后加的，
         // 走「新菜单补位」自动落到这里。
         { id: 'g-res', label: '资源库', custom: false, hidden: false,
           items: ['memory', 'skills-hub', 'webdav-sync'] },
-=======
-          items: ['requests', 'logs', 'scheduled', 'tasks'] },
->>>>>>> c3ed088f6a61c6c9290d4038c2b861891dd9b368
         { id: 'g-system', label: '系统', custom: false, hidden: false,
           items: ['plugins', 'settings'] },
       ],
