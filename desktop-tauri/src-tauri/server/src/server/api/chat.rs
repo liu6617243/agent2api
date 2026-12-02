@@ -78,6 +78,7 @@ pub async fn chat_completions(
     // 裸 `Extension<T>` 那样直接拒绝请求（那会把整个免鉴权模式打回 500）。
     key_scope: Option<Extension<crate::server::core::key_scope::KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
+    key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
     body: Bytes,
 ) -> Response {
     let scope = key_scope.map(|Extension(scope)| scope);
@@ -90,7 +91,7 @@ pub async fn chat_completions(
     let parsed = serde_json::from_slice::<Value>(&body).ok();
     let Some(mut payload) = parsed.filter(Value::is_object) else {
         let error = GatewayError::bad_request("请求体必须是 JSON 对象");
-        record_early_failure(&state, started_at, "", "", &request_source, &error);
+        record_early_failure(&state, started_at, "", "", "chat_completions", &request_source, &error);
         return error.payload_response();
     };
     // ② messages 必须是数组
@@ -102,7 +103,7 @@ pub async fn chat_completions(
         let error = GatewayError::bad_request("缺少 messages 数组");
         let model = model_field_text(&payload);
         let reasoning = pipeline::client_reasoning_of(&payload);
-        record_early_failure(&state, started_at, &model, &reasoning, &request_source, &error);
+        record_early_failure(&state, started_at, &model, &reasoning, "chat_completions", &request_source, &error);
         return error.payload_response();
     }
 
@@ -147,6 +148,7 @@ pub async fn chat_completions(
                 started_at,
                 &model_field_text(&payload),
                 &client_reasoning,
+                "chat_completions",
                 &request_source,
                 &error,
             );
@@ -216,7 +218,8 @@ pub async fn chat_completions(
     }
 
     // 原始请求的去重键已在模型改写前计算。
-    let telemetry = Arc::new(RequestTelemetry::with_id());
+    let telemetry = Arc::new(RequestTelemetry::with_model_key(key_source.map(|Extension(source)| source)));
+    telemetry.capture_prompt_request(&request_source, &client_model);
     // 「进行中」行：模型解析已成功、转发即将开始 —— 先插一条 status=0 的明细，
     // 让请求日志在响应还没跑完时就能看到这条请求（收尾时由 `record` 的 UPDATE
     // 补全终态字段，生命周期见 `RequestStats::record_started`）。早失败路径
@@ -230,6 +233,7 @@ pub async fn chat_completions(
             &requested_model,
             &client_model,
             &client_reasoning,
+            "chat_completions",
             &request_source,
             false,
         ).await;
@@ -291,8 +295,8 @@ pub async fn chat_completions(
         Ok(ForwardOutcome::Native(response)) => {
             let context = RecordContext {
                 stats, telemetry, started_at, model: requested_model.clone(), client_model,
-                client_reasoning, status: i64::from(response.status), raw_request, raw_response: None,
-                is_test: false, source: request_source,
+                client_reasoning, client_protocol: "chat_completions".to_string(), status: i64::from(response.status), raw_request, raw_response: None,
+                is_test: false, is_stream: false, source: request_source,
             };
             super::protocol::native_response::respond(response, context, &turn_source, &mut guard)
         }
@@ -307,6 +311,7 @@ pub async fn chat_completions(
                 Some(context) => context.stream(source),
                 None => source,
             };
+            let source = pipeline::catpaw_output::observe_stream(source, &telemetry);
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             let context = RecordContext {
                 stats,
@@ -315,12 +320,14 @@ pub async fn chat_completions(
                 model: requested_model.clone(),
                 client_model: client_model.clone(),
                 client_reasoning: client_reasoning.clone(),
+                client_protocol: "chat_completions".to_string(),
                 status: i64::from(status.as_u16()),
                 // 请求侧正文已抄好；响应侧由 RecordingStream 在流结束时定稿
                 raw_request,
                 raw_response: None,
                 // 转发主链路：不是模型测试（见 `RecordContext::is_test`）
                 is_test: false,
+                is_stream: true,
                 // 来源客户端：入口判好带进来（见 `RecordContext::client`）
                 source: request_source.clone(),
             };
@@ -351,6 +358,7 @@ pub async fn chat_completions(
             // 响应正文在记账前抄一份（完整 JSON 文本；序列化失败或调试模式
             // 关着给 None，那一侧少存一份正文不影响明细）
             let raw_response = pipeline::capture_raw_json(&body);
+            let response = pipeline::catpaw_output::json_response(body, &telemetry);
             record_entry(
                 &RecordContext {
                     stats,
@@ -359,11 +367,13 @@ pub async fn chat_completions(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
-                    status: 200,
+                    client_protocol: "chat_completions".to_string(),
+                    status: i64::from(response.status().as_u16()),
                     raw_request,
                     raw_response,
                     // 转发主链路：不是模型测试
                     is_test: false,
+                    is_stream: false,
                     // 来源客户端：入口判好带进来
                     source: request_source.clone(),
                 },
@@ -389,6 +399,7 @@ pub async fn chat_completions(
                 pipeline::retain_answer(&turn_source, &pipeline::answer_text_chat(&body), false);
             }
             json_response(body)
+            response
         }
         Err(error) => {
             // headers 还没发出（流式还没开始）→ 直接给 OpenAI 风格错误。
@@ -407,6 +418,7 @@ pub async fn chat_completions(
                     model: requested_model.clone(),
                     client_model: client_model.clone(),
                     client_reasoning: client_reasoning.clone(),
+                    client_protocol: "chat_completions".to_string(),
                     status,
                     // 请求侧正文沿用入口采好的那份（失败请求的请求体同样是
                     // 排障材料；调试模式关着时它本就是 None）；响应体由网关
@@ -415,6 +427,7 @@ pub async fn chat_completions(
                     raw_response: None,
                     // 转发主链路：不是模型测试
                     is_test: false,
+                    is_stream: false,
                     // 来源客户端：入口判好带进来
                     source: request_source.clone(),
                 },

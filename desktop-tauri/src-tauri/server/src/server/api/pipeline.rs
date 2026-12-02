@@ -38,6 +38,7 @@ use crate::server::request_stats::{RequestStats, RunningProgress};
 use crate::server::ServerState;
 
 mod raw;
+pub(super) mod catpaw_output;
 pub use raw::{capture_raw_body, capture_raw_json, raw_body_text};
 use raw::RawCapture;
 
@@ -266,7 +267,7 @@ fn resolve_model_for(
             .with_code("model_not_found"));
         }
     }
-    let requested_model = model_field_text(payload);
+    let mut requested_model = model_field_text(payload);
     // 空路由也是已登记入口；权限照常检查，具体不可用原因交给组内选路报告。
     if let Some(group) = config::routing_profiles().group_for_model(&requested_model) {
         if !key_scope::allows_model(scope, &requested_model) {
@@ -279,6 +280,14 @@ fn resolve_model_for(
         }
         config::remember_request_model(&group.model);
         return Ok(group.model.clone());
+    }
+    if !image_generation {
+        if let Some(alias) = crate::server::core::trae_model_ids::legacy_model_alias(&requested_model) {
+            if let Some(object) = payload.as_object_mut() {
+                object.insert("model".into(), Value::String(alias.clone()));
+            }
+            requested_model = alias;
+        }
     }
     // 按提供商区分启停后，404 判定是「路由全链（原生 + 映射）都不可用」
     if !requested_model.is_empty() && model_blocked_everywhere(&requested_model) {
@@ -440,6 +449,8 @@ pub struct RecordContext {
     /// 档位」是两个读数（客户端没指定时映射绑定可补一个，承载家也可能归并）。
     /// 采集时机与 [`Self::client_model`] 相同（入口解析出 payload 后取一次）。
     pub client_reasoning: String,
+    /// **下游请求使用的协议**（`chat_completions` / `responses` / `anthropic` / `images`）。
+    pub client_protocol: String,
     /// 下发给客户端的 HTTP 状态码
     pub status: i64,
     /// **下游原始请求体文本**（`request_raw` 表的请求侧；完整保存，None = 未采集）。
@@ -454,6 +465,8 @@ pub struct RecordContext {
     /// 同形，唯一的分野就是「谁发起的」—— 存档时要能把它标出来（报表排除、
     /// 请求日志标记）。
     pub is_test: bool,
+    /// 客户端请求是否为流式响应（非流式不计算生成速度；`RecordingStream` 构造时强制置为 true）。
+    pub is_stream: bool,
     /// 入口采集的统计分类、识别依据与已鉴权的 Key 身份。
     pub source: crate::server::request_stats::RequestSource,
 }
@@ -475,6 +488,7 @@ pub fn record_early_failure(
     started_at: i64,
     model: &str,
     client_reasoning: &str,
+    client_protocol: &str,
     source: &crate::server::request_stats::RequestSource,
     error: &GatewayError,
 ) {
@@ -484,6 +498,7 @@ pub fn record_early_failure(
         started_at,
         client_model: model.to_string(),
         client_reasoning: client_reasoning.to_string(),
+        client_protocol: client_protocol.to_string(),
         model: model.to_string(),
         // 与 `payload_response` 同一口径：非法状态码会被归一成 500
         status: i64::from(error.http_status().as_u16()),
@@ -492,6 +507,7 @@ pub fn record_early_failure(
         raw_request: None,
         raw_response: None,
         is_test: source.is_internal(),
+        is_stream: false,
         source: source.clone(),
     };
     record_entry(&context, Some(error.message.clone()));
@@ -514,19 +530,24 @@ pub(super) fn running_progress(snapshot: &TelemetrySnapshot, started_at: i64) ->
         account_name: snapshot.account_name.clone(),
         upstream_model: snapshot.upstream_model.clone(),
         upstream_reasoning: snapshot.upstream_reasoning.clone(),
+        upstream_protocol: snapshot.upstream_protocol.clone(),
         attempts: snapshot.attempts.max(1),
-        first_response_ms: snapshot.first_response_at.map(|at| (at - started_at).max(0)),
+        first_response_ms: snapshot
+            .first_content_at
+            .or(snapshot.first_response_at)
+            .map(|at| (at - started_at).max(0)),
         phase: snapshot.phase.as_str().to_string(),
         // 初始连接阶段没有单独时间戳，沿用请求开始时刻。
         phase_started_at: snapshot.phase_started_at.or(Some(started_at)),
         attempt_details: stored_attempt_details(&snapshot.attempts_detail),
         route: snapshot.route.clone(),
         sensitive_hits: stored_sensitive_hits(&snapshot.sensitive_hits),
+        privacy_hits: stored_privacy_hits(&snapshot.privacy_hits),
     }
 }
 
 pub use super::record_persist::record_entry;
-pub(super) use super::record_persist::{stored_attempt_details, stored_sensitive_hits};
+pub(super) use super::record_persist::{stored_attempt_details, stored_privacy_hits, stored_sensitive_hits};
 
 /// 按字符截断（超出部分用 `…` 收尾）。
 pub fn truncate_chars(text: &str, limit: usize) -> String {
@@ -784,12 +805,8 @@ pub struct RecordingStream {
     sent_bytes: usize,
     /// 响应正文累积缓冲（`request_raw` 表的响应侧采集，见 [`RawCapture`]）
     raw: RawCapture,
-    /// 请求后留存的正文捕获（`None` = 这条路径不留存，如模型测试 / 后台路由）
-    ///
-    /// 与非流式的 `retain_answer` 成对：一个在聚合体上取回答，一个在流里攒。
-    /// 放在这里而不是各入口自己收流，是因为流的结束点只有一个（`settle`），
-    /// 而「这一轮到底说了什么」必须在那之前攒好 —— 流一旦被丢弃就没有字节了。
     turn: Option<TurnCapture>,
+    timing: Option<crate::server::core::upstream::stream_timing::StreamTimingTracker>,
 }
 
 impl RecordingStream {
@@ -800,9 +817,10 @@ impl RecordingStream {
     /// 成功请求被记成中断），所以这里不再提供「不带特征」的构造入口。
     pub fn with_terminals(
         inner: Box<dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin>,
-        context: RecordContext,
+        mut context: RecordContext,
         frames: TerminalFrames,
     ) -> Self {
+        context.is_stream = true;
         let terminal = if frames.is_empty() { None } else { Some(TerminalScan::new(frames)) };
         // 响应侧采集与请求侧同一道闸：调试模式关着就不攒缓冲（零开销）——
         // 这里定格一次，本请求的响应侧行为此后不再看开关（见 `RawCapture` 的说明）
@@ -816,6 +834,7 @@ impl RecordingStream {
             sent_bytes: 0,
             raw,
             turn: None,
+            timing: Some(crate::server::core::upstream::stream_timing::StreamTimingTracker::new()),
         }
     }
 
@@ -836,6 +855,9 @@ impl RecordingStream {
     /// 或「正文就这么多」的时刻，此后不再有字节。
     fn settle(&mut self, fallback_error: Option<String>) {
         if let Some(mut context) = self.context.take() {
+            if let Some(timing) = self.timing.take() {
+                context.telemetry.commit_stream_timing(timing.finish());
+            }
             // 流式路径构造时 raw_response 恒为 None，这里用缓冲定稿直接覆盖；
             // 若未来有入口想预填响应正文，那它不该再走流式包装（自相矛盾的约定）
             context.raw_response = self.raw.into_text();
@@ -883,10 +905,14 @@ impl futures::Stream for RecordingStream {
         let polled = this.inner.poll_next_unpin(cx);
         match &polled {
             std::task::Poll::Ready(Some(Ok(bytes))) => {
-                // 首响采集：**下发的第一个字节**到达时记一次（挂在透传流上而不是
-                // 上游字节流上，于是各条转发路径在此收敛为同一处）
+                // 传输首字节仅记兜底，真实语义首字与流速由 StreamTimingTracker 识别。
                 if let Some(context) = &this.context {
-                    context.telemetry.note_first_frame();
+                    if !bytes.is_empty() {
+                        context.telemetry.note_transport_frame();
+                    }
+                    if let Some(at) = this.timing.as_mut().and_then(|timing| timing.feed(bytes)) {
+                        context.telemetry.note_first_content(at);
+                    }
                 }
                 // 采集完整响应副本，透传字节原样不动。
                 this.raw.push(bytes);
@@ -1088,11 +1114,19 @@ pub fn write_debug_files(body: &[u8], method: &str, path: &str, user_agent: &str
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let _ = std::fs::write(dir.join(DEBUG_REQUEST_FILE), body);
+    let privacy = config::current().privacy_settings();
+    let safe_body: std::borrow::Cow<'_, [u8]> = if privacy.settings.enabled {
+        std::borrow::Cow::Owned(crate::server::core::privacy::redact_debug_body(
+            body, path, &privacy,
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(body)
+    };
+    let _ = std::fs::write(dir.join(DEBUG_REQUEST_FILE), safe_body.as_ref());
     let meta = format!(
         "{} {method} {path} {}B ua={user_agent}",
         iso_timestamp(),
-        body.len(),
+        safe_body.len(),
     );
     let _ = std::fs::write(dir.join(DEBUG_META_FILE), meta);
 }

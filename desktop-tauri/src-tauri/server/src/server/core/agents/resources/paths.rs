@@ -13,12 +13,14 @@ fn dir(env: &str, fallback: PathBuf) -> PathBuf {
 }
 
 pub fn for_client(def: &ClientDef) -> ResourcePaths {
+    let detection = paths::detect(def);
+    for_detection(def, &detection)
+}
+
+pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourcePaths {
     let home = paths::home();
-    // 走 `config_path()` 的浅通道，不走 `detect()`：这里只用到「配置文件在哪」，
-    // 而 `detect()` 会为了同一个路径把 PATH 上 4.4 万个可执行名 stat 一遍。
-    // 两者算出的路径完全一致（同样的 override 优先级与 opencode 回退），
-    // 见 `paths::config_path` 的说明。
     let config = paths::config_path(def);
+    let config = detection.path.clone();
     let parent = config.parent().map(PathBuf::from).unwrap_or_else(|| home.clone());
     let json_mcp = |path, keys| Some((path, ConfigFormat::Json, keys));
     match def.id {
@@ -59,6 +61,8 @@ pub fn for_client(def: &ClientDef) -> ResourcePaths {
                 .error
                 .is_none()
                 .then(|| target.resource_path.clone())
+            let mcp = (!detection.unsupported)
+                .then(|| detection.resource_path.clone())
                 .flatten()
                 .map(|path| (path, ConfigFormat::Yaml, Vec::new()));
             ResourcePaths { prompt: None, skills: vec![dsh_home.join("skills"), dir("DSH_AGENTS_HOME", home.join(".agents")).join("skills")],

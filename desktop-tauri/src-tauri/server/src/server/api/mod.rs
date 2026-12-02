@@ -35,8 +35,12 @@
 
 // 「Agent」页：本机 AI 客户端配置接管（列表 / 保存 / 写入 / 预览 / 还原 / 导入）
 pub mod agents;
+pub mod advertisements;
 pub mod agent_resources;
+pub(crate) mod capacity_admission;
+pub(crate) mod runtime_capacity;
 pub mod accounts;
+mod accounts_list;
 mod account_import_setup;
 pub mod accounts_batch;
 mod accounts_export;
@@ -44,6 +48,7 @@ mod accounts_sort;
 // `/api/accounts/usage` 的查询与结果组装（从 accounts.rs 拆出：余额能力从
 // 「只服务 workbuddy」扩到四家混查时新增，见该文件模块头）
 pub mod accounts_usage;
+mod accounts_usage_snapshot;
 // AI 助手（GET/PUT /api/assistant/config + POST /api/assistant/chat）：
 // 设置读写与流式对话转发。工具定义与执行都在前端，后端不认识任何工具，
 // 见该文件模块头
@@ -129,14 +134,18 @@ pub(crate) mod model_access;
 // models.dev 模型元数据（开关 / 状态 / 立即刷新）：与「逐家上游目录」的
 // /api/models/refresh 分开，理由见该文件模块头
 pub mod model_meta;
+pub mod model_pricing;
 // 模型测试（模型管理页操作列的「测试」）：挂管理面、走真实转发链路，
 // 只把候选收窄到「这一家 × 这一个账号」并把流量标成测试，见该文件模块头
 pub mod model_test;
 pub mod models;
+pub mod notifications;
 // Loomy 新手任务的查询 / 一键领取（签到后在界面弹窗），见该文件模块头
 pub mod onboarding;
 mod officeace_subscription;
 pub mod panel;
+pub mod panel_events;
+pub mod panel_oauth;
 pub mod pipeline;
 mod live_progress;
 mod record_persist;
@@ -146,8 +155,12 @@ pub mod plugins;
 pub mod plugin_tasks;
 pub mod plugin_login;
 pub mod plugin_helpers;
+pub mod plugin_desktop_import;
+pub mod plugin_desktop_launch;
+pub mod plugin_permissions;
 pub mod plugin_icons;
 pub mod plugin_provider_settings;
+pub mod plugin_third_party;
 // 插件 UI 资源的托管（`/plugins/{pack}/ui/*`）：插件包可以带页面，由网关
 // 出静态资源、客户端 iframe 嵌入。不挂 protected —— 见该文件模块头
 pub mod plugin_ui;
@@ -155,7 +168,12 @@ pub mod plugin_ui;
 // 原样出给 iframe 里的插件页，让迁移过来的页面与宿主同一套色板 / 圆角 / 阴影
 pub mod plugin_theme;
 pub mod prompt;
+pub mod privacy;
+pub mod prompt_rules;
 pub mod protocol;
+// `/v1/responses` 的 WebSocket 入口：复用 POST handler 产出的 SSE 帧，
+// 连接内补齐 `previous_response_id`，见该文件模块头
+pub mod responses_ws;
 pub mod proxies;
 pub mod qoder_umid;
 pub mod queue_api;
@@ -164,6 +182,7 @@ pub mod queue_api;
 // 见该文件模块头
 pub mod image_compress;
 pub mod vision_compat;
+pub mod web_tools;
 mod vision_compat_record;
 pub mod retry_api;
 pub(crate) mod request_prepare;
@@ -175,6 +194,8 @@ pub mod role_compat;
 // /api/developer-role-compat 同形的单开关端点，实施点在
 // `core::protocol::responses` 的 Responses 事件重建层，见该文件模块头
 pub mod reasoning_collapse;
+pub mod routing_errors;
+pub mod routing_parallel;
 pub mod routing_api;
 pub mod routing_flow;
 pub mod routing_groups;
@@ -182,6 +203,9 @@ pub mod routing_trace;
 pub mod routing_workspace;
 pub mod sanitize;
 pub mod scheduled_tasks;
+pub mod task_jobs;
+pub mod task_plugins;
+pub mod local_collectors;
 pub mod session;
 // 侧边栏布局（GET/PUT /api/sidebar-layout）：桌面壳与网页端两个 origin
 // 共享同一份菜单布局，见该文件模块头
