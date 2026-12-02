@@ -20,7 +20,9 @@ impl Host {
     pub async fn ensure(self: &Arc<Self>) -> Result<Vec<proto::ProviderInfo>, String> {
         if super::runtime::admission_closed() { return Err("插件宿主全局关闭中，未开放新运行代次".into()); }
         if self.closing.load(Ordering::Acquire) { return Err("插件宿主已关闭，不能重新启动已回收的宿主".to_string()); }
-        if self.options.wasm.is_none() && !self.options.script {
+        // 上游 v3.6.2 起只认 WASM / script 两种形态，原生包在这里被拒。
+        // 本 fork 保留原生通道（理由见 `support::NATIVE_PACKS_SUPPORTED`）。
+        if !super::support::NATIVE_PACKS_SUPPORTED && self.options.wasm.is_none() && !self.options.script {
             return Err(super::support::LEGACY_REASON.to_string());
         }
         if self.disabled.load(Ordering::Acquire) { return Err(self.failure_message()); }
@@ -96,7 +98,12 @@ impl Host {
 
         if let Some(attempt) = &self.options.startup { attempt.phase(super::startup::Phase::Starting); }
         if self.options.wasm.is_some() { return self.start_wasm().await; }
-        if !self.options.script { return Err(super::support::LEGACY_REASON.to_string()); }
+        // 原生包（`wasm` 与 `script` 都为空）：本 fork 保留这条通道，理由见
+        // `support::NATIVE_PACKS_SUPPORTED`。下面 `Command::new(&self.options.exe)`
+        // 那段是原生与 script 共用的，本来就没删。
+        if !self.options.script && !super::support::NATIVE_PACKS_SUPPORTED {
+            return Err(super::support::LEGACY_REASON.to_string());
+        }
         if let Some(old) = self.current_run() {
             {
                 let _state = self.lifecycle.lock().unwrap_or_else(|error| error.into_inner());

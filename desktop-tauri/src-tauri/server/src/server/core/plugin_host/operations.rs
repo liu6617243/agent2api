@@ -226,7 +226,11 @@ pub(crate) fn start_cached_with_wait(
     if target != super::host_target() && target != super::wasm::manifest::TARGET {
         return Err("只能安装当前网关平台的插件包".to_string());
     }
-    if platform["target"] != super::wasm::manifest::TARGET {
+    // 上游目录里只发 WASM 资产；本 fork 保留原生通道，原生平台同样放行
+    //（见 `support::NATIVE_PACKS_SUPPORTED`）。
+    if platform["target"] != super::wasm::manifest::TARGET
+        && !super::support::NATIVE_PACKS_SUPPORTED
+    {
         return Err(super::support::LEGACY_REASON.to_string());
     }
     let asset = update::PackAsset {

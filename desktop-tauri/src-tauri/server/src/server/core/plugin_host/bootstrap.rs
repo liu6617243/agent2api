@@ -492,7 +492,7 @@ async fn start_pack_inner(
     // 也选对文件；注册表那条是清单读不到时的退路。
     let entry = manifest
         .as_ref()
-        .and_then(|manifest| install::entry_for_target(manifest, &super::wasm::manifest::TARGET))
+        .and_then(|manifest| install::entry_for_target(manifest, &super::host_target()))
         .ok_or_else(|| super::support::LEGACY_REASON.to_string())?;
     let exe = dir.join(&entry);
     if !exe.exists() {
@@ -511,7 +511,12 @@ async fn start_pack_inner(
             return Err(format!("插件包「{}」完整性复核失败：{}", pack.id, problem.unwrap_or_default()));
         }
     }
-    if wasm.is_none() { return Err(super::support::LEGACY_REASON.to_string()); }
+    // 上游 v3.6.2 起只起 WASM 宿主；本 fork 保留原生通道（见
+    // `support::NATIVE_PACKS_SUPPORTED`），`wasm == None` 时下面会走
+    // `Host::start` 里的原生分支。
+    if wasm.is_none() && !super::support::NATIVE_PACKS_SUPPORTED {
+        return Err(super::support::LEGACY_REASON.to_string());
+    }
 
     let options = HostOptions {
         wasm,

@@ -517,8 +517,19 @@ pub fn validate_manifest(manifest: &proto::PackManifest, host_protocol: u32) -> 
 }
 
 /// 为当前目标挑一个入口。
-pub fn entry_for_target(manifest: &proto::PackManifest, _target: &str) -> Option<String> {
-    manifest.entry.get(super::wasm::manifest::TARGET).cloned()
+pub fn entry_for_target(manifest: &proto::PackManifest, target: &str) -> Option<String> {
+    // 两种声明方式都要认：
+    //   · WASM 包 —— 入口键是 `wasm32-unknown-unknown`（所有平台共用一份 wasm）
+    //   · 原生包 —— 入口键是**真实目标三元组**（`x86_64-pc-windows-msvc` 等）
+    // 上游 v3.6.2 只认前者，这里补上后者（本 fork 保留原生通道，理由见
+    // `support::NATIVE_PACKS_SUPPORTED`）。最后再兜一层「只有一个入口」的情形，
+    // 那是只出一个平台的包，键写成什么都不影响语义。
+    manifest
+        .entry
+        .get(super::wasm::manifest::TARGET)
+        .or_else(|| manifest.entry.get(target))
+        .or_else(|| if manifest.entry.len() == 1 { manifest.entry.values().next() } else { None })
+        .cloned()
 }
 
 /// 读一个版本目录里的 `pack.json`。

@@ -93,7 +93,10 @@ pub fn prepare(
         if require_signed && signature != SignatureState::Verified {
             return Err("此下载方式只接受通过可信签名校验的插件包；未签名包请从原来源下载后手动安装".to_string());
         }
-        if !is_wasm { return Err(super::support::LEGACY_REASON.to_string()); }
+        // 本 fork 保留原生包（见 `support::NATIVE_PACKS_SUPPORTED`）。
+        if !is_wasm && !super::support::NATIVE_PACKS_SUPPORTED {
+            return Err(super::support::LEGACY_REASON.to_string());
+        }
         let artifact = provenance::VerifiedArtifact::from_prepared(extracted, &manifest, &entry, &target, signature, &staging)?;
         Ok(PreparedPack {
             staging: staging.clone(),

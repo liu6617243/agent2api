@@ -395,7 +395,7 @@ pub fn list_packs() -> Vec<PackSummary> {
         .map(|pack| {
             let dir = plugins_dir().join(&pack.id).join(&pack.version);
             let disk = cached_pack_disk(&dir);
-            let support_state = if is_wasm_from_disk(&disk, &pack.entry) {
+            let support_state = if super::support::NATIVE_PACKS_SUPPORTED || is_wasm_from_disk(&disk, &pack.entry) {
                 super::PackSupportState::Supported
             } else {
                 super::PackSupportState::LegacyUnsupported
