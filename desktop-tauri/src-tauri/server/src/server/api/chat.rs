@@ -67,6 +67,19 @@ use super::pipeline::{
     write_debug_files, RecordContext, RecordingStream,
 };
 
+/// 非流式响应「要留存什么」，在 `body` 被 `json_response` 消费前先摘出来。
+///
+/// 上游 v3.6.2 把非流式响应的构造改成了 `catpaw_output::json_response(body, …)`，
+/// 那一步会 **move** `body`；而本地的记忆留存要读 `choices[].message.content`。
+/// 顺序上只能先摘、再构造响应、最后（记账完成、守卫解除后）才落盘 ——
+/// 于是中间需要一个能跨过这几行的载体，就是这个枚举。
+enum Retained {
+    /// 带工具调用的轮次：不留回答文本，只记「这是一轮工具调用」。
+    ToolTurn,
+    /// 普通回答：留存这段文本。
+    Answer(String),
+}
+
 /// POST /v1/chat/completions
 pub async fn chat_completions(
     State(state): State<ServerState>,
@@ -356,8 +369,25 @@ pub async fn chat_completions(
                 None => body,
             };
             // 响应正文在记账前抄一份（完整 JSON 文本；序列化失败或调试模式
-            // 关着给 None，那一侧少存一份正文不影响明细）
+            // 关着给 None，那一侧少存一份正文不影响明细）——
+            // 必须在 `json_response(body, …)` **之前**取：那一步会把 `body` move 走。
+            //
+            // ── 请求后留存（Hindsight 的 retain 半边）取的是同一份 `body` ──
+            // 回答文本从 `body` 现取（不另存一份）：非流式的聚合体就是最终
+            // 响应，`choices[].message.content` 是用户真正看到的那段话。
+            //
+            // 带工具调用的响应不留存：Agent 类客户端的一次任务走几十轮工具调用
+            // （每轮都是独立请求）。这些中间轮的「回答」是「先看文件。」这类
+            // 执行旁白，写进 l1 就是执行日志 —— 真机一天攒了 30 条，而且在按
+            // 信息量排序时排在前面，把真正的结论挤掉。
             let raw_response = pipeline::capture_raw_json(&body);
+            // 留存在 `guard.complete()` 之后才落盘（见下），这里只把要留的东西
+            // 从 `body` 里摘出来 —— 之后 `body` 会被 `json_response` 消费掉。
+            let retained = if pipeline::chat_used_tools(&body) {
+                Retained::ToolTurn
+            } else {
+                Retained::Answer(pipeline::answer_text_chat(&body))
+            };
             let response = pipeline::catpaw_output::json_response(body, &telemetry);
             record_entry(
                 &RecordContext {
@@ -385,20 +415,10 @@ pub async fn chat_completions(
             // 位置选在 `guard.complete()` **之后**：响应即将下发、断线兜底已经
             // 解除，留存无论成败都影响不到这次响应。写盘 + 索引在阻塞池上跑，
             // 不占 tokio worker（记忆库是 55 MB 的 .md，冷启动解析要几百毫秒）。
-            //
-            // 回答文本从 `body` 现取（不另存一份）：非流式的聚合体就是最终
-            // 响应，`choices[].message.content` 是用户真正看到的那段话。
-            //
-            // 带工具调用的响应不留存：Agent 类客户端的一次任务走几十轮工具调用
-            // （每轮都是独立请求）。这些中间轮的「回答」是「先看文件。」这类
-            // 执行旁白，写进 l1 就是执行日志 —— 真机一天攒了 30 条，而且在按
-            // 信息量排序时排在前面，把真正的结论挤掉。
-            if pipeline::chat_used_tools(&body) {
-                pipeline::retain_tool_turn(&turn_source);
-            } else {
-                pipeline::retain_answer(&turn_source, &pipeline::answer_text_chat(&body), false);
+            match retained {
+                Retained::ToolTurn => pipeline::retain_tool_turn(&turn_source),
+                Retained::Answer(answer) => pipeline::retain_answer(&turn_source, &answer, false),
             }
-            json_response(body)
             response
         }
         Err(error) => {
