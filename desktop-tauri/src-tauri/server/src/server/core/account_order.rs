@@ -73,7 +73,16 @@ fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
     let mut expiries = Vec::new();
     let mut declared = false;
     for pack in usage.get("credits").and_then(Value::as_array).into_iter().flatten() {
-        if ["snapshot", "record", "daily", "unlimited"].iter().any(|key| pack.get(key).and_then(Value::as_bool) == Some(true)) {
+        // 标记位：快照 / 流水 / 按日额度 / 滚动额度 / 无限量都不是「一包会过期
+        // 的积分」，没有排队先烧的意义。
+        if ["snapshot", "record", "daily", "rolling", "unlimited"]
+            .iter()
+            .any(|key| pack.get(key).and_then(Value::as_bool) == Some(true))
+        {
+            continue;
+        }
+        // `total == -1` 是「不计额度」的无限量包，不是「明天到期」。
+        if pack.get("total").and_then(number).is_some_and(|total| total == -1.0) {
             continue;
         }
         // 周期规则不是积分包：Trae 把「这段时间免费」也塞进 credits[]，
