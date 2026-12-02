@@ -298,6 +298,14 @@ function merge(types, key, file, open, fields) {
 
 function scanDefinitions(files) {
   const types = new Map()
+  // ── 为什么需要 enum 体区间（2026-12-02 修）─────────────────────
+  // 枚举变体的定义点长这样：`pub enum ForwardOutcome { Stream { status, stream } }`。
+  // 变体 `Stream {` 在字面量扫描里会被当成「类型名 Stream 的结构体字面量」，
+  // 而 `before` 里是 `ForwardOutcome {` + 注释 + 换行，`Enum::` 前缀接不上，
+  // 于是回落到裸名 `Stream` —— 一旦别的文件正好有个 `struct Stream`，
+  // 就会拿那份字段表去校验变体字段，报出一串「用了未定义字段」的假错。
+  // 记录 enum 体区间，字面量扫描时整段跳过。
+  const enumBodies = new Map()   // file -> [[open, close], ...]
   for (const file of files) {
     const src = readFileSync(file, 'utf8')
     const mask = maskCode(src)
@@ -323,6 +331,9 @@ function scanDefinitions(files) {
         merge(types, name, file, i, fieldNames(mask, i, close))
         continue
       }
+      const ranges = enumBodies.get(file) || []
+      ranges.push([i, close])
+      enumBodies.set(file, ranges)
       // 枚举：只登记「带命名字段的变体」，key 用 `Enum::Variant`
       for (const part of splitTopLevel(mask, i + 1, close)) {
         const start = skipAttributes(mask, part.at, part.end)
@@ -335,19 +346,25 @@ function scanDefinitions(files) {
       }
     }
   }
-  return types
+  return { types, enumBodies }
 }
 
-function scanLiterals(files, types) {
+function scanLiterals(files, types, enumBodies = new Map()) {
   const problems = []
   for (const file of files) {
     const src = readFileSync(file, 'utf8')
     const mask = maskCode(src)
     const lineOf = at => mask.slice(0, at).split('\n').length
+    // 本文件的枚举体区间：落在里面的是**变体定义**，不是结构体字面量
+    const bodies = enumBodies.get(file) || []
+    const inEnumBody = at => bodies.some(([open, close]) => open < at && at < close)
     const lit = /\b([A-Za-z_]\w*)\s*\{/g
     let hit
     while ((hit = lit.exec(mask)) !== null) {
       const name = hit[1]
+      // 枚举体里的 `Variant { … }` 是变体**定义**，不是结构体字面量 ——
+      // 见 `scanDefinitions` 里 enumBodies 的说明（2026-12-02）。
+      if (inEnumBody(hit.index)) continue
       const before = mask.slice(Math.max(0, hit.index - 60), hit.index)
       // 定义点本身、`impl X`、`for X` 之类都不是字面量
       if (/\b(struct|enum|impl|trait|union|type|dyn)\s*$/.test(before)) continue
@@ -872,8 +889,8 @@ if (!files.length) {
   console.error('precheck:rust 找不到 Rust 源码，检查脚本里的 scanRoots。')
   process.exit(1)
 }
-const types = scanDefinitions(files)
-const problems = scanLiterals(files, types)
+const { types, enumBodies } = scanDefinitions(files)
+const problems = scanLiterals(files, types, enumBodies)
 const pathProblems = scanModPaths(files)
 const byteProblems = scanByteStrings(files)
 const delimiterProblems = scanDelimiters(files)
