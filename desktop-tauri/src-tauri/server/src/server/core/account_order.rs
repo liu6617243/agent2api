@@ -40,6 +40,35 @@ fn amount_bearing_credit_pack(pack: &Value) -> bool {
         .any(|key| pack.get(key).and_then(number).is_some())
 }
 
+/// 这条积分包**已经烧完了**吗 —— 三条判据任一命中即算用完。
+///
+/// 不能只认 `remain`：各家字段不全，实测有三种「没得烧」的写法：
+///   · `remain <= 0`            —— 最直白
+///   · `used >= total`          —— 只给已用与总量（`remain` 缺席）
+///   · `remainingPercent <= 0`  —— 只给百分比
+/// 只查 `remain` 会让后两种形态的已耗尽包继续占着「最先到期」的位置，
+/// 选路时把请求导向一个烧不出东西的账号。
+///
+/// 与 `ui-shared/usage-readings.ts` 的 `isSpentCreditPack` 同一口径 ——
+/// 两端口径一旦分叉，「桌面端显示已用完、手机端显示还有余额」这种矛盾
+/// 就会在真机上出现，而且两边都各自「看着对」。
+fn is_spent_credit_pack(pack: &Value) -> bool {
+    if pack.get("remain").and_then(number).is_some_and(|remain| remain <= 0.0) {
+        return true;
+    }
+    if pack
+        .get("remainingPercent")
+        .and_then(number)
+        .is_some_and(|percent| percent <= 0.0)
+    {
+        return true;
+    }
+    pack.get("used")
+        .and_then(number)
+        .zip(pack.get("total").and_then(number))
+        .is_some_and(|(used, total)| total > 0.0 && used >= total)
+}
+
 fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
     let mut expiries = Vec::new();
     let mut declared = false;
@@ -53,7 +82,11 @@ fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
         if !amount_bearing_credit_pack(pack) { continue; }
         let Some(expiry) = pack.get("expireAt").and_then(number).filter(|value| *value > 0.0) else { continue; };
         declared = true;
-        if pack.get("remain").and_then(number).is_some_and(|remain| remain <= 0.0) { continue; }
+        // 已用完的判定不能只认 `remain`：各家字段不全，`used >= total` 与
+        // `remainingPercent <= 0` 同样是「没得烧」。这三条判据与下面
+        // `quotaSources` / `windows` 两支完全同一口径 —— 只改一支会让
+        // 「同一条积分包换个来源字段就混进到期表」。
+        if is_spent_credit_pack(pack) { continue; }
         expiries.push(expiry as i64);
     }
     for source in usage.get("quotaSources").and_then(Value::as_array).into_iter().flatten() {

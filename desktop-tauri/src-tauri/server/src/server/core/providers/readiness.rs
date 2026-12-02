@@ -327,15 +327,11 @@ mod local_gates {
         // 边界断言会随机翻车（macOS runner 上真踩过：577 passed / 1 failed）。
         // 注入固定起点，边界才有确定含义。
         const SINCE: i64 = 1_763_251_200_000;
-        assert!(hold_at("zcode", "令牌池为空", SINCE));
-        // 全程用注入时钟做 TTL 判定：真实时钟下这条只能靠睡眠验证，而睡眠要么
-        // 睡满两分钟、要么睡不到 TTL（后者等于什么都没测）。
-        let base = SINCE;
         // 全程用注入时钟做 TTL 判定：真实时钟下这条只能靠睡眠验证，而睡眠要么
         // 睡满两分钟、要么睡不到 TTL（后者等于什么都没测）。写侧同样必须用
         // `hold_at(..., base)`，避免与 `now_ms()` 之间跨过 1 毫秒边界导致
         // `base + GATE_TTL_MS - 1` 刚好落到过期点。
-        let base = logging::now_ms();
+        let base = SINCE;
         assert!(hold_at("zcode", "令牌池为空", base));
         assert!(
             gated_at("zcode", base + GATE_TTL_MS - 1),
