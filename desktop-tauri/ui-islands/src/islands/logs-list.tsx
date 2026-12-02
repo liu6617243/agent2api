@@ -8,16 +8,23 @@ import {
 import { DIALOG_SEG_CLASS } from './dialog-segmented'
 import { Empty } from '@ui'
 
-export function LogsList({ groups, empty, loading, listRef, onScroll, onDetail }: {
+export function LogsList({ groups, empty, loading, listRef, onDetail }: {
   groups: LogGroup[]
   empty: string
   loading: boolean
   listRef: React.RefObject<HTMLDivElement | null>
-  onScroll: () => void
   onDetail: (group: LogGroup) => void
 }) {
+  const handleRowClick = (event: React.MouseEvent, group: LogGroup) => {
+    const target = event.target as HTMLElement | null
+    if (target?.closest('button, a')) return
+    const selection = window.getSelection?.()?.toString()
+    if (selection && selection.trim().length > 0) return
+    onDetail(group)
+  }
+
   return (
-    <div className='log-list event-log-list' id='log-list' ref={listRef} onScroll={onScroll} aria-busy={loading}>
+    <div className='log-list event-log-list' id='log-list' ref={listRef} aria-busy={loading}>
       <div className='event-log-head' aria-hidden='true'>
         <span>{t('时间')}</span><span>{t('级别')}</span><span>{t('来源')}</span>
         <span>{t('事件摘要')}</span><span>{t('次数')}</span><span />
@@ -28,7 +35,7 @@ export function LogsList({ groups, empty, loading, listRef, onScroll, onDetail }
         const summary = logSummary(entry, t)
         const source = logSource(entry, t)
         return (
-          <div className={`event-log-row ${entry.level || 'info'}`} key={group.id}>
+          <div className={`event-log-row is-clickable ${entry.level || 'info'}`} key={group.id} onClick={event => handleRowClick(event, group)}>
             <time className='event-log-time' dateTime={entry.ts ? new Date(entry.ts).toISOString() : undefined} title={groupTime(group)}>
               {formatLogTime(group.lastTs)}
               {group.count > 1 ? <span>{formatLogTime(group.firstTs, true)}–{formatLogTime(group.lastTs, true)}</span> : null}
@@ -69,7 +76,7 @@ export function LogDetail({ group, onClose }: { group: LogGroup | null; onClose:
   if (!group) return null
   const entry = group.entry
   const advice = logAdvice(entry, t)
-  const detail = logDetailText(entry)
+  const detail = logDetailText(entry, t)
   const steps = logSteps(entry, t)
   const plugins = logPlugins(entry, t)
   const copy = async () => {

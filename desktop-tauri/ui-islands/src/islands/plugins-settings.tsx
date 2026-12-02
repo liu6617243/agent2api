@@ -4,26 +4,30 @@ import {
   Input, NavItem, NavList, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Sidebar, Switch,
 } from '@ui'
-import { GithubUpdateSettings } from './update-github-settings'
+import { UpdateNetworkSettings } from './update-network-settings'
+import { PluginSourcesPane } from './plugins-sources-pane'
 import { api, toast } from './plugins-shared'
 import type { PluginSettings } from './plugins-types'
+import { RuntimeCapacityPanel } from '../../../ui-shared/runtime-capacity-panel'
 import { t } from '../i18n'
 
-type PaneId = 'check' | 'channel' | 'automatic' | 'network' | 'token'
+export type PluginSettingsPaneId = 'capacity' | 'check' | 'channel' | 'automatic' | 'sources' | 'network'
 
-export function PluginSettingsDialog({ open, onClose, onChanged }: {
+export function PluginSettingsDialog({ open, initialPane = 'check', onClose, onChanged, onInstallGithub }: {
   open: boolean
+  initialPane?: PluginSettingsPaneId
   onClose: () => void
   onChanged: () => Promise<void>
+  onInstallGithub?: () => void
 }) {
   const [settings, setSettings] = React.useState<PluginSettings | null>(null)
   const [draft, setDraft] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const [pane, setPane] = React.useState<PaneId>('check')
+  const [pane, setPane] = React.useState<PluginSettingsPaneId>(initialPane)
   const contentRef = React.useRef<HTMLDivElement>(null)
-  const panes: Array<[PaneId, string]> = [
-    ['check', t('检查计划')], ['channel', t('更新通道')], ['automatic', t('自动更新插件')],
-    ['network', t('网络')], ['token', t('GitHub 令牌')],
+  const panes: Array<[PluginSettingsPaneId, string]> = [
+    ['capacity', t('运行容量')], ['check', t('检查计划')], ['channel', t('更新通道')], ['automatic', t('自动更新插件')],
+    ['sources', t('插件源')], ['network', t('出网代理')],
   ]
   const modes = [
     { value: 'follow', label: t('跟随软件') },
@@ -33,13 +37,13 @@ export function PluginSettingsDialog({ open, onClose, onChanged }: {
   React.useEffect(() => {
     if (!open) return
     let alive = true
-    setPane('check')
+    setPane(initialPane)
     setSettings(null)
     void api<PluginSettings>('GET', '/api/plugins/settings').then(value => {
       if (alive) { setSettings(value); setDraft(String(value.interval)) }
     }).catch(error => toast(t('读取设置失败：{error}', { error: String(error) }), 'err'))
     return () => { alive = false }
-  }, [open])
+  }, [open, initialPane])
 
   async function save(patch: Partial<PluginSettings>): Promise<void> {
     if (busy || !settings) return
@@ -90,6 +94,10 @@ export function PluginSettingsDialog({ open, onClose, onChanged }: {
             </NavList>
           </Sidebar>
           <div className='settings-dlg-main' ref={contentRef}>
+            {pane === 'capacity' ? <div>
+              <div className='settings-dlg-pane-head'><h3>{t('运行容量')}</h3></div>
+              <RuntimeCapacityPanel api={api} t={t} />
+            </div> : null}
             {pane === 'check' ? <div>
               <div className='settings-dlg-pane-head'>
                 <h3>{t('检查计划')}</h3>
@@ -171,7 +179,13 @@ export function PluginSettingsDialog({ open, onClose, onChanged }: {
                 </p>
               </div>
             </div> : null}
-            {open ? <GithubUpdateSettings plugin pane={pane === 'network' || pane === 'token' ? pane : null} /> : null}
+            {open && pane === 'sources' ? (
+              <PluginSourcesPane
+                onChanged={onChanged}
+                onInstallGithub={onInstallGithub ? () => { onClose(); onInstallGithub() } : undefined}
+              />
+            ) : null}
+            {open && pane === 'network' ? <UpdateNetworkSettings plugin /> : null}
           </div>
         </DialogBody>
         <DialogFooter className='settings-dlg-footer'>

@@ -10,6 +10,7 @@ import {
   DialogTitle,
   Input,
   Label,
+  SegmentedControl,
   Select,
   SelectContent,
   SelectItem,
@@ -18,34 +19,17 @@ import {
   Switch,
 } from '@ui'
 import {
-  durationText, errorMessage, loadSettings, saveItem, saveSettings, toast, wb,
+  durationText, errorMessage, itemName, loadSettings, saveItem, saveSettings, toast, wb,
   type ProxyPoolItem,
 } from './proxies-state'
 import { t } from '../i18n'
-// 赞助位外链：与文档页/更新日志同一条路（data-external 委托 + 系统浏览器打开）。
-// 链接本体在 sponsor.ts（唯一定义点），这里只取用。
-import { handleExternalClick } from './update-shared'
-import { PROXYLANE_URL } from './sponsor'
+import { openExternal } from './update-shared'
+import { ProxySponsorCards } from '../../../ui-shared/proxy-sponsor-cards'
 import { ProxyBatchEditor, type ProxyBatchHandle } from '../../../ui-shared/proxy-batch-editor'
 import { proxyHost, type ProxyImportDraft, type ProxyImportReport } from '../../../ui-shared/proxy-import'
+import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
 
 /* ─── 新增 / 编辑弹窗 ───────────────────────── */
-
-/**
- * 赞助位里的行内链接：一处样式、一条链接（同一行的品牌名与「去获取」都用它）。
- * 「链接只裹需要点的字」是全站赞助位的口径 —— 句子按片段拼，翻译时片段可以
- * 各自贴合目标语言的语序。
- */
-function SponsorLink({ children }: { children: React.ReactNode }) {
-  return (
-    <a
-      className='font-semibold text-primary-fg no-underline hover:underline'
-      href={PROXYLANE_URL}
-      data-external={PROXYLANE_URL}
-      onClick={handleExternalClick}
-    >{children}</a>
-  )
-}
 
 export function ProxyModal({
   item,
@@ -63,6 +47,9 @@ export function ProxyModal({
   const [password, setPassword] = React.useState(item?.password || '')
   const [enabled, setEnabled] = React.useState(item ? item.enabled : true)
   const [nonDirect, setNonDirect] = React.useState(item?.nonDirect === true)
+  const [mode, setMode] = React.useState<'single' | 'batch'>('single')
+  const body = React.useRef<HTMLDivElement>(null)
+  const [batchFooterHost, setBatchFooterHost] = React.useState<HTMLDivElement | null>(null)
   const [batchBusy, setBatchBusy] = React.useState(false)
   const batch = React.useRef<ProxyBatchHandle>(null)
   const [useAuth, setUseAuth] = React.useState(Boolean(item?.username || item?.password))
@@ -72,6 +59,7 @@ export function ProxyModal({
   const busy = saving || testing || batchBusy
 
   React.useEffect(() => { setStatus(null) }, [name, protocol, host, port, username, password, useAuth, nonDirect])
+  React.useEffect(() => { if (body.current) body.current.scrollTop = 0 }, [mode])
 
   async function saveBatch(items: ProxyImportDraft[]): Promise<ProxyImportReport> {
     const data = await saveItem(null, { items })
@@ -183,13 +171,16 @@ export function ProxyModal({
       if (busy) { details.cancel(); return }
       onClose()
     }}>
-      <DialogContent className={editing ? 'max-w-[560px]' : 'w-[min(1120px,calc(100vw-48px))]'}>
-        <DialogHeader>
+      <DialogContent className={editing ? 'max-w-[560px]' : 'w-[min(760px,calc(100vw-48px))]'}>
+        <DialogHeader className='shrink-0'>
           <DialogTitle>{editing ? t('编辑代理') : t('新增代理')}</DialogTitle>
         </DialogHeader>
-        <DialogBody className={editing ? 'flex flex-col gap-3.5' : 'grid gap-6 lg:grid-cols-[minmax(300px,0.8fr)_minmax(0,1.2fr)]'}>
-          <div className='flex min-w-0 flex-col gap-3.5' inert={busy}>
-          {!editing ? <h3 className='text-sm font-semibold'>{t('单个添加')}</h3> : null}
+        {!editing ? <div className='shrink-0 border-b border-hairline px-5 py-3'>
+          <SegmentedControl value={mode} onValueChange={setMode} disabled={busy} aria-label={t('新增方式')}
+            options={[{ value: 'single', label: t('单个添加') }, { value: 'batch', label: t('批量添加') }]} />
+        </div> : null}
+        <DialogBody ref={body} className='min-h-0 gap-3.5'>
+          <div className={mode === 'single' ? 'flex min-w-0 flex-col gap-3.5' : 'hidden'} inert={busy || mode !== 'single'}>
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='proxy-name'>{t('名称')}</Label>
             <Input id='proxy-name' maxLength={60} autoComplete='off' spellCheck={false}
@@ -252,37 +243,26 @@ export function ProxyModal({
             </span>
           </div>
 
-          {/* 赞助位：一行提示（另两处在 README 顶部与「文档」页的网络代理示例）。
-              品牌名与句尾的「去获取」都是行内链接（SponsorLink），翻译时片段
-              可以各自贴合目标语言的语序 */}
-          <p className='text-xs leading-[1.65] text-subtle'>
-            {t('需要干净的出口？')}
-            <SponsorLink>ProxyLane</SponsorLink>
-            {t(' AI 账号专用静态住宅 IP：Scamalytics 低欺诈评分，不限流量，首单 75 折（AGENT2API25）')}
-            {' '}
-            <SponsorLink>{t('去获取')}</SponsorLink>
-          </p>
-
-          <div className='min-h-[18px] text-xs text-subtle' role='status'>{status}</div>
-          {!editing ? <div className='mt-auto flex gap-2'>
-            <Button variant='outline' disabled={busy} onClick={() => void testDraft()}>{testing ? t('测试中…') : t('测试出口')}</Button>
-            <Button disabled={busy} onClick={() => void save()}>{saving ? t('保存中…') : t('添加单个')}</Button>
-          </div> : null}
+          {status ? <div className='text-xs text-subtle' role='status'>{status}</div> : null}
           </div>
-          {!editing ? <div className='min-w-0 border-t border-border pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6'>
+          {!editing ? <div className={mode === 'batch' ? 'min-w-0' : 'hidden'} inert={mode !== 'batch'}>
             <ProxyBatchEditor ref={batch} t={t} locked={saving || testing} onBusyChange={setBatchBusy}
+              footerHost={batchFooterHost} active={mode === 'batch'}
               save={saveBatch} test={testBatch} onNotice={(message, failed) => toast(message, failed ? 'err' : 'ok')} />
           </div> : null}
+          {!editing ? <ProxySponsorCards compact t={t} openExternal={openExternal} className='border-t border-hairline pt-3' /> : null}
         </DialogBody>
-        <DialogFooter>
-          {editing ? <Button variant='outline' disabled={busy} onClick={() => void testDraft()}>
-            {testing ? t('测试中…') : t('测试出口')}
-          </Button> : null}
-          <div className='mr-auto' />
-          <Button variant='outline' disabled={busy} onClick={onClose}>{editing ? t('取消') : t('关闭')}</Button>
-          {editing ? <Button variant='default' disabled={busy} onClick={() => void save()}>
-            {saving ? t('保存中…') : t('保存')}
-          </Button> : null}
+        <DialogFooter className='shrink-0 flex-wrap'>
+          <Button variant='outline' className='mr-auto' disabled={busy} onClick={onClose}>{editing ? t('取消') : t('关闭')}</Button>
+          {mode === 'single' ? <>
+            <Button variant='outline' disabled={busy} onClick={() => void testDraft()}>
+              {testing ? t('测试中…') : t('测试出口')}
+            </Button>
+            <Button disabled={busy} onClick={() => void save()}>
+              {saving ? t('保存中…') : editing ? t('保存') : t('添加单个')}
+            </Button>
+          </> : null}
+          {!editing ? <div ref={setBatchFooterHost} className={mode === 'batch' ? 'min-w-0' : 'hidden'} /> : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -351,4 +331,108 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
       </DialogFooter>
     </DialogContent>
   </Dialog>
+}
+
+/* ─── 删除确认弹窗 ───────────────────────── */
+
+export type ProxyDeleteTarget = {
+  mode: 'single' | 'batch'
+  items: ProxyPoolItem[]
+  skipped: number
+}
+
+export function ProxyDeleteDialog({
+  target,
+  onClose,
+  onConfirm,
+}: {
+  target: ProxyDeleteTarget
+  onClose: () => void
+  onConfirm: (options: { resetUpdateProxy: boolean }) => Promise<void>
+}) {
+  const [resetUpdateProxy, setResetUpdateProxy] = React.useState(false)
+  const [deleting, setDeleting] = React.useState(false)
+  const isSingle = target.mode === 'single' && target.items.length === 1
+  const single = isSingle ? target.items[0] : null
+  const usedAccounts = single ? (single.usedBy || []) : []
+  const usedProxyCount = target.items.filter(item => (item.usedBy || []).length > 0).length
+  const services = [...new Set(target.items.flatMap(item => proxyServiceLabels(item, t)))]
+  const hasUpdateService = target.items.some(item => (item.usedByServices || []).includes('update'))
+  const previewNames = target.items.slice(0, 8).map(itemName).join(t('、'))
+  const namesSummary = target.items.length > 8
+    ? t('{names} 等 {n} 条', { names: previewNames, n: target.items.length })
+    : previewNames
+
+  async function submit(): Promise<void> {
+    if (deleting) return
+    setDeleting(true)
+    try {
+      await onConfirm({ resetUpdateProxy: hasUpdateService && resetUpdateProxy })
+      onClose()
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open, details) => {
+      if (open) return
+      if (deleting) { details.cancel(); return }
+      onClose()
+    }}>
+      <DialogContent className='max-w-[480px]'>
+        <DialogHeader>
+          <DialogTitle>{isSingle ? t('删除代理') : t('批量删除代理')}</DialogTitle>
+        </DialogHeader>
+        <DialogBody className='gap-3 text-[13px] leading-relaxed'>
+          {single ? (
+            <p>{t('确定删除「{name}」？', { name: itemName(single) })}</p>
+          ) : (
+            <>
+              <p>{t('确定删除选中的 {n} 个代理？', { n: target.items.length })}</p>
+              {namesSummary ? <p className='text-xs text-subtle break-words'>{namesSummary}</p> : null}
+            </>
+          )}
+          {single && usedAccounts.length > 0 ? (
+            <p className='text-xs text-subtle'>
+              {t('有 {n} 个账号正在使用它（{names}）—— 删除后需重新设置这些账号的代理，不会自动直连。', {
+                n: usedAccounts.length,
+                names: usedAccounts.map(entry => String(entry.name || entry.id || '')).join(t('、')),
+              })}
+            </p>
+          ) : null}
+          {!single && usedProxyCount > 0 ? (
+            <p className='text-xs text-subtle'>
+              {t('其中 {n} 条正被账号使用 —— 删除后需重新设置相关账号的代理，不会自动直连。', { n: usedProxyCount })}
+            </p>
+          ) : null}
+          {services.length > 0 ? (
+            <p className='text-xs text-subtle'>
+              {single
+                ? t('此代理用于{services}；删除后这些线路将不可用，不会自动回退直连。', { services: services.join(t('、')) })
+                : t('选中的代理用于{services}；删除后这些线路将不可用，不会自动回退直连。', { services: services.join(t('、')) })}
+            </p>
+          ) : null}
+          {hasUpdateService ? (
+            <Label className='flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-surface-2 px-3 py-2 text-xs font-normal'>
+              <Checkbox checked={resetUpdateProxy} disabled={deleting}
+                onCheckedChange={value => setResetUpdateProxy(value === true)} />
+              <span>{t('同时将「软件 / 插件更新」出网线路恢复为默认线路')}</span>
+            </Label>
+          ) : null}
+          {target.skipped > 0 ? (
+            <p className='text-xs text-subtle'>
+              {t('另有 {n} 条正在与 EasyClash 同步，将跳过（请到 EasyClash 里删）。', { n: target.skipped })}
+            </p>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <Button variant='outline' disabled={deleting} onClick={onClose}>{t('取消')}</Button>
+          <Button variant='destructive' disabled={deleting} onClick={() => void submit()}>
+            {deleting ? t('删除中…') : t('删除')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
 }

@@ -45,11 +45,18 @@ function credentialFieldOf(
   return ''
 }
 
-/** 按文件内容推断归属：`auth.domain`（官方 .info）或顶层 `domain`（扁平形） */
+/**
+ * 按文件内容推断归属：`auth.domain`（官方 .info）或顶层 `domain`（扁平形）；
+ * 域名推不出时再看 `realm` / `region` / `edition`（wb2api 导出带 realm）。
+ * 国内版历史出口 `copilot.tencent.com` 与新版 `workbuddy.cn` 都要认。
+ */
 function editionFromFile(record: Record<string, unknown>): Edition | null {
   const domain = credentialFieldOf(record, ['domain'], 'auth')
-  if (/workbuddy\.ai/i.test(domain)) return 'intl'
-  if (/workbuddy\.cn|codebuddy\.cn/i.test(domain)) return 'cn'
+  if (/workbuddy\.ai|codebuddy\.ai/i.test(domain)) return 'intl'
+  if (/workbuddy\.cn|codebuddy\.cn|copilot\.tencent\.com/i.test(domain)) return 'cn'
+  const realm = credentialFieldOf(record, ['realm', 'region', 'edition'], '').toLowerCase()
+  if (['intl', 'international', 'global', 'ai', 'workbuddy-ai', 'workbuddyai', 'en'].includes(realm)) return 'intl'
+  if (['cn', 'china', 'mainland', 'workbuddy', 'zh', 'cn-intl'].includes(realm)) return 'cn'
   return null
 }
 
@@ -245,8 +252,7 @@ export function WorkBuddyBlock({ active, footerHost, initialEdition }: {
   // 三处偏好的初值来自模块级 loginPrefs：旧实现里它们住在静态 DOM 上，
   // 关掉弹窗再打开仍是上次的选择（resetAddStep 只复位提供商与步骤）
   const [edition, setEdition] = React.useState<Edition>(initialEdition ?? loginPrefs.edition)
-  const [loginMode, setLoginMode] = React.useState<LoginMode>(initialEdition
-    ? initialEdition === 'intl' ? 'external' : 'embedded' : loginPrefs.loginMode)
+  const [loginMode, setLoginMode] = React.useState<LoginMode>('embedded')
   const [socialRestore, setSocialRestore] = React.useState(loginPrefs.socialRestore)
   // 网页端没有「内嵌窗口 / 系统浏览器」之分：桥接层一律在新标签页里打开，
   // mode 收下即弃（见 web_shim.rs 的 startLogin）。整行打开方式与第三方入口
@@ -265,6 +271,11 @@ export function WorkBuddyBlock({ active, footerHost, initialEdition }: {
   const modeRef = React.useRef(loginMode)
   const socialRef = React.useRef(socialRestore)
   const controllerRef = React.useRef<WebLoginController | null>(null)
+  React.useEffect(() => {
+    if (!initialEdition) return
+    setEdition(initialEdition)
+    setLoginMode('embedded')
+  }, [initialEdition])
   editionRef.current = edition
   modeRef.current = loginMode
   socialRef.current = socialRestore
@@ -321,13 +332,12 @@ export function WorkBuddyBlock({ active, footerHost, initialEdition }: {
     controllerRef.current?.syncTexts()
   }, [edition, loginMode])
 
-  /** 切版本要联动打开方式：国际版默认系统浏览器、国内版默认内嵌窗口（沿用改造前的联动） */
+  /** 切版本后打开方式统一默认停留在内嵌窗口 */
   function pickEdition(next: Edition): void {
-    const mode: LoginMode = next === 'intl' ? 'external' : 'embedded'
     setEdition(next)
     loginPrefs.edition = next
-    setLoginMode(mode)
-    loginPrefs.loginMode = mode
+    setLoginMode('embedded')
+    loginPrefs.loginMode = 'embedded'
   }
 
   function pickLoginMode(next: string): void {
