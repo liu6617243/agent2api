@@ -540,6 +540,9 @@ fn plan_parallel_candidates_sync(
     let wants_rotation = advance_rotation && settings.strategy != config::RouteStrategy::Order;
     let take_rotation = || match settings.strategy {
         config::RouteStrategy::Rotate => (Some(service.route.rotate_take(keys.request_model())), None),
+        // 积分到期优先：与负载均衡共用同一把环（同一张游标表、同一个键），
+        // 因为它的轮换语义就是「本档内按负载均衡轮」。
+        config::RouteStrategy::Credit => (Some(service.route.rotate_take(keys.request_model())), None),
         config::RouteStrategy::Provider => (
             None,
             Some(service.route.rotate_take_per_provider(
