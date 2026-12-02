@@ -7,48 +7,6 @@
   "protocol": 1,
   "providers": [
     {
-      "id": "demo",
-      "label": "示例提供商",
-      "order": 0,
-      "default_enabled": false
-    },
-    {
-      "id": "commandcode",
-      "label": "Command Code",
-      "order": 1,
-      "default_enabled": true
-    },
-    {
-      "id": "modelscope",
-      "label": "ModelScope 国内版",
-      "order": 2,
-      "default_enabled": true
-    },
-    {
-      "id": "modelscope-intl",
-      "label": "ModelScope 国际版",
-      "order": 3,
-      "default_enabled": true
-    },
-    {
-      "id": "orcaterm",
-      "label": "OrcaTerm",
-      "order": 4,
-      "default_enabled": true
-    },
-    {
-      "id": "loomy",
-      "label": "Loomy",
-      "order": 5,
-      "default_enabled": true
-    },
-    {
-      "id": "lobsterai",
-      "label": "LobsterAI",
-      "order": 6,
-      "default_enabled": true
-    },
-    {
       "id": "raccoon",
       "label": "小浣熊",
       "order": 7,

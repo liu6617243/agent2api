@@ -42,8 +42,8 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
         // 见 `qoder/balance.rs` 的 `qwenwork_document`）；单位固定 credits。
         "qwenwork" | "qwenwork-intl" => credits(provider, report, "credits", &mut sources),
         "workbuddy" | "workbuddy-intl" => credits(provider, report, "积分", &mut sources),
-        "trae" | "officeace" | "lobsterai" => credits(provider, report, unit, &mut sources),
-        "loomy" | "raccoon" | "autoclaw" | "autoclaw-intl" => wallets(provider, report, unit, &mut sources),
+        "trae" | "officeace" => credits(provider, report, unit, &mut sources),
+        "raccoon" | "autoclaw" | "autoclaw-intl" => wallets(provider, report, unit, &mut sources),
         _ => {},
     }
     sources

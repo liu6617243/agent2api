@@ -126,7 +126,6 @@ const ICON_FALLBACK = {
   'qoder-intl': 'qoder',
   'zcode-intl': 'zcode',
   'monkeycode-intl': 'monkeycode',
-  'modelscope-intl': 'modelscope',
   'cline-pass': 'cline',
   'cline-free': 'cline',
   'accio-cn': 'accio',

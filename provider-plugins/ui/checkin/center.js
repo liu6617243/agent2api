@@ -221,7 +221,9 @@ function onboardingRow(row) {
 
   const wrap = el('div', { class: expanded ? 'ck-row open' : 'ck-row' });
   const main = el('div', { class: 'ck-row-main' });
-  main.append(providerBadge(row.provider || 'loomy', row.provider || 'Loomy'));
+  // 老行可能没带 provider（迁移前的记录）：不再兜底成某一家具体产品，
+  // 空值让 `providerBadge` 显示中性占位，避免把别家的行标成已下线的那家。
+  main.append(providerBadge(row.provider || '', row.provider || ''));
   const desc = cache.status === 'loaded'
     ? `已领 ${cache.tasks.length - unclaimed}/${cache.tasks.length} · 累计 ${cache.earned} 积分`
     : '尚未查询任务状态';

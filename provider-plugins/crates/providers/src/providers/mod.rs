@@ -9,12 +9,11 @@
 //!
 //! 网关侧零改动 —— 这正是这次重构的核心收益。
 //!
-//! ── 迁移进度 ────────────────────────────────────────────────
-//! ```text
-//!   已迁：demo（示例）、commandcode、modelscope / modelscope-intl
-//!   待迁：其余 19 家（按 P3–P4 分批）
-//! ```
-//! 未迁的家继续由网关内置实现（`adapter_by_id` 先查内置枚举，命中就走内置）。
+//! ── 已下线（2026-12-02，按用户要求）────────────────────────
+//! `demo`（示例提供商）、`commandcode`、`modelscope` / `modelscope-intl`、
+//! `orcaterm`、`loomy`、`lobsterai` 六份实现已从本包移除，对应的
+//! `providers[]` 条目也从 `pack.json` 删掉 —— 插件页不再列出这几家。
+//! 实现目录与 feature 一并删除，避免「编译进去了但界面没有」的半死状态。
 
 #[cfg(feature = "accio")]
 pub mod accio;
@@ -30,24 +29,12 @@ pub mod autoclaw;
 pub mod catpaw;
 #[cfg(feature = "cline")]
 pub mod cline;
-#[cfg(feature = "commandcode")]
-pub mod commandcode;
-#[cfg(feature = "demo")]
-pub mod demo;
 #[cfg(feature = "kuku")]
 pub mod kuku;
-#[cfg(feature = "lobsterai")]
-pub mod lobsterai;
-#[cfg(feature = "loomy")]
-pub mod loomy;
-#[cfg(feature = "modelscope")]
-pub mod modelscope;
 #[cfg(feature = "monkeycode")]
 pub mod monkeycode;
 #[cfg(feature = "officeace")]
 pub mod officeace;
-#[cfg(feature = "orcaterm")]
-pub mod orcaterm;
 #[cfg(feature = "qoder")]
 pub mod qoder;
 #[cfg(feature = "raccoon")]
@@ -88,22 +75,6 @@ pub fn registry() -> Vec<BoxProvider> {
         list.push(Box::new(cline::ClineProvider::PASS));
     }
 
-    #[cfg(feature = "demo")]
-    list.push(Box::new(demo::DemoProvider));
-
-    #[cfg(feature = "commandcode")]
-    list.push(Box::new(commandcode::CommandCodeProvider));
-
-    // ModelScope 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
-    #[cfg(feature = "modelscope")]
-    {
-        list.push(Box::new(modelscope::ModelScopeProvider::CN));
-        list.push(Box::new(modelscope::ModelScopeProvider::INTL));
-    }
-
-    #[cfg(feature = "orcaterm")]
-    list.push(Box::new(orcaterm::OrcaTermProvider));
-
     #[cfg(feature = "kuku")]
     list.push(Box::new(kuku::KukuProvider));
 
@@ -113,12 +84,6 @@ pub fn registry() -> Vec<BoxProvider> {
         list.push(Box::new(monkeycode::MONKEYCODE_CN));
         list.push(Box::new(monkeycode::MONKEYCODE_INTL));
     }
-
-    #[cfg(feature = "lobsterai")]
-    list.push(Box::new(lobsterai::LobsterAiProvider));
-
-    #[cfg(feature = "loomy")]
-    list.push(Box::new(loomy::LoomyProvider));
 
     // Qoder 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
     #[cfg(feature = "qoder")]

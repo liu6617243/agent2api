@@ -47,16 +47,11 @@ All additions are implemented but unverified. Compilation, packaging and signatu
 | ZCode (domestic / international) | ✓ | ✗ | ✗ | ✓ | — | ✓ |
 | CodeArts | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (WASM daily benefits) | ✓ |
 | Trae | ✓ | ✓ | ✓ | ✓ | ✓ | Not provided by this plugin |
-| Loomy (iFlytek) | ✓ (chat / image generation / reference editing) | ✗ | ✓ | ✓ | ✓ | — |
 | KukuAI (Baidu Wenku) | ✓ | ✗ | ✓ | ✓ | ✓ | — |
 | MonkeyCode (Chaitin, domestic / international) | ✓ | ✗ | ✓ | Implemented; unverified (WASM; international currency unit unconfirmed) | Implemented; unverified (WASM) | — |
-| Command Code | ✓ | ✗ | ✓ | — | — | — |
 | Antigravity (Google, Gemini / Claude / GPT-OSS) | ✓ (chat / image generation / reference editing) | ✓ | ✓ | Implemented; unverified (WASM: group & per-model quotas, AI Credits) | — | — |
 | OfficeAce (Huawei Cloud, OfficeClaw) | ✓ | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (new-user rewards share daily settlement) |
-| OrcaTerm (Tencent Cloud) | Moved to [Agent2WebProviders](https://github.com/ProvidersPlugin/Agent2WebProviders) (Web provider) | — | — | — | — | — |
-| ModelScope (MoDa, domestic / international) | ✓ | ✗ | ✓ | ✓ | ✓ | — |
 | AtomCode (AtomGit / GitCode) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| LobsterAI (NetEase Youdao, Youdao Lobster) | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Doubao Work | Implemented; unverified (chat / image generation) | ✗ | Implemented; unverified | Implemented; unverified | Implemented; unverified | Implemented; unverified |
 | Kiro | ✓ (chat / tools / thinking / image input) | ✓ | ✓ | ✓ | ✗ | — |
 | AStudio (iFlytek Astron Studio) | ✓ (chat / tools / thinking / image input) | ✗ | ✓ | ✓ | ✓ (daily sign-in credits) | — |

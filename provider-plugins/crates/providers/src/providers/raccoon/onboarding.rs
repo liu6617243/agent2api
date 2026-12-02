@@ -119,7 +119,8 @@ async fn load_ledger(ctx: &PluginCtx, account: &str) -> Value {
     }
 }
 
-/// 按台账组装任务行（界面直接渲染的形状，与 `loomy::onboarding::task_rows` 对齐）。
+/// 按台账组装任务行（界面直接渲染的形状，与原本 loomy 实现里的
+/// `onboarding::task_rows` 对齐 —— 那份实现已于 2026-12-02 下线）。
 fn task_rows(ledger: &Value) -> Vec<Value> {
     TASKS
         .iter()
@@ -291,8 +292,8 @@ pub async fn get_tasks(
 /// 只对**未结算**的任务逐条探测（串行，与签到同一条防风控口径）；台账里已结算
 /// 的不发请求也不进 `results`（与 Loomy「已完成的 key 不发请求」同一行为）。
 /// 探测成功（无论 `granted` 真假）都落结算台账 —— 这一步就是「已领取」标记的
-/// 写入点。响应形状与 `loomy::onboarding::claim_all` 对齐（results / claimed /
-/// failed / claimedPoints / tasks / earned / total / unclaimed）。
+/// 写入点。响应形状与原 loomy 实现的 `onboarding::claim_all` 对齐
+///（results / claimed / failed / claimedPoints / tasks / earned / total / unclaimed）。
 pub async fn claim_all(ctx: &PluginCtx, account_id: &str) -> Result<Value, GatewayError> {
     if account_id.is_empty() {
         return Err(GatewayError::with_status(400, "缺少账号 id"));

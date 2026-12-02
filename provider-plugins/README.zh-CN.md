@@ -45,16 +45,11 @@ WASM 迁移补齐状态：
 | ZCode（国内版 / 国际版） | ✓ | ✗ | ✗ | ✓ | — | ✓ |
 | CodeArts | ✓ | ✓ | ✓ | ✓ | 已实现，待实测（WASM 每日福利） | ✓ |
 | Trae | ✓ | ✓ | ✓ | ✓ | ✓ | 本插件不提供入口 |
-| Loomy（讯飞） | ✓（对话 / 生图 / 参考图编辑） | ✗ | ✓ | ✓ | ✓ | — |
 | KukuAI（百度文库） | ✓ | ✗ | ✓ | ✓ | ✓ | — |
 | MonkeyCode（长亭科技，国内版 / 国际版） | ✓ | ✗ | ✓ | 已实现，待实测（WASM；国际资金单位待确认） | 已实现，待实测（WASM） | — |
-| Command Code | ✓ | ✗ | ✓ | — | — | — |
 | Antigravity（Google，Gemini / Claude / GPT-OSS） | ✓（对话 / 生图 / 参考图编辑） | ✓ | ✓ | 已实现，待实测（WASM：分组与逐模型配额、AI Credits） | — | — |
 | OfficeAce（华为云果办 / OfficeClaw） | ✓ | ✓ | ✓ | ✓ | ✓ | 已实现，未验收（新人奖励与每日签到共用结算） |
-| OrcaTerm（腾讯云遨驰终端） | 已迁至 [Agent2WebProviders](https://github.com/ProvidersPlugin/Agent2WebProviders)（网页提供商） | — | — | — | — | — |
-| ModelScope（魔搭，国内版 / 国际版） | ✓ | ✗ | ✓ | ✓ | ✓ | — |
 | AtomCode（AtomGit / GitCode） | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| LobsterAI（网易有道「有道龙虾」） | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | 豆包工作 | 已实现，待实测（对话 / 生图） | ✗ | 已实现，待实测 | 已实现，待实测 | 已实现，待实测 | 已实现，待实测 |
 | Kiro | ✓（对话 / 工具 / 思考 / 图片输入） | ✓ | ✓ | ✓ | ✗ | — |
 | AStudio（科大讯飞 Astron Studio） | ✓（对话 / 工具 / 思考 / 图片输入） | ✗ | ✓ | ✓ | ✓（每日登录积分） | — |
