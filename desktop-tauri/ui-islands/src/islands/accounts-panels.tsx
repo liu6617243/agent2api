@@ -33,6 +33,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Spinner,
   Switch,
   Tooltip,
   TooltipArrow,
@@ -56,26 +57,30 @@ import { creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf } from '../
 import { useDisplayClock } from '../../../ui-shared/use-display-clock'
 import { UsageWindowsCell, usageWindows } from './accounts-usage-windows'
 import { GroupBalanceBadge, groupBalanceOf } from './accounts-usage-group'
-import { accountReloginText, supportsTokenRefresh } from './accounts-authorization'
+import { accountReloginText } from './accounts-authorization'
 import { credentialExpiryRowsOf, credentialExpiryText, type CredentialExpiryRow } from '../../../ui-shared/credential-expiry'
-import { creditStatisticsWalletsOf, isSnapshotWallet, snapshotReadingsOf, usageAggregateOf, usageEmptyStateOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
+import { balanceWalletOf, creditStatisticsWalletsOf, isSnapshotWallet, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
 import { LimitDetailButton, limitRowsOf } from './accounts-limit-detail'
 import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-shared/account-upstream-state'
 import { LimiterStatus } from './accounts-limiter-status'
 import { limiterHit } from './accounts-limiter-model'
 import {
   PROXY_CUSTOM_CURRENT, PROXY_CUSTOM_EDIT, applyProxyPick,
-  connectionsOf, getStore, groupSortRules, maskName, openBatchDialog, openGroupDialog, openSettingsDialog,
-  poolError, proxyPoolSnapshot, queryUsageOnce, setAccountEnabled, setGroupEnabled,
+  connectionsOf, getStore, subscribe, subscribeProxyPool, groupSortRules, maskName, openBatchDialog, openGroupDialog, openSettingsDialog,
+  poolError, proxyPoolSnapshot, queryGroupUsage, queryUsageOnce, setAccountEnabled, setGroupEnabled,
   tokenUsageOf, toggleGroupCollapsed, toggleNamesHidden, usageEntryOf, usageFailureOf, usageFailureStatusOf, usageUpdatedAtOf,
 } from './accounts-data'
 import type { AccountGroup } from './accounts-domain'
 import { activeGroupSortRules, groupSortSummary, manualOrderBlockedMessage } from './accounts-group-settings'
 import { exportAccountFiles } from './accounts-export'
 import { useProviderIcon } from './provider-icon'
-import { usageTaskText } from '../../../ui-shared/usage-query-task'
-import { usageRowOf } from './accounts-usage-cache'
+import { usageTaskPending } from '../../../ui-shared/usage-query-task'
 import { cancelUsageQuery } from './accounts-usage-tasks'
+import {
+  ClockSmallIcon, CloseSmallIcon, UsageDeltaChip, UsageFailurePopover, UsageInlineRightStatus,
+  UsagePlainInlinePill, useUsageFeedbackState, type UsageFeedbackState,
+} from './accounts-usage-feedback'
+import { DesktopLaunchButton } from './accounts-desktop-launch'
 import { t } from '../i18n'
 import { Empty } from '@ui'
 
@@ -189,10 +194,16 @@ function GroupMenu({ group, ids, collapsed }: { group: AccountGroup; ids: string
  * 样式刻意保持中性（surface 底 + 一条 hairline）：一家一色会让整页像调色板，
  * 而「哪一段是哪一家」由家名与图标已经说清楚了。
  */
-export function GroupBandRow({ group, collapsed, colSpan }: {
+export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualIndex, measure, stickyTop, groupLocked, groupLockTitle }: {
   group: AccountGroup
   collapsed: boolean
   colSpan: number
+  pageCount?: number
+  virtualIndex?: number
+  measure?: (element: HTMLTableRowElement | null) => void
+  stickyTop?: number
+  groupLocked?: boolean
+  groupLockTitle?: string
 }) {
   const now = useDisplayClock()
   const { src: icon, onError: onIconError } = useProviderIcon(group.provider)
@@ -204,7 +215,11 @@ export function GroupBandRow({ group, collapsed, colSpan }: {
   // 逐字重复）；而**加哪些账号**看的是当前口径。两者不能合成一个判据：按筛选口径下
   // 筛出唯一一行时，合计正是用户要的那个数（100），不能因为「可见只剩一行」就藏掉。
   const worthSumming = group.members.length > 1 && members.length > 0
-  const balance = worthSumming && members.some(supportsUsage)
+  const balance = group.summary?.balance ? { ...group.summary.balance, ratio: group.summary.balance.ratio ? {
+    ...group.summary.balance.ratio,
+    windows: group.summary.balance.ratio.windows.map(row => ({ ...row, label: row.label.split(' · ').map(part =>
+      part === 'daily' ? t('每日') : part === 'weekly' ? t('每周') : part === 'monthly' ? t('每月') : part === '5h' ? t('{n} 小时', { n: 5 }) : part).join(' · ') })),
+  } : null } : worthSumming && members.some(supportsUsage)
     ? groupBalanceOf(members, filtered ? 'filtered' : 'group', now)
     : null
   /**
@@ -220,13 +235,28 @@ export function GroupBandRow({ group, collapsed, colSpan }: {
     if (String(window.getSelection?.() || '').length > 0) return
     toggleGroupCollapsed(group.provider)
   }
-  const sortSummary = groupSortSummary(groupSortRules(group.provider))
+  const sortSummary = groupSortSummary(activeGroupSortRules(group.provider, groupSortRules(group.provider)))
+  const groupMemberIds = React.useMemo(() => group.members.map(account => account.id), [group.members])
+  const groupUsageIds = React.useMemo(
+    () => group.members.filter(account => supportsUsage(account) && account.available !== false).map(account => account.id),
+    [group.members],
+  )
+  const groupBusy = React.useSyncExternalStore(subscribe, () => {
+    const inflight = getStore().usageInflight
+    let busy = 0
+    for (const id of groupUsageIds) if (inflight.has(id)) busy++
+    return busy
+  })
+  const groupDone = Math.max(0, groupUsageIds.length - groupBusy)
   return (
-    <TableRow className='grp-band' data-provider={group.provider}>
-      <TableCell colSpan={colSpan} onClick={onBandClick}>
+    <TableRow className='grp-band' data-provider={group.provider} data-index={virtualIndex} ref={measure}>
+      <TableCell colSpan={colSpan} onClick={onBandClick}
+        style={stickyTop === undefined ? undefined : { position: 'sticky', top: stickyTop, zIndex: 1, background: 'var(--surface)' }}>
         <div className='grp-band-inner'>
-          <span className='queue-grip' role='button' tabIndex={-1} aria-label={t('拖动调整整组顺序')}
-            title={t('按住拖动，调整这一家的组顺位（整组一起动）')}
+          <span className={`queue-grip${groupLocked ? ' locked' : ''}`} role='button' tabIndex={-1}
+            aria-label={t('拖动调整整组顺序')}
+            aria-disabled={groupLocked || undefined}
+            title={groupLocked ? (groupLockTitle || t('当前列表不能拖动整组')) : t('按住拖动，调整这一家的组顺位（整组一起动）')}
             dangerouslySetInnerHTML={{ __html: iconHtml('gripVertical', 14) }} />
           <span className='grp-rank' title={t('组顺位：越小越先用（拖动分组带调整）')}>
             {t('第 {rank} 顺位', { rank: group.rank })}
@@ -238,12 +268,13 @@ export function GroupBandRow({ group, collapsed, colSpan }: {
           </span>
           <span className='grp-name'>{t(group.label)}</span>
           <span className='grp-stat'>{t('{total} 个账号 · 启用 {enabled} · 禁用 {disabled}{limited}', {
-            total: group.members.length,
-            enabled: group.enabled,
-            disabled: group.disabled,
-            limited: group.limited > 0 ? t(' · 限流 {n}', { n: group.limited }) : '',
+            total: group.summary?.total ?? group.members.length,
+            enabled: group.summary?.enabled ?? group.enabled,
+            disabled: group.summary?.disabled ?? group.disabled,
+            limited: (group.summary?.limited ?? group.limited) > 0 ? t(' · 限流 {n}', { n: group.summary?.limited ?? group.limited }) : '',
           })}</span>
-          {balance ? <GroupBalanceBadge balance={balance} /> : null}
+          {pageCount !== undefined ? <span className='grp-stat'>{t('本页 {n} 个', { n: pageCount })}</span> : null}
+          {balance && (group.summary?.total ?? group.members.length) > 1 ? <GroupBalanceBadge balance={balance} /> : null}
           {sortSummary ? (
             <Button size='default' variant='ghost' type='button' className='grp-sort-mark'
               title={t('当前排序规则：{rules}。点击调整', { rules: sortSummary })}
@@ -252,7 +283,31 @@ export function GroupBandRow({ group, collapsed, colSpan }: {
               {sortSummary}
             </Button>
           ) : null}
+          {groupBusy > 0 ? (
+            <span className='uq-grp-progress' role='status'>
+              <Spinner className='size-2.5' />
+              <span>{t('查余额 {done}/{total}', { done: groupDone, total: groupUsageIds.length })}</span>
+            </span>
+          ) : null}
           <span className='grp-spacer' />
+          {groupUsageIds.length > 0 ? (
+            <Button
+              size='default'
+              variant='ghost'
+              type='button'
+              className={cn('grp-iconbtn uq-grp-refresh', groupBusy > 0 && 'is-busy')}
+              title={t('查询「{name}」本组全部账号余额', { name: t(group.label) })}
+              aria-label={t('查询「{name}」本组全部账号余额', { name: t(group.label) })}
+              onClick={event => {
+                event.stopPropagation()
+                void queryGroupUsage(t(group.label), groupUsageIds)
+              }}
+            >
+              {groupBusy > 0 ? <Spinner className='size-3' /> : (
+                <span dangerouslySetInnerHTML={{ __html: iconHtml('refresh', 13) }} />
+              )}
+            </Button>
+          ) : null}
           <Button size='default' variant='ghost' type='button' className='grp-iconbtn' aria-haspopup='dialog'
             title={t('添加 {name} 账号', { name: t(group.label) })}
             aria-label={t('添加 {name} 账号', { name: t(group.label) })}
@@ -269,7 +324,7 @@ export function GroupBandRow({ group, collapsed, colSpan }: {
             aria-label={t('分组设置')}
             onClick={() => openGroupDialog(group.provider)}
             dangerouslySetInnerHTML={{ __html: iconHtml('settings', 14) }} />
-          <GroupMenu group={group} ids={group.members.map(account => account.id)} collapsed={collapsed} />
+          <GroupMenu group={group} ids={groupMemberIds} collapsed={collapsed} />
         </div>
       </TableCell>
     </TableRow>
@@ -522,14 +577,14 @@ function CredentialExpiryLine({ row }: { row: CredentialExpiryRow }) {
 }
 
 /**
- * 连接数：此刻正在使用这个账号的请求数（2 秒一轮的实时计数）。
+ * 连接数：此刻正在使用这个账号的请求数。
  * 口径与 OmniProxy 上游管理页的「连接」列一致 —— 有连接时显示数字、为 0 时**什么都不
  * 显示**（留空）。满屏的 0 会把少数几个真正在跑的账号淹没；要看「谁是 0」时空白本身
  * 就是答案。计数缺失（还没拉到、后端不可达）与 0 同样处理：把一个尚未知的值渲染成 0
  * 会读成「这个账号没在用」，而事实可能是「数据还没到」。
  */
 export function ConnectionsCell({ account }: { account: AccountRecord }) {
-  const value = connectionsOf(account.id)
+  const value = React.useSyncExternalStore(subscribe, () => connectionsOf(account.id))
   if (value <= 0) return null
   return (
     <span className='conn-count' title={t('{n} 个请求正在使用该账号（含还在下发内容的流式请求）', { n: value })}>
@@ -622,11 +677,11 @@ export function pendingPlansTitle(plans: Array<Record<string, unknown>>): string
  */
 export function usageSummary(entry: UsageEntry): { text: string; kind: string; title: string } {
   if (entry === undefined) return { text: t('未查询'), kind: 'muted', title: t('尚未查询该账号的余额') }
-  if (entry === null) return { text: t('查询中…'), kind: 'muted', title: t('正在查询') }
+  if (entry === null) return { text: '—', kind: 'muted', title: '' }
   const failure = usageFailureOf(entry)
   if (failure) {
-    return failure.notConfigured
-      ? { text: t('未配置'), kind: 'muted', title: t('{message}（去该账号的「设置」里填上查询凭证即可）', { message: failure.message }) }
+    return failure.notice
+      ? { text: failure.notice, kind: failure.noticeTone, title: failure.message }
       : { text: t('查询失败'), kind: 'bad', title: failure.message }
   }
   if (typeof entry !== 'object' || entry === null) return { text: t('无数据'), kind: 'muted', title: String(entry) }
@@ -645,11 +700,18 @@ export function usageSummary(entry: UsageEntry): { text: string; kind: string; t
   }
   if (Array.isArray(data.windows) && data.windows.length) {
     const windows = data.windows as Array<Record<string, unknown>>
+    const modelRows = usageModelQuotasOf(data)
     const missing = usageWarningsOf(data)
     return {
       text: t('分窗口额度'),
       kind: missing.length ? 'warn' : 'ok',
-      title: [...new Set([...usageSupplementReadingsOf(data, t, numberText), subscriptionText(data.subscription), ...windows.filter(row => row && typeof row === 'object').map(row => [usageWindowLabel(row.label, t), usageWindowView(row, t, numberText)].filter(Boolean).join(' ')), ...missing.map(line => t(line))].filter(Boolean))].join(' · '),
+      title: [...new Set([
+        ...usageSupplementReadingsOf(data, t, numberText),
+        subscriptionText(data.subscription),
+        ...windows.filter(row => row && typeof row === 'object').map(row => [usageWindowLabel(row.label, t), usageWindowView(row, t, numberText)].filter(Boolean).join(' ')),
+        ...modelRows.map(item => [item.name || item.id, usageWindowView(item.row, t, numberText)].filter(Boolean).join(' ')),
+        ...missing.map(line => t(line)),
+      ].filter(Boolean))].join(' · '),
     }
   }
   if (Object.prototype.hasOwnProperty.call(data, 'available') || Array.isArray(data.wallets)) {
@@ -688,11 +750,10 @@ export function usageSummary(entry: UsageEntry): { text: string; kind: string; t
     // `usagePercent`：issue #242 的「可用 — %」）—— 此时读**钱包里的实际读数**
     // （`balance` + 自己的 `unit`），有可读的钱包就不再拼「—」。钱包也没有
     // （真读空了）才落回「—」，如实说没读到。
-    const fallbackWallet = data.available == null
-      ? wallets.find(wallet => numberOrNull(wallet?.balance) !== null)
-      : undefined
-    const available = data.availableView
-      ? String(data.availableView)
+    const fallbackWallet = data.available == null ? balanceWalletOf(wallets) : null
+    const availableView = usageAvailableViewOf(data, t)
+    const available = availableView
+      ? availableView
       : fallbackWallet
         ? t('可用 {value} {unit}', {
             value: numberText(fallbackWallet.balance),
@@ -710,7 +771,7 @@ export function usageSummary(entry: UsageEntry): { text: string; kind: string; t
     return {
       text: knownView + (missing.length ? ' ⚠' : ''),
       kind: missing.length ? 'warn' : missingNumber ? 'muted' : 'ok',
-      title: [...new Set([knownView, detail, readings, subscription, ...supplement, ...notes, ...missing].filter(Boolean))].join(' · '),
+      title: [...new Set([knownView, data.availableView ? String(data.availableView) : '', detail, readings, subscription, ...supplement, ...notes, ...missing].filter(Boolean))].join(' · '),
     }
   }
   return { text: t('无数据'), kind: 'muted', title: t('未返回可识别的余额数据') }
@@ -1114,31 +1175,9 @@ function prominentTokenLimit(account: AccountRecord): React.ReactNode {
 }
 
 export function UsageCell({ account }: { account: AccountRecord }) {
-  const entry = usageEntryOf(account)
-  const failureStatus = supportsUsage(account) ? usageFailureStatusOf(account) : null
-  const lastUsage = failureStatus && entry && typeof entry === 'object' ? entry.lastUsage : null
-  const task = getStore().usageTasks.get(account.id)
-  const stateText = task?.status === 'failed' && failureStatus ? '' : usageTaskText(task, t)
-  const stale = usageRowOf(account.id)?.stale
-  const reading = lastUsage && typeof lastUsage === 'object' && !Array.isArray(lastUsage) ? lastUsage as Record<string, unknown> : entry
-  return (
-    <span className='usage-sum-wrap flex flex-col gap-1'>
-      <UsageReadingCell account={account} entry={reading} />
-      {failureStatus && lastUsage ? <span className='text-[11px] text-destructive whitespace-normal leading-snug' title={failureStatus.detail}>
-        {failureStatus.text}
-      </span> : null}
-      {stateText ? <span className='text-[11px] text-subtle' role='status'>{stateText}</span> : null}
-      {stale ? <span className='text-[11px] text-subtle'>{t('历史余额，尚未按新配置验证')}</span> : null}
-    </span>
-  )
-}
-
-function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: UsageEntry }) {
-  const now = useDisplayClock()
+  const retry = React.useCallback(() => { void queryUsageOnce(account.id) }, [account.id])
+  const feedback = useUsageFeedbackState(account, retry)
   if (!supportsUsage(account)) {
-    // 访客账号与「这家没有余额概念」是两件不同的事，文案要分开：前者是
-    // 「这条账号本来就没有积分」，后者是「这一家没有查询能力」。写成同一句
-    // 会让用户以为智谱清言整家不支持余额（登录账号其实能查）。
     return (
       <span className='muted'
         title={account.isGuest === true
@@ -1146,14 +1185,29 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
           : t('该提供商尚未接入余额查询')}>—</span>
     )
   }
+  const entry = usageEntryOf(account)
+  const failureStatus = usageFailureStatusOf(account)
+  const lastUsage = failureStatus && entry && typeof entry === 'object' ? entry.lastUsage : null
+  // 保留历史读数；查询中或失败时不清空旧值，也不在下方新增第二行，避免行高跳动
+  const reading = lastUsage && typeof lastUsage === 'object' && !Array.isArray(lastUsage)
+    ? lastUsage as Record<string, unknown>
+    : entry
+  return <UsageReadingCell account={account} entry={reading} feedback={feedback} />
+}
+
+function UsageReadingCell({ account, entry, feedback }: {
+  account: AccountRecord
+  entry: UsageEntry
+  feedback: UsageFeedbackState
+}) {
+  const now = feedback.now
+  const entryFailure = usageFailureOf(entry)
   const rawSummary = usageSummary(entry)
-  const creditRows = supportsCreditDetail(account) && !usageFailureOf(entry) ? creditRowsOf(entry, now) : []
+  const hasReading = !entryFailure && (rawSummary.kind === 'ok' || rawSummary.kind === 'warn')
+  const creditRows = supportsCreditDetail(account) && !entryFailure ? creditRowsOf(entry, now) : []
   const expiring = creditExpirySummaryOf(creditRows.flatMap(row => row.expiry ? [row.expiry] : []), now)
   const expiryText = creditExpiryText(expiring, t, numberText, creditExpiryUnitOf(entry))
   const summary = expiryText.detail ? { ...rawSummary, title: [rawSummary.title, expiryText.detail].filter(Boolean).join(' · ') } : rawSummary
-  // 限制器的跳过徽章：与后端选路过滤同一判据（balanceBlockedOf / tokenBlockedOf），
-  // 让「为什么这个账号不接请求」在界面上有处可看。禁用档不标 —— 那一档
-  // 状态列的「已禁用」开关就是答案；跳过档账号仍是启用的，不标就看不出。
   const blockedBadge = Array.isArray(account.limiterGroups) ? (
     <LimiterStatus account={account} onOpen={() => openSettingsDialog(account.id)} />
   ) : balanceBlockedOf(account, entry) ? (
@@ -1171,13 +1225,12 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
   // 「待生效 N 份」徽章：注意力只在读数可用（ok / warn）时才有意义 —— 查询失败 /
   // 未配置那几档连读数都没有，挂一条「领到了几份」反而更让人糊涂。CodeArts 那一支
   // 没有套餐清单（`plans` 字段它不产出），所以这个徽章对它恒不出现。
-  const pending = summary.kind === 'ok' || summary.kind === 'warn' ? pendingPlans(entry) : []
+  const pending = hasReading ? pendingPlans(entry) : []
   const pendingBadge = pending.length ? (
     <Badge variant='warning' shape='tag' title={pendingPlansTitle(pending)}>
       {t('待生效 {n} 份', { n: pending.length })}
     </Badge>
   ) : null
-  // 明细可能有到期时间但没有总余额；保留这类入口，失败和未配置时不挂空明细。
   const creditDetail = creditRows.length
     ? {
       rows: creditRows,
@@ -1187,15 +1240,16 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
       aggregate: usageAggregateOf(entry, t),
       kind: summary.kind,
       title: summary.title,
+      feedback,
     }
     : null
-  const windows = summary.kind === 'ok' || summary.kind === 'warn' ? usageWindows(entry) : []
+  const windows = hasReading ? usageWindows(entry, now) : []
   if (windows.length) {
     const detail = creditDetail ? (
-      <CreditDetailButton variant='sum' {...creditDetail}>{t('积分明细')}</CreditDetailButton>
+      <CreditDetailButton variant='sum' {...creditDetail} feedback={undefined}>{t('积分明细')}</CreditDetailButton>
     ) : null
     return (
-      <UsageWindowsCell entry={entry} rows={windows} updatedAt={usageUpdatedAtOf(account)} creditDetail={detail}>
+      <UsageWindowsCell entry={entry} rows={windows} updatedAt={usageUpdatedAtOf(account)} now={now} creditDetail={detail} feedback={feedback}>
         {blockedBadge}
         {pendingBadge}
         {tokenSub}
@@ -1203,33 +1257,39 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
     )
   }
   if (supportsUsageDetail(account)) {
-    const usable = summary.kind === 'ok' || summary.kind === 'warn'
-    const detail = usable ? usageDetailOf(entry) : null
+    const detail = hasReading ? usageDetailOf(entry) : null
     if (detail) {
-      return <UsageDetailCell summary={summary} detail={detail} blockedBadge={blockedBadge} tokenSub={tokenSub} />
+      return <UsageDetailCell summary={summary} detail={detail} feedback={feedback} blockedBadge={blockedBadge} tokenSub={tokenSub} />
     }
-    // 还没查到 / 查询失败 / 没拼出明细：维持单行读数的老样子
     return (
-      <span className='usage-sum-wrap'>
-        <span className={`usage-sum ${summary.kind}`} title={summary.title}>{summary.text}</span>
+      <span className='usage-sum-wrap flex flex-col gap-1'>
+        <UsagePlainInlinePill
+          text={summary.text}
+          kind={summary.kind}
+          title={summary.title}
+          empty={!hasReading}
+          feedback={feedback}
+        />
         {blockedBadge}
         {pendingBadge}
         {tokenSub}
       </span>
     )
   }
-  // 失败 / 未配置那些档不画进度条：读数本身就不是「还剩多少」，
-  // 给它配个进度条会把一句错误装饰成一条可信的读数
-  const pool = summary.kind === 'ok' || summary.kind === 'warn' ? usagePool(entry) : null
+  const pool = hasReading ? usagePool(entry) : null
   if (!pool) {
-    // 有明细时读数整行就是按钮（`.usage-toggle`，与 CodeArts 那格同款）；
-    // 没有时仍是那条不可点的纯读数
     return (
-      <span className='usage-sum-wrap'>
+      <span className='usage-sum-wrap flex flex-col gap-1'>
         {creditDetail ? (
           <CreditDetailButton variant='sum' {...creditDetail}>{summary.text}</CreditDetailButton>
         ) : (
-          <span className={`usage-sum ${summary.kind}`} title={summary.title}>{summary.text}</span>
+          <UsagePlainInlinePill
+            text={summary.text}
+            kind={summary.kind}
+            title={summary.title}
+            empty={!hasReading}
+            feedback={feedback}
+          />
         )}
         {blockedBadge}
         {pendingBadge}
@@ -1237,10 +1297,6 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
       </span>
     )
   }
-  // ── 主额度桶：与逐窗口读数同一形态（标签 …… 读数 + 细线）──────────
-  // 原来是组件库 Progress（6px 主色条）挤在一行里，与旁边那些窗口读数的
-  // 3px 语义色细线不是一套；现在统一：套餐名单独一行（用户问得最多的那句
-  // 「这 1 亿是哪个活动给的」），下面一行读数 + 细线。
   const poolRow: UsageFlatRow = {
     name: pool.planName || '',
     view: pool.text,
@@ -1249,17 +1305,36 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
     over: false,
     title: summary.title,
   }
+  const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
   return (
     <span className='usage-cell' title={summary.title}>
-      {/* 读数与细线一起住在按钮里：点哪都开明细（只让读数可点的话，
-          这一格里最显眼的那条又变成了难点中的东西） */}
       {creditDetail ? (
         <CreditDetailButton variant='pool' {...creditDetail}>
           <UsageFlatRowView row={poolRow} />
           {expiryText.badge ? <span className='usage-pool-soon'>{expiryText.badge}</span> : null}
         </CreditDetailButton>
       ) : (
-        <UsageFlatRowView row={poolRow} />
+        <div
+          className={cn(
+            'uq-pool-shell',
+            isRunning && 'is-running',
+            feedback.hasFailure && 'is-failed',
+            feedback.flashOk && 'is-flash-ok',
+            feedback.flashErr && 'is-flash-err',
+          )}
+        >
+          <div className='uq-pool-main'>
+            <UsageFlatRowView row={poolRow} />
+          </div>
+          {feedback.hasFailure ? (
+            <UsageFailurePopover feedback={feedback} variant='segment' hasReading />
+          ) : null}
+          {isRunning ? (
+            <div className='uq-shimmer-track' aria-hidden='true'>
+              <div className='uq-shimmer-bar' />
+            </div>
+          ) : null}
+        </div>
       )}
       {blockedBadge}
       {pendingBadge}
@@ -1268,23 +1343,18 @@ function UsageReadingCell({ account, entry }: { account: AccountRecord; entry: U
   )
 }
 
-/**
- * 余额格的明细形态（`usageDetail` 能力位）。
- *
- * hooks 只住在这个子组件里：`UsageCell` 对失败 / 未查询档有早退分支，
- * 把 useState 留在这里才不会踩「条件渲染后调 hook」的规则。
- *
- * 积分构成放进弹层，余额格保留套餐和总积分；锚点使用整行读数按钮。
- */
-function UsageDetailCell({ summary, detail, blockedBadge, tokenSub }: {
+function UsageDetailCell({ summary, detail, feedback, blockedBadge, tokenSub }: {
   summary: { text: string; kind: string; title: string }
   detail: UsageDetail
+  feedback: UsageFeedbackState
   blockedBadge: React.ReactNode
   /** Token 限制器的周期读数（余额格第二行；配了规则才有） */
   tokenSub: React.ReactNode
 }) {
   const [open, setOpen] = React.useState(false)
   const usable = summary.kind === 'ok' || summary.kind === 'warn'
+  const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
+  const isQueued = feedback.phase === 'queued'
   return (
     <span className={open ? 'usage-cell open' : 'usage-cell'}>
       <span className='usage-plan'>
@@ -1295,37 +1365,66 @@ function UsageDetailCell({ summary, detail, blockedBadge, tokenSub }: {
           ? <span className='plan-sub' title={t('套餐积分的重置日期')}>{t('重置 {date}', { date: detail.resetDate })}</span>
           : null}
       </span>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger
-          render={<Button size='default' variant='ghost' type='button' className={`usage-toggle ${summary.kind}`}
-            title={summary.title} aria-label={t('积分明细')} />}
-        >
-          <span className='val'>{summary.text}</span>
-          <span className='caret' aria-hidden>▾</span>
-        </PopoverTrigger>
-        {/* `align='center'`：与 accounts-credit-detail / accounts-limit-detail
-            同一处置 —— 余额格的按钮靠右，'end' 会把弹层甩到表格右外侧。 */}
-        <PopoverContent align='center' sideOffset={6} className='usage-pop w-[288px]'>
-          {detail.total !== null ? (
-            <div className='usage-pop-total'>
-              <span className='k'>{t('总积分')}</span>
-              <span className='v'>{numberText(detail.total)} <small>{detail.unit}</small></span>
-            </div>
-          ) : null}
-          {usable && detail.missing.length
-            ? detail.missing.map(line => <div key={line} className='usage-pop-missing' title={line}>{line}</div>)
-            : null}
-          {detail.credit.length ? (
-            <>
-              <div className='usage-pop-group'>{t('积分')}</div>
-              {detail.credit.map(row => <UsageDetailRowView key={row.name} row={row} />)}
-            </>
-          ) : null}
-          {!detail.credit.length && detail.total === null ? (
-            <Empty className='usage-pop-empty'>{t('未返回可识别的余额数据')}</Empty>
-          ) : null}
-        </PopoverContent>
-      </Popover>
+      <div
+        className={cn(
+          'uq-pill-shell',
+          isRunning && 'is-running',
+          isQueued && 'is-queued',
+          feedback.hasFailure && 'is-failed',
+          feedback.flashOk && 'is-flash-ok',
+          feedback.flashErr && 'is-flash-err',
+        )}
+      >
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <button
+                type='button'
+                className='uq-pill-main'
+                title={summary.title}
+                aria-label={t('积分明细')}
+              />
+            }
+          >
+            <span className={cn('uq-pill-val', summary.kind)}>{summary.text}</span>
+            <UsageDeltaChip feedback={feedback} />
+            <UsageInlineRightStatus feedback={feedback} showCaret />
+          </PopoverTrigger>
+          <PopoverContent align='center' sideOffset={6} className='usage-pop w-[288px]'>
+            {detail.total !== null ? (
+              <div className='usage-pop-total'>
+                <span className='k'>{t('总积分')}</span>
+                <span className='v'>{numberText(detail.total)} <small>{detail.unit}</small></span>
+              </div>
+            ) : null}
+            {usable && detail.missing.length
+              ? detail.missing.map(line => <div key={line} className='usage-pop-missing' title={line}>{line}</div>)
+              : null}
+            {detail.credit.length ? (
+              <>
+                <div className='usage-pop-group'>{t('积分')}</div>
+                {detail.credit.map(row => <UsageDetailRowView key={row.name} row={row} />)}
+              </>
+            ) : null}
+            {!detail.credit.length && detail.total === null ? (
+              <Empty className='usage-pop-empty'>{t('未返回可识别的余额数据')}</Empty>
+            ) : null}
+            {feedback.lastSuccessAt ? (
+              <div className='mt-2 border-t border-hairline pt-2 text-[10.5px] text-subtle'>
+                {t('上次成功查询：{time}', { time: formatTime(feedback.lastSuccessAt) })}
+              </div>
+            ) : null}
+          </PopoverContent>
+        </Popover>
+        {feedback.hasFailure ? (
+          <UsageFailurePopover feedback={feedback} variant='segment' hasReading />
+        ) : null}
+        {isRunning ? (
+          <div className='uq-shimmer-track' aria-hidden='true'>
+            <div className='uq-shimmer-bar' />
+          </div>
+        ) : null}
+      </div>
       {blockedBadge}
       {tokenSub}
     </span>
@@ -1431,6 +1530,7 @@ export function AccountCell({ account, namesHidden }: { account: AccountRecord; 
 
 
 export function ProxyCell({ account }: { account: AccountRecord }) {
+  React.useSyncExternalStore(subscribeProxyPool, () => JSON.stringify([proxyPoolSnapshot(), poolError()]))
   const proxy = account.proxy
   const source = proxy?.config?.source || proxy?.source
   const label = proxy?.label || (source === 'custom' ? t('自定义代理') : t('已设置'))
@@ -1476,10 +1576,10 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
     // 补位项：不带动任何写操作（PROXY_CUSTOM_CURRENT 在 applyProxyPick 里被忽略），
     // 只是把当前值原样显示出来。轮询档不加前缀 —— 后端给的 label 本身就是
     // 「轮询全部代理（N 个出口）」这种完整一句话（见 describe_account_proxy）
-    const prefix = source === 'clash' ? t('Clash 出口：') : source === 'custom' ? t('自定义：') : ''
+    const prefix = source === 'clash' ? t('EasyClash 出口：') : source === 'custom' ? t('自定义：') : ''
     items.push({ value: PROXY_CUSTOM_CURRENT, label: `${prefix}${label}${broken ? t('（不可用）') : ''}` })
   } else if (source === 'pool' && !poolItems.some(item => `${POOL_VALUE_PREFIX}${item.id}` === current)) {
-    // 池引用但条目已不在池里（被删 / Clash 侧删了出口）：补位显示当前值
+    // 池引用但条目已不在池里（被删 / EasyClash 侧删了出口）：补位显示当前值
     items.push({ value: current, label: `${label}${broken ? t('（不可用）') : ''}` })
   }
   items.push({ value: PROXY_CUSTOM_EDIT, label: t('自定义代理…') })
@@ -1489,7 +1589,7 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
     : source === 'rotate'
       ? t('当前：{label}（每条请求换一个出口）；「自定义代理…」打开完整设置', { label })
       : source === 'clash'
-        ? t('当前：{label}（Clash Verge 直接引用）；可在「网络代理」页同步端点后改选', { label })
+        ? t('当前：{label}（EasyClash 直接引用）；可在「网络代理」页同步端点后改选', { label })
         : source === 'custom'
           ? t('当前：{label}（未经过代理池 —— 可在「网络代理」页添加相同地址后来这里改选）', { label })
           : t('当前：{label}；选项来自「网络代理」页；「自定义代理…」打开完整设置', {
@@ -1532,16 +1632,82 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
  * 也是入口（点开同一个套餐明细弹窗），账号页这颗是重复的。）
  */
 export function ActionsCell({ account, atFront }: { account: AccountRecord; atFront: boolean }) {
-  const usageBusy = getStore().usageInflight.has(account.id)
-  const usageStarting = getStore().usageStarting.has(account.id)
+  const store = getStore()
+  const task = store.usageTasks.get(account.id)
+  const usageStarting = store.usageStarting.has(account.id)
+  const isRunning = usageStarting || task?.status === 'running'
+  const isQueued = !isRunning && task?.status === 'queued'
   const canUsage = supportsUsage(account)
+  const hasFailure = canUsage && !isRunning && !isQueued && (
+    task?.status === 'timeout'
+    || task?.status === 'failed'
+    || task?.status === 'config_changed'
+    || Boolean(usageFailureStatusOf(account))
+  )
+
+  const handleUsageClick = () => {
+    if (isRunning || isQueued) {
+      if (!usageStarting) void cancelUsageQuery(account.id)
+      return
+    }
+    void queryUsageOnce(account.id)
+  }
 
   return (
     <div className='acct-actions'>
+      <DesktopLaunchButton account={account} />
       {canUsage ? (
-        <Button variant='outline' size='xs' disabled={usageStarting}
-          title={usageBusy ? t('停止旧查询，按当前配置重新查询余额') : t('查询该账号剩余余额（读数显示在余额列）')}
-          onClick={() => void queryUsageOnce(account.id)}>{usageStarting ? t('启动中…') : usageBusy ? t('重查') : t('余额')}</Button>
+        <Button
+          variant='outline'
+          size='xs'
+          disabled={usageStarting}
+          className={cn(
+            'uq-act-usage',
+            isRunning && 'is-running',
+            isQueued && 'is-queued',
+            hasFailure && 'is-retry',
+          )}
+          title={
+            usageStarting
+              ? t('正在启动余额查询…')
+              : isRunning
+                ? t('正在查询余额，点击可取消本次查询')
+                : isQueued
+                  ? t('排队等待查询，点击可移出队列')
+                  : hasFailure
+                    ? t('上次查询未成功，点击重新查询余额')
+                    : t('查询该账号剩余余额（读数显示在余额列）')
+          }
+          onClick={handleUsageClick}
+        >
+          {isRunning ? (
+            <>
+              <span className='uq-idle-label inline-flex items-center gap-1'>
+                <Spinner className='size-3' />
+                <span>{usageStarting ? t('启动中') : t('查询中')}</span>
+              </span>
+              <span className='uq-hover-label'>
+                <CloseSmallIcon size={10.5} />
+                <span>{t('取消')}</span>
+              </span>
+            </>
+          ) : isQueued ? (
+            <>
+              <span className='uq-idle-label inline-flex items-center gap-1'>
+                <ClockSmallIcon size={10.5} />
+                <span>{t('排队中')}</span>
+              </span>
+              <span className='uq-hover-label'>
+                <CloseSmallIcon size={10.5} />
+                <span>{t('取消')}</span>
+              </span>
+            </>
+          ) : hasFailure ? (
+            <span>{t('重查')}</span>
+          ) : (
+            <span>{t('余额')}</span>
+          )}
+        </Button>
       ) : null}
       <Button variant='outline' size='xs' title={t('备注名 / 启用 / 代理')}
         onClick={() => openSettingsDialog(account.id)}>{t('设置')}</Button>
@@ -1561,13 +1727,11 @@ export function ActionsCell({ account, atFront }: { account: AccountRecord; atFr
  * 顺序（不改启用状态），排在它之后；「并发上限」是账号属性（标签里带当前值）；
  * 「删除账号」同样最重，排在最后并加一条分隔线。首尾两项都标 danger：它们会立刻改变
  * 转发可用性。
- * 「刷新 Token」按 `hasRefreshToken` 决定（桌面端账号的记录里不落 refreshToken，
- * 所以这一项对它不出现 —— 手动刷新走的是「不过期就原样返回」的路径）。
  */
 export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront: boolean }) {
   const [open, setOpen] = React.useState(false)
   const enabled = isEnabled(account)
-  const sortActive = groupSortRules(providerOf(account)).some(rule => rule.on)
+  const sortActive = activeGroupSortRules(providerOf(account), groupSortRules(providerOf(account))).length > 0
   const maxConcurrent = Number(account.maxConcurrent) || 0
   const itemClass = 'w-full justify-start px-2 font-normal'
   const dangerClass = `${itemClass} text-destructive hover:text-destructive`
@@ -1577,8 +1741,15 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
       <PopoverTrigger render={<Button variant='outline' size='xs' title={t('更多操作')} />}>⋯</PopoverTrigger>
       <PopoverContent align='end' sideOffset={4} className='w-[172px] p-1.5'>
         <div className='flex flex-col gap-0.5'>
-          {getStore().usageInflight.has(account.id) ? <Button variant='ghost' size='sm' className={itemClass}
-            onClick={() => { setOpen(false); void cancelUsageQuery(account.id) }}>{t('取消余额查询')}</Button> : null}
+          {usageTaskPending(getStore().usageTasks.get(account.id)) ? (
+            <>
+              <Button variant='ghost' size='sm' className={itemClass}
+                onClick={() => { setOpen(false); void cancelUsageQuery(account.id) }}>{t('取消余额查询')}</Button>
+              <Button variant='ghost' size='sm' className={itemClass}
+                title={t('停止旧查询，按当前配置重新查询余额')}
+                onClick={() => { setOpen(false); void queryUsageOnce(account.id) }}>{t('中断并重新查询')}</Button>
+            </>
+          ) : null}
           <Button variant='ghost' size='sm' className={dangerClass}
             onClick={() => { setOpen(false); void setAccountEnabled(account.id, !enabled) }}>
             {enabled ? t('禁用') : t('启用')}
@@ -1593,13 +1764,10 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
             onClick={() => { setOpen(false); openSettingsDialog(account.id) }}>
             {t('并发上限：{value}', { value: maxConcurrent > 0 ? maxConcurrent : t('不限') })}
           </Button>
-          {supportsTokenRefresh(account) ? (
-            <Button variant='ghost' size='sm' className={itemClass} disabled={account.needsRelogin === true}
-              title={account.needsRelogin ? accountReloginText(account) : undefined}
-              onClick={() => { setOpen(false); shared().wbApp?.runAccountAction?.('refresh', account.id) }}>
-              {t('刷新 Token')}
-            </Button>
-          ) : null}
+          <Button variant='ghost' size='sm' className={itemClass}
+            onClick={() => { setOpen(false); shared().wbApp?.runAccountAction?.('refresh', account.id) }}>
+            {t('刷新 Token')}
+          </Button>
           <Button variant='ghost' size='sm' className={itemClass}
             title={t('将这个账号及其登录凭证保存为单独的 JSON 文件')}
             onClick={() => { setOpen(false); void exportAccountFiles({ id: account.id }) }}>
@@ -1631,12 +1799,13 @@ export function MoreMenu({ account, atFront }: { account: AccountRecord; atFront
  * 各列的对齐类（ta-*）由 syncStaticHead 统一贴（它按用户配置给），所以这里不写 ——
  * 写了反而会与它的结果打架。数据行相反：完全按 visibleColumns() 逐列渲染。
  */
-export function TableHead({ namesHidden, allPicked, somePicked, disabled, onToggleAll }: {
+export function TableHead({ namesHidden, allPicked, somePicked, disabled, onToggleAll, selectionLabel }: {
   namesHidden: boolean
   allPicked: boolean
   somePicked: boolean
   disabled: boolean
   onToggleAll: (picked: boolean) => void
+  selectionLabel?: string
 }) {
   const grip = <span className='col-grip' title={t('拖动调整列宽（双击还原）')} />
   return (
@@ -1645,8 +1814,8 @@ export function TableHead({ namesHidden, allPicked, somePicked, disabled, onTogg
         <UiTableHead className='cell-pick' data-col='pick'>
           {/* 表头这颗「全选」与批量栏那颗是**同一个选择**（表头入口是表格化之后补的） */}
           <Checkbox id='acct-select-all' checked={allPicked} indeterminate={!allPicked && somePicked}
-            disabled={disabled} aria-label={t('全选当前筛选结果')}
-            title={t('全选 / 取消全选当前筛选结果（与批量栏同一个选择）')}
+            disabled={disabled} aria-label={selectionLabel || t('选择本页账号')}
+            title={selectionLabel || t('选择本页账号')}
             onCheckedChange={next => onToggleAll(next)} />
         </UiTableHead>
         <UiTableHead className='cell-order' data-col='order'>

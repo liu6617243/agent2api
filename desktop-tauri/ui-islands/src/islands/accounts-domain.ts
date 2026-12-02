@@ -33,14 +33,16 @@
  * （模型测试的候选清单、⋯ 菜单的「已在第一位」判定）。
  */
 
+import type { AccountListGroup } from '../../../ui-shared/accounts-list'
 import { shared, formatTime, type AccountRecord, type AccountsSnapshot, type AccountSorting, type GroupSortRule, type LimiterRule, type RateLimitInfo, type TokenReading, type UsageEntry } from './accounts-shared'
 import { providerFeatures, type ProviderFeatures } from './accounts-features'
 import { t } from '../i18n'
-import { limiterHit } from './accounts-limiter-model'
+import { limiterHit, limiterStatesOf } from './accounts-limiter-model'
 import { accountReloginText } from './accounts-authorization'
-import { creditExpiryOfUsage, creditExpiryBatchOfUsage, type CreditExpiryBatch } from '../../../ui-shared/usage-readings'
+import { creditExpiryBatchOfUsage, type CreditExpiryBatch } from '../../../ui-shared/usage-readings'
 import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-shared/account-upstream-state'
-import { accountSortBalanceOf, balanceSortStateOf, comparableBalance } from '../../../ui-shared/account-sorting'
+import { accountSortBalanceOf, balanceSortStateOf, comparableBalance, creditExpiryReadingOf, hasCreditExpiryReading } from '../../../ui-shared/account-sorting'
+export { hasCreditExpiryReading }
 
 // 能力表与插件申报的读取在 accounts-features.ts（那边的模块头说明了查询顺序）。
 // 这里转出去，是因为域层的既有调用点（`providerFeatures` 被 app.js / report.js /
@@ -708,7 +710,7 @@ export function supportsCreditDetail(account: AccountRecord | null | undefined):
  * 与 `creditRowsOf` 的展示判据同源。
  */
 export function creditExpiryOf(entry: UsageEntry, now = Date.now()): number | null {
-  return creditExpiryOfUsage(entry, now)
+  return creditExpiryReadingOf(entry, now)
 }
 
 /**
@@ -897,6 +899,10 @@ export function isLimitedNow(
   entry?: UsageEntry,
   tokenReadings?: TokenReading[],
 ): boolean {
+  if (typeof account?.listLimited === 'boolean') {
+    const states = limiterStatesOf(account)
+    if (!states || !Array.isArray(account.limiterGroups)) return account.listLimited
+  }
   return isRateLimited(account)
     || balanceBlockedOf(account, entry)
     || tokenBlockedOf(account, tokenReadings)
@@ -1050,6 +1056,7 @@ export function defaultGroupSortRules(provider: string): GroupSortRule[] {
 }
 
 export type AccountGroup = {
+  summary?: AccountListGroup
   /** 这一组的家（provider id） */
   provider: string
   /** 家名（后端注册表的 label，取不到回落 id） */
@@ -1221,7 +1228,7 @@ export function formatResetText(resetAt: unknown): string {
   const time = Number(resetAt)
   if (!Number.isFinite(time) || time <= 0 || time <= Date.now()) return RESET_UNKNOWN
   const date = new Date(time)
-  const clock = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const clock = date.toLocaleTimeString(typeof document === 'undefined' ? undefined : document.documentElement.lang || undefined, { hour: '2-digit', minute: '2-digit', hour12: false })
   // 按自然日求差而不是按 24 小时：今晚 23:50 到明天 00:10 只差 20 分钟，但用户嘴里
   // 它就是「明天」，按毫秒差算会显示成「今天」，与直觉相反
   const days = Math.round((startOfDay(date) - startOfDay(new Date())) / 86400e3)

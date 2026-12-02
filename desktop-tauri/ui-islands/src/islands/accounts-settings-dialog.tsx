@@ -46,31 +46,10 @@ function labelOf(account: AccountLike | null | undefined): string {
   return displayNameOf(account) || account?.id || ''
 }
 
-/**
- * cookie 草稿 → 要不要提交。
- *
- * 「留空 = 不修改」是这个输入框的契约（原值不回显，见后端 `hasSessionCookie`）：
- * 把空当作清除的话，用户每次保存别的设置都会顺手删掉配好的 cookie。所以这里
- * 只把**真的填了东西**当成改动，清除交给那个显式按钮。
- *
- * 尾部的分号也剥掉再判：用户常整段粘 `a=1; b=2;`，只剩分号时后端压平后是空串
- * —— 那会被解释成「清除」，成了一次意图外的撤销，还让回读校验判成「未确认」。
- */
 function cookieDraftValue(raw: string): string {
   return raw.trim().replace(/;+$/, '').trim()
 }
 
-/**
- * 票根草稿 → 要不要提交。规则与 cookie 那条同形（留空 = 不修改），但要先抠出
- * **纯值**再判空：用户可能整行粘 `SSOTGC=…; Path=/; Domain=…`，也可能只粘值。
- *
- * ── 为什么这里也要做一次归一 ────────────────────────────────
- * 后端写入侧的 `normalize_tgc` 会把「只剩 `SSOTGC=` 没有值」归一成空串 = **清除**。
- * 若前端把这种半截文本当成「填了东西」提交，回读校验（`accountPatchConfirmed`）
- * 会看到 `hasSsoTgc === false` 而补丁值非空，判成「结果未确认」—— 用户看到的
- * 是一句莫名其妙的错误，而实际发生的是删掉了他配好的票根。所以这里只做**判空
- * 需要的那一步**（与后端同口径的两条分支），归一后的值原样当补丁发出去。
- */
 function tgcDraftValue(raw: string): string {
   const flat = raw.trim().replace(/;+$/, '').trim()
   if (!flat) return ''
@@ -79,27 +58,13 @@ function tgcDraftValue(raw: string): string {
   return (tail.split(/[;\s]/)[0] || '').trim()
 }
 
-/**
- * 这个值**像不像**一条 `SSOTGC` 票根。判据与两处后端逐条同口径
- * （网关 `codearts_accounts::looks_like_tgc`、插件 `credentials::looks_like_tgc`）：
- * 以 `TGTX` 开头、以 `-sso` 结尾、长度 ≥ 16
- * （实测形状 `TGTX--F1840439038-8498999-<64 hex>-sso`，约 100 字符）。
- *
- * ── 为什么前端要提前判一次（2026-11-09 用户实测踩到）───────
- * 票根在 `auth.huaweicloud.com` 域（`Path=/authui/`），而「网页会话 cookie」那一条
- * 在 `codearts.huaweicloud.com` 域 —— 两个域，所以**从门户复制的整条 cookie 串里
- * 根本没有 `SSOTGC`**。用户按旧提示把整串贴进来，旧逻辑取第一个 `k=v` 就落盘，
- * 界面显示「已配置」，插件拿它换票永远失败。后端现在会 400 拒掉，但等到点保存
- * 才报错太晚、也太难懂 —— 这里在提交前就挡住，用同一句人话告诉他去哪个域拿什么。
- */
 function looksLikeTgc(value: string): boolean {
   return value.length >= 16 && value.startsWith('TGTX') && value.endsWith('-sso')
 }
 
-export function AccountSettingsDialog({ id, onClose, initialAccount, initialPane = 'basic', routeContext }: {
+export function AccountSettingsDialog({ id, onClose, initialAccount, routeContext }: {
   id: string; onClose: () => void
   initialAccount?: AccountRecord
-  initialPane?: PaneId
   routeContext?: React.ReactNode
 }) {
   const [account, setAccount] = React.useState(() => initialAccount || findAccount(id))
@@ -109,8 +74,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, initialPane
   /** 账号级自定义 User-Agent 草稿（空串 = 用该家自己的默认值） */
   const [userAgent, setUserAgent] = React.useState(account?.userAgent || '')
   const uaPresets = useUserAgentPresets()
-  // 会话式家由插件自己拼出站头，网关覆盖不到 —— 整段不渲染
-  const uaEditable = userAgentEditable(providerOf(account || { id }))
+  const uaEditable = account?.userAgentOverridable ?? userAgentEditable(providerOf(account || { id }))
   const [proxyDraft, setProxyDraft] = React.useState<ProxyDraft>(() => draftOfProxy(account?.proxy))
   const [balanceToken, setBalanceToken] = React.useState('')
   // Qoder 的**网页会话 cookie** 草稿（只有两家 Qoder 有这一项；别家恒为空串，
@@ -152,7 +116,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, initialPane
   // 「限制器」段的草稿（余额 / Token 规则列表）：与查询设置同一 gating
   const [limiterDraft, setLimiterDraft] = React.useState<LimiterGroup[]>(() => limiterDraftOf(account))
   // 分组导航的当前页（弹窗按账号 id 挂载，切账号自然回到「基本」）
-  const [pane, setPane] = React.useState<PaneId>(initialPane)
+  const [pane, setPane] = React.useState<PaneId>('basic')
   // 并发上限草稿（原列表 ⋯ 菜单的 conc-dialog 迁入「基本」分组）：0~999，0 = 不限
   const [concDraft, setConcDraft] = React.useState(() => String(Number(account?.maxConcurrent) || 0))
   const [confirming, setConfirming] = React.useState(false)
@@ -660,7 +624,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, initialPane
       const nextUserAgent = userAgent.trim()
       const saved = await updateAccountConfirmed(id, {
         ...(nextName !== target.name ? { name: nextName } : {}),
-        ...(nextUserAgent !== (target.userAgent || '').trim() ? { userAgent: nextUserAgent } : {}),
+        ...(uaEditable && nextUserAgent !== (target.userAgent || '').trim() ? { userAgent: nextUserAgent } : {}),
         enabled,
         allowRouteSkip,
         proxy,
@@ -806,7 +770,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, initialPane
                 </span>
               </div>
               <div ref={paneScroll} className='acct-dlg-scroll' aria-busy={busy}>
-                <div className='acct-dlg-pane' inert={interactionBusy ? true : undefined}>
+                <div className='acct-dlg-pane' inert={busy || confirming ? true : undefined}>
                   {pane === 'basic' ? (
                     <>
                       <SettingGroup title={t('账号信息')}>

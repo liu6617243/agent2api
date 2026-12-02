@@ -46,7 +46,10 @@ function Navigation() {
     {groups.length ? groups.map((group, index) => <React.Fragment key={`${group.label}-${index}`}>
       <SidebarGroupLabel className='nav-group-label'>{host().wbSidebarLayout?.groupLabel(group.label) || group.label}</SidebarGroupLabel>
       {group.items.map(menu => {
-        const badgeId = menu.key === 'requests' ? 'nav-count-requests' : menu.key === 'logs' ? 'nav-count-logs' : menu.key === 'settings' ? 'nav-count-update' : ''
+        const badgeId = menu.key === 'requests' ? 'nav-count-requests'
+          : menu.key === 'logs' ? 'nav-count-logs'
+          : menu.key === 'plugins' ? 'nav-count-plugins'
+          : menu.key === 'settings' ? 'nav-count-update' : ''
         return <NavItem key={menu.key} className={`nav-item ${page === menu.key ? 'active' : ''}`} active={page === menu.key}
           data-page={menu.key} data-icon={menu.icon} icon={<Icon name={menu.icon} />}
           trailing={badgeId ? <Badge id={badgeId} variant='destructive' shape='tag' className='count min-w-5 px-1.5 py-0 text-[10.5px]' style={{ display: 'none' }}>{menu.key === 'settings' ? t('新') : '0'}</Badge> : undefined}>
@@ -121,12 +124,10 @@ function Frame() {
         {/* 页面挂载点：**这份数组就是「有哪些页」的事实来源**，与
             `sidebar-layout.js` 的 MENUS、`app.js` 的 PAGES 必须逐字一致
             （三处都少一个，页签就点出一个空 section —— 岛找不到挂载点会静默
-            不渲染，界面上看起来「点了没反应」）。`memory` / `skills-hub` /
-            `webdav-sync` 排在 `routing` 前只是沿用初版位置：三者都已经不走转发
-            链路（记忆只暴露 `/mcp/memory`，技能仓库只读写本机 `skills/` 目录，
-            WebDAV 同步只跟远端对账），这个顺序没有数据流含义，别照它去推断
-            处理顺序。 */}
-        {['assistant', 'overview', 'accounts', 'checkin', 'memory', 'skills-hub', 'webdav-sync', 'routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs', 'logs', 'tasks', 'requests', 'plugins', 'settings'].map(key =>
+            不渲染，界面上看起来「点了没反应」）。
+            顺序按侧边栏实际分组：转发链路 → 资源库（memory / skills-hub /
+            webdav-sync）→ 其它。`scheduled` 是上游 v3.6 新增的定时任务页。 */}
+        {['assistant', 'overview', 'accounts', 'checkin', 'routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs', 'requests', 'logs', 'scheduled', 'tasks', 'memory', 'skills-hub', 'webdav-sync', 'plugins', 'settings'].map(key =>
           <section key={key} className={`page${page === key ? ' active' : ''}`} data-page={key} />)}
         <section className={`page${page.startsWith('plugin:') ? ' active' : ''}`} data-page='__plugin__' id='plugin-page-host' />
       </div></div>

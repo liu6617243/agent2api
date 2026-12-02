@@ -38,7 +38,12 @@ fn connection(proxy: &Value) -> Value {
         let all = proxy.get("all").and_then(Value::as_bool) != Some(false);
         let ids = proxy.get("proxyIds").and_then(Value::as_array);
         let candidates: Vec<_> = proxy_pool::raw_items().into_iter().filter(|item| {
-            proxy_pool::is_enabled(item) && (all || ids.is_some_and(|ids| ids.iter().any(|id| Some(id) == item.get("id"))))
+            proxy_pool::is_enabled(item)
+                && (if all {
+                    crate::server::core::proxy_rotate::entry_ready(item).is_ok()
+                } else {
+                    ids.is_some_and(|ids| ids.iter().any(|id| Some(id) == item.get("id")))
+                })
         }).map(|item| connection(&json!({ "source": "pool", "proxyId": item["id"] }))).collect();
         return json!({ "source": "rotate", "candidates": candidates });
     }
@@ -88,9 +93,12 @@ pub(super) fn of(record: &StoredAccount) -> QueryConfig {
         "reading": reading,
         "proxy": connection(&proxy),
         "proxyConfig": proxy.as_object().map(|fields| select(fields, &["source", "proxyId", "proxyIds", "all", "listenerUid"])),
-        "userAgent": record.get("userAgent"),
+        "userAgent": crate::server::core::user_agent::override_value(
+            &record.provider(), record.get("userAgent").and_then(Value::as_str).unwrap_or(""),
+        ),
         "timeoutSeconds": crate::server::core::usage_records::query_timeout_of(record.get("usageQuery")),
         "retries": crate::server::core::usage_records::query_retries_of(record.get("usageQuery")),
+        "accountOriginGrant": crate::server::core::plugin_host::wasm::account_origin::grant_configuration(&record.provider()),
     }));
     QueryConfig { fingerprint, reading_key }
 }
