@@ -57,13 +57,13 @@ pub fn for_detection(def: &ClientDef, detection: &paths::Detection) -> ResourceP
             // 接入页把它画成「可接入」，用户点下去必然失败。这与老代码
             // `dsh::config_path(def).ok()` 的语义一致。
             let target = paths::dsh_shallow();
-            let mcp = target
+            let shallow_path = target
                 .error
                 .is_none()
                 .then(|| target.resource_path.clone())
-            let mcp = (!detection.unsupported)
-                .then(|| detection.resource_path.clone())
-                .flatten()
+                .flatten();
+            let mcp = shallow_path
+                .or_else(|| (!detection.unsupported).then(|| detection.resource_path.clone()).flatten())
                 .map(|path| (path, ConfigFormat::Yaml, Vec::new()));
             ResourcePaths { prompt: None, skills: vec![dsh_home.join("skills"), dir("DSH_AGENTS_HOME", home.join(".agents")).join("skills")],
                 mcp,

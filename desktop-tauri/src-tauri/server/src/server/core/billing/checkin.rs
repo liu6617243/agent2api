@@ -209,11 +209,10 @@ pub fn resolve_checkin_targets(
         }
         return Ok((vec![found.as_ref().clone()], 0));
     }
-    // 批量签到读的是 `listAccounts()`（全部账号，含停用与缺插件的家），
-    // 与签到中心的 `listVisibleAccounts()` 不同 —— 那是「目录里没有这家，
+    // 批量签到读的是 routing snapshot 里的**全部账号**（含停用与缺插件的家），
+    // 与签到中心的「可见账号」不同 —— 那是「目录里没有这家，
     // 统一签到却去签它」的分叉点。资格判定（`supports_checkin`）必须把
     // 没有执行体的家挡在外面（2026-11-22 qoder 事故）。
-    let available: Vec<Value> = all.into_iter().filter(is_available).collect();
     let available: Vec<&Value> = snapshot
         .public_accounts
         .iter()

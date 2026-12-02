@@ -1527,6 +1527,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: None,
+            credit_expires_at: no_credit(),
             sticky_beats_order: true,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
@@ -1560,6 +1561,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: Some("a2"),
+            credit_expires_at: no_credit(),
             sticky_beats_order: false,
         };
         let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &demoted_meta);

@@ -403,9 +403,8 @@ pub async fn install_info(State(state): State<ServerState>, headers: HeaderMap, 
         // 的名单（`spec()` 里那 18 个才是唯一事实）。
         tool_services::MEMORY_SERVICE_ID => tool_services::memory_tool_names(),
         tool_services::VISION_SERVICE_ID => vec!["image_analyze".to_string()],
-        _ => Vec::new(),
         tool_services::PLUGIN_BUILDER_SERVICE_ID => Vec::new(),
-        _ => vec!["image_analyze"],
+        _ => vec!["image_analyze".to_string()],
     };
     let mut value = json!({
         "base_url": base,

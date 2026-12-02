@@ -115,7 +115,7 @@ pub const LISTED_SERVICE_IDS: [&str; 3] = [
 ///
 /// 配置归一化要遍历它 —— 记忆的超时与开关仍存在 `toolServices` 里，
 /// 漏掉它会让旧配置在每次读取时被「补齐」逻辑忽略。
-pub const SERVICE_IDS: [&str; 4] = [
+pub const SERVICE_IDS: [&str; 5] = [
     WEB_SEARCH_SERVICE_ID,
     VISION_SERVICE_ID,
     IMAGE_GENERATION_SERVICE_ID,
@@ -167,7 +167,7 @@ pub const VISION_PACKAGE: &str = VISION_SERVICE_NAME;
 pub const WEB_SEARCH_VERSION: &str = WEB_SEARCH_SKILL_VERSION;
 pub const VISION_VERSION: &str = VISION_SERVICE_VERSION;
 
-pub const CAPABILITY_COUNTS: [(&str, u32); 3] = [
+pub const CAPABILITY_COUNTS: [(&str, u32); 4] = [
     (WEB_SEARCH_SERVICE_ID, 2),
     (VISION_SERVICE_ID, 1),
     (MEMORY_SERVICE_ID, 17),

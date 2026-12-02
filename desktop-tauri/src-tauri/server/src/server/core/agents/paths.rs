@@ -314,7 +314,7 @@ fn shallow_cache() -> &'static ShallowCache {
 }
 
 fn config_path_uncached(def: &ClientDef) -> PathBuf {
-    let override_path = preferences().ok().and_then(|mut items| items.paths.remove(def.id));
+    let override_path = load_preferences().ok().and_then(|mut items| items.paths.remove(def.id));
     // DSH 的路径不来自 `candidates()`：它要扫 `~/.dsh/profiles/*` 才能定出
     // 当前 profile 的补丁文件。走 [`dsh_shallow`]，语义与 `detect(def).path`
     // 完全一致，省掉的是 `find_binary` 那 4.4 万次 stat。

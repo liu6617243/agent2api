@@ -554,6 +554,13 @@ fn plan_parallel_candidates_sync(
     } else {
         (None, None)
     };
+    // 积分到期快照：只在本策略下取（一次加锁 + 整表克隆，其余策略用不上），
+    // 两次 `plan_route` 共用同一份 —— 中途重排只该换轮转起点，不该换到期事实。
+    let credit_expires_at = if settings.strategy == config::RouteStrategy::Credit {
+        crate::server::core::account_order::credit_expiries_at(now)
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut plan = routing::plan_route(
         &accounts,
         keys,
@@ -569,6 +576,7 @@ fn plan_parallel_candidates_sync(
             cursor,
             provider_cursors: provider_cursors.as_ref(),
             sticky_account: snap.sticky_hit.as_deref(),
+            credit_expires_at: &credit_expires_at,
             sticky_beats_order: settings.priority.sticky_beats_order(),
         },
     );
@@ -594,6 +602,7 @@ fn plan_parallel_candidates_sync(
                 cursor,
                 provider_cursors: provider_cursors.as_ref(),
                 sticky_account: snap.sticky_hit.as_deref(),
+                credit_expires_at: &credit_expires_at,
                 sticky_beats_order: settings.priority.sticky_beats_order(),
             },
         );

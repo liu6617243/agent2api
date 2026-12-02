@@ -712,8 +712,7 @@ pub async fn messages_endpoint(
                 return sse_response(status, transformed);
             }
             let mut collector = anthropic::AnthropicCollector::new();
-            let received = collect_stream(source, &mut |chunk| collector.push(chunk)).await;
-            collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
+            let received = collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
             collector.finish();
             let body = collector.into_response(&model);
             // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
