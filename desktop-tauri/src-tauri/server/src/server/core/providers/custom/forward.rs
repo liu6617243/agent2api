@@ -1,12 +1,14 @@
 //! 自定义上游的发送入口。相同协议交给原生分支，其他请求使用 Chat 转换链。
 //! 账号选路、重试与冷却由 provider_loop 持有；发送分支持有流式连接直至结束。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use crate::server::core::protocol::native::WireProtocol;
 
 mod native;
+mod errors;
 mod translate;
 use translate::ProtocolTranslateStream;
 
@@ -59,10 +61,9 @@ pub(crate) async fn forward(
     let provider = custom_providers::get(provider_id).ok_or_else(|| {
         GatewayError::with_status(503, format!("自定义提供商不存在: {}", provider_id.trim()))
     })?;
-    let protocol = provider
-        .get("protocol")
-        .and_then(Value::as_str)
-        .unwrap_or(custom_providers::PROTOCOL_CHAT_COMPLETIONS);
+    let requested_model = route_model.or_else(|| body.get("model").and_then(Value::as_str));
+    let protocol_owned = custom_providers::effective_protocol_of_provider(&provider, requested_model);
+    let protocol = protocol_owned.as_str();
     // ── 协议分派（见模块头）────────────────────────────────────
     // 配置校验只放行三种协议，未知值仍 400 兜底 —— 明确的一句比「上游报了
     // 一个看不懂的错」有用得多。
@@ -80,6 +81,7 @@ pub(crate) async fn forward(
             ));
         }
     };
+    telemetry.note_upstream_protocol(protocol);
     if account_id.trim().is_empty() {
         return Err(GatewayError::with_status(
             503,
@@ -120,12 +122,15 @@ pub(crate) async fn forward(
     // 最终地址之后**再过一次读侧迁移（提供商层已在 `custom_providers::item_of`
     // 过了一遍，账号覆盖项只在这里能碰到）。
     let base_url = custom_providers::migrate_base_url(&base_url, quirks.emulate_opencode);
+    let compatible_body = strip_assistant_reasoning(body, &provider, protocol);
+    let body = compatible_body.as_ref();
+    let user_agent = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
     if let Some(native_protocol) = native_protocol {
         if WireProtocol::from_provider(protocol) != Some(native_protocol) {
             return Err(GatewayError::with_status(409, "提供商协议在转发前发生变化，请重试；未发送错误协议的请求"));
         }
         return native::forward(
-            native_protocol, provider_id, account_id, &credential.api_key, &credential.user_agent,
+            native_protocol, provider_id, account_id, &credential.api_key, user_agent,
             &base_url, &quirks, body, route_model, client_headers, proxy, stream, telemetry, slot, connections,
         ).await;
     }
@@ -135,7 +140,7 @@ pub(crate) async fn forward(
             provider_id,
             account_id,
             &credential.api_key,
-            &credential.user_agent,
+            user_agent,
             &base_url,
             &quirks,
             body,
@@ -216,17 +221,18 @@ pub(crate) async fn forward(
     }
     quirks.apply_emulation_headers(&mut headers, api_key, &outbound, &base_url);
     quirks.apply_to(&mut headers);
-    // 账号级自定义 User-Agent 放在**最后**：伪装头与用户手写的静态头都可能
-    // 写了 UA（`quirks.headers` 里就有），而账号设置里填的值是用户对**这一条
-    // 账号**的最新意图，优先级最高。大小写不敏感地摘掉同名头再追加，避免留下
-    // 两个 `user-agent` 让上游取哪个变成实现细节。
-    apply_user_agent_override(&mut headers, &credential.user_agent);
+    // 只有提供商允许的账号覆盖才在配套请求头之后生效。
+    apply_user_agent_override(&mut headers, user_agent);
 
+    let outbound_model = outbound
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     logging::verbose(
         "[CustomProvider]",
         &format!(
             "POST {url} model={} stream={stream} account={account_id} 出口={}{}",
-            if requested.is_empty() { "(默认)" } else { &requested },
+            if outbound_model.is_empty() { "(默认)" } else { outbound_model },
             describe_proxy(proxy.as_ref()),
             if quirks.emulate_opencode { " 伪装=opencode" } else { "" },
         ),
@@ -246,20 +252,9 @@ pub(crate) async fn forward(
     // ── 响应：2xx 打包 outcome；非 2xx 分类（见模块头）────────────────
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        // Retry-After 要在读 body **之前**取（read_upstream_error 会吃掉响应）
-        let retry_after = response
-            .headers()
-            .get("retry-after")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string);
+        let headers = response.headers().clone();
         let detail = read_upstream_error(response, telemetry.capture().as_deref()).await;
-        return Err(classify_custom_error(
-            status,
-            &detail.message,
-            retry_after.as_deref(),
-        ));
+        return Err(errors::from_detail(status, &detail, &headers));
     }
 
     if stream {
@@ -424,12 +419,8 @@ impl ProviderQuirks {
     }
 }
 
-/// 账号级自定义 User-Agent 的落地：摘掉同名头（不区分大小写）再追加一条。
-///
-/// 位置固定在各协议的「头已拼完」之后 —— 伪装头（OpenCode 两个面）与用户
-/// 手写在提供商记录上的静态头都可能带 UA，而账号设置里填的值是用户对**这一条
-/// 账号**的最新意图，优先级最高。留两条同名头会让上游取哪个变成实现细节。
-/// 值在落库时已校验（无控制字符、能转成合法头值），这里不做二次兜底。
+/// 已经过提供商策略过滤的账号 User-Agent，在配套头拼好后覆盖同名头。
+/// 值在落库时完成校验；空串保留默认身份，不产生重复请求头。
 fn apply_user_agent_override(headers: &mut Vec<(String, String)>, user_agent: &str) {
     crate::server::core::user_agent::apply(headers, user_agent);
 }
@@ -509,7 +500,8 @@ async fn forward_translated(
             }
             quirks.apply_emulation_headers(&mut headers, api_key, &outbound_chat, base_url);
             quirks.apply_to(&mut headers);
-            apply_user_agent_override(&mut headers, user_agent);
+            apply_user_agent_override(&mut headers,
+                crate::server::core::user_agent::override_value(provider_id, user_agent));
             (url, headers, payload)
         }
         OutboundKind::Anthropic => {
@@ -558,7 +550,8 @@ async fn forward_translated(
             }
             quirks.apply_emulation_headers(&mut headers, api_key, &outbound_chat, base_url);
             quirks.apply_to(&mut headers);
-            apply_user_agent_override(&mut headers, user_agent);
+            apply_user_agent_override(&mut headers,
+                crate::server::core::user_agent::override_value(provider_id, user_agent));
             (url, headers, payload)
         }
     };
@@ -600,20 +593,9 @@ async fn forward_translated(
     // （message → msg → error.message → 前 500 字符兜底）两条都覆盖
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
-        // Retry-After 要在读 body **之前**取（read_upstream_error 会吃掉响应）
-        let retry_after = response
-            .headers()
-            .get("retry-after")
-            .and_then(|value| value.to_str().ok())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string);
+        let headers = response.headers().clone();
         let detail = read_upstream_error(response, telemetry.capture().as_deref()).await;
-        return Err(classify_custom_error(
-            status,
-            &detail.message,
-            retry_after.as_deref(),
-        ));
+        return Err(errors::from_detail(status, &detail, &headers));
     }
 
     // 上游字节流先过协议翻译（→ 标准 chat SSE），再交给既有消费层：
@@ -643,12 +625,32 @@ async fn forward_translated(
     }
 }
 
+fn strip_assistant_reasoning<'a>(body: &'a Value, provider: &Value, protocol: &str) -> Cow<'a, Value> {
+    if protocol != custom_providers::PROTOCOL_CHAT_COMPLETIONS
+        || provider.get("stripAssistantReasoning").and_then(Value::as_bool) != Some(true)
+        || !body.get("messages").and_then(Value::as_array).is_some_and(|messages| messages.iter().any(|message|
+            message["role"] == "assistant" && (message.get("reasoning_content").is_some() || message.get("reasoning").is_some()))) {
+        return Cow::Borrowed(body);
+    }
+    let mut outbound = body.clone();
+    if let Some(messages) = outbound.get_mut("messages").and_then(Value::as_array_mut) {
+        for message in messages.iter_mut().filter(|message| message["role"] == "assistant") {
+            if let Some(message) = message.as_object_mut() {
+                message.remove("reasoning_content");
+                message.remove("reasoning");
+            }
+        }
+    }
+    Cow::Owned(outbound)
+}
+
 /// 请求体改写：返回（要发出去的体, SSE/聚合回写参数）。
 ///
 /// ── 两道改写的细节（与内置家的对应关系）────────────────────────
 ///   - **模型名**：`custom_providers::wire_model_for` 一次解析出「上游真名 +
-///     思考等级」（两者同源，见那个函数的说明）。真名与请求名忽略大小写相同
-///     时**不复制**（零改写是常态）；不同才升级成副本；
+///     思考等级」（两者同源，见那个函数的说明）。仅当出站 `model` 与上游
+///     真名逐字节相同时不改写；只要大小写或别名不同就改写为清单中的精确
+///     模型 ID（OpenCode Go 等大小写敏感上游不认大小写不一致的请求名）；
 ///   - **思考等级**：绑定非空且不是关闭思考时，清理冲突的客户端思考参数，再
 ///     强制写入 `reasoning_effort`；后续协议转换只读取覆盖后的等级。
 ///     `off` / `none` 仍不注入关闭思考字段，与内置家共用判据。
@@ -669,10 +671,19 @@ fn rewrite_body(body: &Value, provider_id: &str, requested: &str) -> (Value, Opt
         return (outbound, None);
     }
     let (wire_model, reasoning) = custom_providers::wire_model_for(provider_id, requested);
-    if !wire_model.eq_ignore_ascii_case(requested) {
+    let current = outbound
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !wire_model.is_empty() && current != wire_model {
+        let reason = if wire_model.eq_ignore_ascii_case(requested) {
+            "按模型清单精确大小写改写模型名"
+        } else {
+            "按映射改写模型名"
+        };
         logging::verbose(
             "[CustomProvider]",
-            &format!("provider={provider_id} 按映射改写模型名 {requested} → {wire_model}"),
+            &format!("provider={provider_id} {reason} {current} → {wire_model}"),
         );
         if let Some(object) = outbound.as_object_mut() {
             object.insert("model".to_string(), Value::String(wire_model));
@@ -837,4 +848,41 @@ pub fn cooldown_model(provider_id: &str, requested: &str) -> String {
         return String::new();
     }
     custom_providers::wire_model_for(provider_id, requested).0
+}
+
+#[cfg(test)]
+mod reasoning_compat_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reasoning_compat_strips_only_assistant_history_fields() {
+        let body = json!({"model":"example","reasoning_effort":"high","metadata":{"session":"keep"},"messages":[
+            {"role":"user","content":"question","reasoning":"keep"},
+            {"role":"assistant","content":null,"reasoning_content":"private thought","reasoning":{"content":"thought"},
+                "tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"call-1","content":"result","reasoning":"keep"}
+        ]});
+        let result = strip_assistant_reasoning(&body, &json!({"stripAssistantReasoning":true}), "chat_completions");
+        let mut expected = body.clone();
+        expected["messages"][1].as_object_mut().unwrap().remove("reasoning_content");
+        expected["messages"][1].as_object_mut().unwrap().remove("reasoning");
+        assert_eq!(result.as_ref(), &expected);
+        assert!(body["messages"][1].get("reasoning_content").is_some());
+    }
+
+    #[test]
+    fn reasoning_compat_is_explicit_and_chat_only() {
+        let body = json!({"messages":[{"role":"assistant","reasoning_content":"keep"}]});
+        for provider in [json!({}), json!({"stripAssistantReasoning":false}), json!({"stripAssistantReasoning":"true"})] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
+        }
+        let provider = json!({"stripAssistantReasoning":true});
+        for protocol in ["responses","anthropic"] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, protocol), Cow::Borrowed(_)));
+        }
+        for body in [Value::Null, json!({}), json!({"messages":[{"role":"assistant","content":"answer"}]})] {
+            assert!(matches!(strip_assistant_reasoning(&body, &provider, "chat_completions"), Cow::Borrowed(_)));
+        }
+    }
 }
