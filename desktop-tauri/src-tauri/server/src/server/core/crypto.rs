@@ -93,7 +93,7 @@ const ACCOUNT_KEY_ENV: &str = "AGENT2API_ACCOUNT_KEY";
 /// 其余实现（信封、算法、缓存）原样复用。
 #[derive(Clone, Copy)]
 pub enum SecretScope {
-    /// GitHub 令牌（`core::update::token`）。密钥文件名是历史事实，不许改
+    /// 历史 GitHub 令牌备份使用的密钥域；不再用于更新请求。
     UpdateToken,
     /// 账号表（`accounts`）。预留：支持 `AGENT2API_ACCOUNT_KEY` 兜底
     Accounts,
@@ -126,6 +126,12 @@ pub enum SecretScope {
     /// `memory::sync::sync_roots`）—— `config.json` 在记忆根目录上、不在包里，
     /// 这层隔离靠的是**打包范围**，不是排除名单。
     MemorySync,
+    /// 本机客户端恢复材料不能随账号密钥的云同步或恢复而失效。
+    DesktopLaunch,
+    /// 桌面连接远端的凭证不参与网关的备份和同步。
+    DesktopConnections,
+    /// 定时任务类插件的敏感表单字段与每任务专属加密仓库。
+    TaskPlugins,
 }
 
 impl SecretScope {
@@ -141,6 +147,9 @@ impl SecretScope {
             SecretScope::CodingSessions => "coding-sessions.key",
             SecretScope::PanelCaptcha => "panel-captcha.key",
             SecretScope::MemorySync => "memory-sync.key",
+            SecretScope::DesktopLaunch => "desktop-client.key",
+            SecretScope::DesktopConnections => "desktop-connections.key",
+            SecretScope::TaskPlugins => "task-plugins.key",
         }
     }
 
@@ -156,6 +165,9 @@ impl SecretScope {
             SecretScope::CodingSessions => "在 AI 助手的编程会话连接设置里重新输入密钥即可自愈",
             SecretScope::PanelCaptcha => "在机器人校验设置中重新保存 Turnstile 服务端密钥即可恢复",
             SecretScope::MemorySync => "在「记忆中枢 → 同步」里重新输入 WebDAV 密码即可自愈",
+            SecretScope::DesktopConnections => "请重新登录远端服务器",
+            SecretScope::DesktopLaunch => "本机凭证备份密钥缺失或不匹配，请保留备份并恢复原 desktop-client.key",
+            SecretScope::TaskPlugins => "在「定时任务」里重新填写密码或重新登录即可自愈",
         }
     }
 }
@@ -168,7 +180,9 @@ impl SecretScope {
 /// 又要是「进程内一次性初始化」的静态量。两个独立静态变量比一张 `HashMap`
 /// 更省：域是编译期已知的枚举，没有动态增删的场景。
 #[cfg(not(test))]
-fn cache_for(scope: SecretScope) -> &'static std::sync::Mutex<Option<[u8; KEY_LEN]>> {
+fn cache_slot(
+    scope: SecretScope,
+) -> &'static std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> {
     static UPDATE_TOKEN: std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> =
         std::sync::OnceLock::new();
     static ACCOUNTS: std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> =
@@ -181,13 +195,40 @@ fn cache_for(scope: SecretScope) -> &'static std::sync::Mutex<Option<[u8; KEY_LE
         std::sync::OnceLock::new();
     static MEMORY_SYNC: std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> =
         std::sync::OnceLock::new();
+    static DESKTOP_CONNECTIONS: std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> = std::sync::OnceLock::new();
+    static DESKTOP_LAUNCH: std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> =
+        std::sync::OnceLock::new();
+    static TASK_PLUGINS: std::sync::OnceLock<std::sync::Mutex<Option<[u8; KEY_LEN]>>> =
+        std::sync::OnceLock::new();
     match scope {
-        SecretScope::UpdateToken => UPDATE_TOKEN.get_or_init(|| std::sync::Mutex::new(None)),
-        SecretScope::Accounts => ACCOUNTS.get_or_init(|| std::sync::Mutex::new(None)),
-        SecretScope::CloudSync => CLOUD_SYNC.get_or_init(|| std::sync::Mutex::new(None)),
-        SecretScope::CodingSessions => CODING_SESSIONS.get_or_init(|| std::sync::Mutex::new(None)),
-        SecretScope::PanelCaptcha => PANEL_CAPTCHA.get_or_init(|| std::sync::Mutex::new(None)),
-        SecretScope::MemorySync => MEMORY_SYNC.get_or_init(|| std::sync::Mutex::new(None)),
+        SecretScope::UpdateToken => &UPDATE_TOKEN,
+        SecretScope::Accounts => &ACCOUNTS,
+        SecretScope::CloudSync => &CLOUD_SYNC,
+        SecretScope::CodingSessions => &CODING_SESSIONS,
+        SecretScope::PanelCaptcha => &PANEL_CAPTCHA,
+        SecretScope::MemorySync => &MEMORY_SYNC,
+        SecretScope::DesktopLaunch => &DESKTOP_LAUNCH,
+        SecretScope::DesktopConnections => &DESKTOP_CONNECTIONS,
+        SecretScope::TaskPlugins => &TASK_PLUGINS,
+    }
+}
+
+#[cfg(not(test))]
+fn cache_for(scope: SecretScope) -> &'static std::sync::Mutex<Option<[u8; KEY_LEN]>> {
+    cache_slot(scope).get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 最终短临界区只取已加载的密钥；不等待初始化/锁，不查环境、文件或生成密钥。
+/// 测试构建同样只读已选定的测试缓存，没有上下文时保守返回None。
+pub(crate) fn try_cached_key(scope: SecretScope) -> Option<[u8; KEY_LEN]> {
+    #[cfg(test)]
+    return crate::test_support::try_cached_key(scope.key_file());
+
+    #[cfg(not(test))]
+    {
+        let slot = cache_slot(scope).get()?;
+        let key = slot.try_lock().ok()?;
+        *key
     }
 }
 

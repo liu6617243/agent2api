@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { rpc } from "./wire.mjs"
 import { observeUsageResponse } from "./usage-policy.mjs"
 import { observeLoginRequest, loginNetworkError } from "./login-network.mjs"
+import { cachedCatalogResponse } from "./catalog.mjs"
 
 export const scope = new AsyncLocalStorage()
 
@@ -13,6 +14,24 @@ function headersOf(input, init) {
   const userAgent = scope.getStore()?.userAgent
   if (userAgent) headers.set("user-agent", userAgent)
   return Object.fromEntries(headers)
+}
+
+function responseHeaders(head) {
+  const headers = new Headers()
+  if (Array.isArray(head.headers_raw)) {
+    for (const entry of head.headers_raw) {
+      if (Array.isArray(entry) && entry.length >= 2 && entry[1] !== undefined && entry[1] !== null) {
+        headers.append(String(entry[0]), String(entry[1]))
+      }
+    }
+  } else if (head.headers && typeof head.headers === "object") {
+    for (const [name, value] of Object.entries(head.headers)) {
+      if (value !== undefined && value !== null) headers.append(name, String(value))
+    }
+  }
+  headers.delete("content-encoding")
+  headers.delete("content-length")
+  return headers
 }
 
 async function perform(input, init = {}) {
@@ -43,11 +62,15 @@ async function perform(input, init = {}) {
   let encoded
   if (body !== undefined && body !== null) encoded = Buffer.from(await new Response(body).arrayBuffer()).toString("base64")
   const at = new URL(url)
+  const requestHeaders = headersOf(input, init)
+  const cached = await cachedCatalogResponse(at, method, requestHeaders, context)
+  signal.throwIfAborted()
+  if (cached) return cached
   const loginExchange = observeLoginRequest(context, at, method)
   const trace = context.chat?.origin === at.origin && context.chat?.pathname === at.pathname ? context.chat.trace : undefined
   const id = randomUUID()
   signal.throwIfAborted()
-  const opening = rpc("script.http.open", { id, url, method, headers: headersOf(input, init), body: encoded, proxy: context.proxy ?? null, trace, provider: context.provider })
+  const opening = rpc("script.http.open", { id, url, method, headers: requestHeaders, body: encoded, proxy: context.proxy ?? null, trace, provider: context.provider })
   const cancelOpening = () => { void rpc("script.http.close", { id }).catch(() => {}) }
   signal.addEventListener("abort", cancelOpening, { once: true })
   context.resources?.add(id)
@@ -98,9 +121,7 @@ async function perform(input, init = {}) {
     },
     cancel() { close() },
   }, { highWaterMark: 0 })
-  const headers = new Headers(head.headers)
-  headers.delete("content-encoding")
-  headers.delete("content-length")
+  const headers = responseHeaders(head)
   const noBody = [101, 204, 205, 304].includes(head.status) || method.toUpperCase() === "HEAD"
   if (noBody) close()
   const response = new Response(noBody ? null : stream, { status: head.status, headers })
