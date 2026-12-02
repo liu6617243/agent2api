@@ -747,10 +747,19 @@ mod tests {
         m
     }
 
+    /// 原生包在本 fork 是**合法**的（上游 v3.6.2 起判停止支持，见
+    /// `support::NATIVE_PACKS_SUPPORTED`）。这条用例同时钉住两件事：
+    ///   · 原生清单能过校验（否则本 fork 装不上自己的插件包）；
+    ///   · 该判据由 fork 常量控制，不是一个散落的特例。
     #[test]
-    fn rejects_legacy_native_manifest() {
-        let err = validate_manifest(&manifest(1), 1).unwrap_err();
-        assert!(err.contains("旧原生提供商插件已停止支持"), "旧原生包应给出停用提示: {err}");
+    fn accepts_legacy_native_manifest_when_fork_keeps_native() {
+        let result = validate_manifest(&manifest(1), 1);
+        if super::super::support::NATIVE_PACKS_SUPPORTED {
+            assert!(result.is_ok(), "本 fork 保留原生通道，原生清单应通过校验: {result:?}");
+        } else {
+            let err = result.unwrap_err();
+            assert!(err.contains("旧原生提供商插件已停止支持"), "旧原生包应给出停用提示: {err}");
+        }
     }
 
     #[test]
