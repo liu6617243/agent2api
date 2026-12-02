@@ -48,8 +48,6 @@ pub mod astudio;
 // 本地新增（非上游）：MiniMax 国内站（账号 / 登录续期 / 签到 / 余额 / 转发）
 #[cfg(feature = "minimax")]
 pub mod minimax;
-#[cfg(feature = "quwork")]
-pub mod quwork;
 
 use agent2api_provider_sdk::BoxProvider;
 
@@ -100,21 +98,21 @@ pub fn registry() -> Vec<BoxProvider> {
     #[cfg(feature = "atomcode")]
     list.push(Box::new(atomcode::AtomcodeProvider));
 
-    // AutoClaw 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
+    // AutoClaw 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
+    // 2026-12-02 起只保留国内版（`autoclaw-intl` 已下线）。
     #[cfg(feature = "autoclaw")]
     {
         list.push(Box::new(autoclaw::AutoClawProvider::CN));
-        list.push(Box::new(autoclaw::AutoClawProvider::INTL));
     }
 
     #[cfg(feature = "officeace")]
     list.push(Box::new(officeace::OfficeAceProvider));
 
-    // ZCode 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
+    // ZCode 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
+    // 2026-12-02 起只保留国内版（`zcode-intl` 已下线）。
     #[cfg(feature = "zcode")]
     {
         list.push(Box::new(zcode::ZcodeProvider::CN));
-        list.push(Box::new(zcode::ZcodeProvider::INTL));
     }
 
     // WorkBuddy 的两个地区同样是两个 provider、两个实例
@@ -146,8 +144,6 @@ pub fn registry() -> Vec<BoxProvider> {
     // 本地新增（非上游）
     #[cfg(feature = "minimax")]
     list.push(Box::new(minimax::MiniMaxProvider));
-    #[cfg(feature = "quwork")]
-    list.push(Box::new(quwork::QuWorkProvider));
 
     list
 }

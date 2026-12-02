@@ -122,9 +122,7 @@ export function icon(name, size = 16) {
  */
 const ICON_FALLBACK = {
   'workbuddy-intl': 'workbuddy',
-  'autoclaw-intl': 'autoclaw',
   'qoder-intl': 'qoder',
-  'zcode-intl': 'zcode',
   'cline-pass': 'cline',
   'accio-cn': 'accio',
 };

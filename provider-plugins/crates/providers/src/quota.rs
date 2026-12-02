@@ -32,7 +32,7 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
         sources.push(account);
     }
     match provider {
-        "zcode" | "zcode-intl" => zcode::append(provider, report, &mut sources),
+        "zcode" => zcode::append(provider, report, &mut sources),
         "codearts" => codearts(provider, report, &mut sources),
         "atomcode" => atomcode(provider, report, &mut sources),
         "accio-cn" => accio(provider, report, &mut sources),
@@ -42,7 +42,7 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
         "qwenwork" | "qwenwork-intl" => credits(provider, report, "credits", &mut sources),
         "workbuddy" | "workbuddy-intl" => credits(provider, report, "积分", &mut sources),
         "trae" | "officeace" => credits(provider, report, unit, &mut sources),
-        "raccoon" | "autoclaw" | "autoclaw-intl" => wallets(provider, report, unit, &mut sources),
+        "raccoon" | "autoclaw" => wallets(provider, report, unit, &mut sources),
         _ => {},
     }
     sources
