@@ -61,12 +61,6 @@
       "default_enabled": true
     },
     {
-      "id": "cline-free",
-      "label": "Cline 免费池",
-      "order": 17,
-      "default_enabled": true
-    },
-    {
       "id": "kuku",
       "label": "KukuAI 库库",
       "order": 19,
@@ -76,12 +70,6 @@
       "id": "monkeycode",
       "label": "MonkeyCode 国内版",
       "order": 20,
-      "default_enabled": true
-    },
-    {
-      "id": "monkeycode-intl",
-      "label": "MonkeyCode 国际版",
-      "order": 21,
       "default_enabled": true
     },
     {
@@ -121,12 +109,6 @@
       "default_enabled": true
     },
     {
-      "id": "accio",
-      "label": "Accio 国际版",
-      "order": 26,
-      "default_enabled": true
-    },
-    {
       "id": "accio-cn",
       "label": "Accio 国内版",
       "order": 27,
@@ -136,24 +118,6 @@
       "id": "codearts",
       "label": "CodeArts",
       "order": 28,
-      "default_enabled": true
-    },
-    {
-      "id": "antigravity",
-      "label": "Antigravity",
-      "order": 29,
-      "default_enabled": true
-    },
-    {
-      "id": "doubaowork",
-      "label": "豆包工作",
-      "order": 30,
-      "default_enabled": true
-    },
-    {
-      "id": "kiro",
-      "label": "Kiro",
-      "order": 31,
       "default_enabled": true
     },
     {

@@ -87,12 +87,6 @@
         "pt-BR": "A atividade diária combina manutenção da sessão web e resgate de pontos, executáveis separadamente. Não é o endpoint de check-in padrão da versão chinesa."
       }]
     },
-    "cline-free": {
-      "capabilities": {
-        "checkin": { "status": "not_applicable" },
-        "claims": { "status": "not_applicable" }
-      }
-    },
     "cline-pass": {
       "capabilities": {
         "checkin": { "status": "not_applicable" },
@@ -106,17 +100,6 @@
       }
     },
     "monkeycode": {
-      "capabilities": { "refresh": { "status": "unsupported" } },
-      "notes": [{
-        "zh-CN": "会话没有续期接口。余额、签到和领取尚未确认可用，未开启能力位不代表已确认上游不存在。",
-        "zh-Hant": "工作階段沒有續期介面。餘額、簽到和領取尚未確認可用，未開啟能力位不代表已確認上游不存在。",
-        "en": "Sessions have no renewal endpoint. Balance, check-in and rewards are not confirmed available; disabled capability flags do not prove their absence upstream.",
-        "ja": "セッション更新 API はありません。残高、チェックイン、報酬は利用可能と確認されていません。無効な機能フラグは上流での不在を意味しません。",
-        "ko": "세션 갱신 API가 없습니다. 잔액, 체크인, 보상의 사용 가능 여부는 확인되지 않았으며 비활성 기능 플래그가 상위 서비스의 부재를 뜻하지는 않습니다.",
-        "pt-BR": "As sessões não têm endpoint de renovação. Saldo, check-in e recompensas não foram confirmados; flags desativadas não comprovam ausência no serviço upstream."
-      }]
-    },
-    "monkeycode-intl": {
       "capabilities": { "refresh": { "status": "unsupported" } },
       "notes": [{
         "zh-CN": "会话没有续期接口。余额、签到和领取尚未确认可用，未开启能力位不代表已确认上游不存在。",
@@ -193,31 +176,11 @@
         "claims": { "status": "not_applicable" }
       }
     },
-    "accio": {
-      "capabilities": {
-        "checkin": { "status": "not_applicable" },
-        "claims": { "status": "not_applicable" }
-      }
-    },
     "accio-cn": {
       "capabilities": {
         "checkin": { "status": "not_applicable" },
         "claims": { "status": "not_applicable" }
       }
-    },
-    "antigravity": {
-      "capabilities": {
-        "checkin": { "status": "not_applicable" },
-        "claims": { "status": "not_applicable" }
-      },
-      "notes": [{
-        "zh-CN": "支持查询模型组额度窗口的剩余比例，不是现金余额。",
-        "zh-Hant": "支援查詢模型群組額度時段的剩餘比例，不是現金餘額。",
-        "en": "Reports remaining percentages for model-group quota windows, not a cash balance.",
-        "ja": "モデルグループのクォータ残量を割合で表示します。金銭の残高ではありません。",
-        "ko": "모델 그룹 할당량 기간의 잔여 비율을 표시하며 현금 잔액은 아닙니다.",
-        "pt-BR": "Exibe percentuais restantes das janelas de cota por grupo de modelos, não saldo em dinheiro."
-      }]
     },
     "quwork": {
       "capabilities": {
@@ -235,19 +198,6 @@
         "ja": "QuWork 1.6.0 と公式公開一覧を基に実装し、実アカウントでは未検証です。本機の取り込みは参照のみを保存し、公式ファイルは変更しません。リモートでは認証 JSON を貼り付けられます。モデルは llmToken、更新・ポイント・報酬は accessToken を使用します。日次報酬は事前に状態を確認し、不明な結果を再送しません。月次付与は閲覧のみです。引き換えはコードまたは注文番号と確認が必要で、コードの有効化には元のクライアントのデバイス識別情報が必要です。",
         "ko": "QuWork 1.6.0과 공식 공개 목록을 기반으로 구현했으며 실제 계정으로 검증하지 않았습니다. 로컬 가져오기는 읽기 전용 참조만 저장하며 공식 파일을 변경하지 않습니다. 원격에서는 인증 JSON을 붙여 넣을 수 있습니다. 모델 호출은 llmToken, 갱신·포인트·보상은 accessToken을 사용합니다. 일일 보상은 상태를 먼저 확인하고 불확실한 요청은 재전송하지 않습니다. 월별 지급은 조회 전용입니다. 교환에는 코드 또는 주문 번호와 확인이 필요하며 코드 활성화에는 원래 클라이언트의 장치 식별 정보가 필요합니다.",
         "pt-BR": "Implementado com base no QuWork 1.6.0 e no catálogo público; não validado com conta real. A importação local salva apenas uma referência de leitura, sem alterar arquivos oficiais. Remotamente, cole as credenciais JSON. Modelos usam llmToken; renovação, pontos e recompensas usam accessToken. Recompensas diárias consultam o estado antes e não repetem envios incertos. Presentes mensais são somente leitura. O resgate exige código ou número do pedido e confirmação; ativar códigos exige a identidade do dispositivo do cliente original."
-      }]
-    },
-    "doubaowork": {
-      "capabilities": {
-        "refresh": { "status": "unsupported" }
-      },
-      "notes": [{
-        "zh-CN": "基于 EchoBird 的 MIT 实现接入豆包工作：官方页面登录或完整 Cookie、账号在线模型目录、流式对话与思考、图片输入、订阅窗口和奖励额度查询、每日签到及已达成奖励领取。本机登录态直接读取客户端 Cookie 数据库与设备号，不需要调试端口。支持在对话中执行生图任务（一次一张，不支持参考图编辑）；工具调用使用文本桥接，并非原生 function calling，未伪造 Token 用量。Cookie 失效后需重新登录。未使用真实账号验证，接口和活动以官方实际返回为准。",
-        "zh-Hant": "基於 EchoBird 的 MIT 實作接入豆包工作：官方頁面登入或完整 Cookie、帳號線上模型目錄、串流對話與思考、圖片輸入、訂閱時段和獎勵額度查詢、每日簽到及已達成獎勵領取。本機登入狀態直接讀取用戶端 Cookie 資料庫與裝置號，不需要除錯連接埠。支援在對話中執行生圖任務（一次一張，不支援參考圖編輯）；工具呼叫使用文字橋接，並非原生 function calling，未偽造 Token 用量。Cookie 失效後需重新登入。尚未以真實帳號驗證，介面與活動以官方實際回傳為準。",
-        "en": "Integrates Doubao Work using EchoBird's MIT implementation: official-page login or complete cookies, account-specific online models, streaming chat and reasoning, image input, subscription windows and bonus quota, daily check-in and eligible reward claims. Desktop login import reads the client's Cookie database and device ID directly, with no debug port required. Image generation runs as a chat task (one image per task); reference-image editing is not supported. Tool calls use a text bridge, not native function calling; token usage is not fabricated. Expired cookies require a new login. Not validated with a real account; endpoints and campaigns depend on actual upstream responses.",
-        "ja": "EchoBird の MIT 実装を基に豆包工作を連携します。公式ページでのログインまたは完全な Cookie、アカウント別オンラインモデル一覧、ストリーミング対話と推論、画像入力、契約期間別と報酬のクォータ確認、毎日のチェックインと条件達成済み報酬の取得に対応します。本機のログイン状態はクライアントの Cookie データベースとデバイス ID を直接読み取って取り込み、デバッグポートは不要です。チャット内のタスクとして画像生成を実行できます（1 回 1 枚、参照画像編集は非対応）。ツール呼び出しはテキスト橋渡しでありネイティブではありません。トークン使用量は捏造しません。Cookie が無効になった場合は再ログインが必要です。実アカウントでは未検証で、API とキャンペーンは実際の応答に従います。",
-        "ko": "EchoBird의 MIT 구현을 기반으로 Doubao Work를 연동합니다. 공식 페이지 로그인 또는 전체 Cookie, 계정별 온라인 모델 목록, 스트리밍 대화 및 추론, 이미지 입력, 구독 기간과 보너스 할당량 조회, 일일 체크인 및 조건을 충족한 보상 수령을 지원합니다. 로컬 로그인 상태는 클라이언트의 Cookie 데이터베이스와 장치 ID를 직접 읽어 가져오며 디버그 포트가 필요 없습니다. 채팅 작업으로 이미지 생성을 실행할 수 있습니다(작업당 1장, 참조 이미지 편집은 지원하지 않음). 도구 호출은 텍스트 연결이며 네이티브 function calling이 아닙니다. 토큰 사용량을 꾸며내지 않습니다. Cookie가 만료되면 다시 로그인해야 합니다. 실제 계정으로 검증하지 않았으며 API와 이벤트는 상위 서비스 응답에 따릅니다.",
-        "pt-BR": "Integra o Doubao Work com a implementação MIT do EchoBird: login na página oficial ou cookies completos, modelos online por conta, chat e raciocínio em streaming, entrada de imagens, janelas da assinatura e cota bônus, check-in diário e resgate de recompensas elegíveis. A importação do login local lê diretamente o banco de cookies e o ID do dispositivo do cliente, sem porta de depuração. A geração de imagens roda como uma tarefa de chat (uma imagem por tarefa); a edição com imagem de referência não é suportada. Ferramentas usam uma ponte de texto, não function calling nativo; o uso de tokens não é inventado. Cookies expirados exigem novo login. Não validado com conta real; APIs e campanhas dependem das respostas upstream."
       }]
     }
   }

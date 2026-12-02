@@ -33,6 +33,9 @@ WASM migration additions:
 
 All additions are implemented but unverified. Compilation, packaging and signatures do not establish live-account acceptance.
 
+> Removed on 2026-12-02 (implementations deleted from the pack): demo, Command Code, ModelScope (domestic / international),
+> OrcaTerm, Loomy, LobsterAI, Cline Free, MonkeyCode International, Accio International, Antigravity, Doubao Work, Kiro.
+
 | Platform | LLM requests | Token auto-refresh | Model list | Balance query | Check-in | Claims |
 | --- | :--: | :--: | :--: | :--: | :--: | :--: |
 | WorkBuddy (China) | ✓ (chat / image generation / reference editing) | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -42,18 +45,15 @@ All additions are implemented but unverified. Compilation, packaging and signatu
 | AutoClaw (domestic / international) | ✓ | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (Login active / Weekly Perks, client & newbie tasks, code redemption) |
 | Qoder | ✓ | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (Sonus and other limited-time credit rewards) |
 | QwenWork (China / International) | ✓ | ✓ | ✓ | ✓ | ✗ | — |
-| Cline (Free / Pass) | ✓ | ✓ | ✓ | ✓ | — | — |
-| Accio (international / domestic) | ✓ | ✓ | ✓ | ✓ | — | — |
+| Cline (Pass) | ✓ | ✓ | ✓ | ✓ | — | — |
+| Accio (domestic) | ✓ | ✓ | ✓ | ✓ | — | — |
 | ZCode (domestic / international) | ✓ | ✗ | ✗ | ✓ | — | ✓ |
 | CodeArts | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (WASM daily benefits) | ✓ |
 | Trae | ✓ | ✓ | ✓ | ✓ | ✓ | Not provided by this plugin |
 | KukuAI (Baidu Wenku) | ✓ | ✗ | ✓ | ✓ | ✓ | — |
-| MonkeyCode (Chaitin, domestic / international) | ✓ | ✗ | ✓ | Implemented; unverified (WASM; international currency unit unconfirmed) | Implemented; unverified (WASM) | — |
-| Antigravity (Google, Gemini / Claude / GPT-OSS) | ✓ (chat / image generation / reference editing) | ✓ | ✓ | Implemented; unverified (WASM: group & per-model quotas, AI Credits) | — | — |
+| MonkeyCode (Chaitin, domestic) | ✓ | ✗ | ✓ | Implemented; unverified (WASM) | Implemented; unverified (WASM) | — |
 | OfficeAce (Huawei Cloud, OfficeClaw) | ✓ | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (new-user rewards share daily settlement) |
 | AtomCode (AtomGit / GitCode) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Doubao Work | Implemented; unverified (chat / image generation) | ✗ | Implemented; unverified | Implemented; unverified | Implemented; unverified | Implemented; unverified |
-| Kiro | ✓ (chat / tools / thinking / image input) | ✓ | ✓ | ✓ | ✗ | — |
 | AStudio (iFlytek Astron Studio) | ✓ (chat / tools / thinking / image input) | ✗ | ✓ | ✓ | ✓ (daily sign-in credits) | — |
 | QuWork | Implemented; unverified (chat / tools / reasoning / image input) | Implemented; unverified (account session) | Implemented; public catalog inspected | Implemented; unverified | Implemented; unverified | Implemented; unverified (daily rewards / benefit redemption / monthly gift records) |
 | Baidu DuMate (WASM only) | Implemented; unverified (chat / tools / image input / image generation) | Implemented; unverified (short-lived model token; expired cookies require sign-in) | Reference static list; online catalog unconfirmed | Implemented; unverified (credits and expiring packages) | Implemented; unverified | Implemented; unverified (daily sign-in credits, shared with check-in) |

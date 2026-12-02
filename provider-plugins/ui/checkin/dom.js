@@ -125,9 +125,7 @@ const ICON_FALLBACK = {
   'autoclaw-intl': 'autoclaw',
   'qoder-intl': 'qoder',
   'zcode-intl': 'zcode',
-  'monkeycode-intl': 'monkeycode',
   'cline-pass': 'cline',
-  'cline-free': 'cline',
   'accio-cn': 'accio',
 };
 const ICON_FILES = {

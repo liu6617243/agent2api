@@ -34,9 +34,8 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
     match provider {
         "zcode" | "zcode-intl" => zcode::append(provider, report, &mut sources),
         "codearts" => codearts(provider, report, &mut sources),
-        "antigravity" => windows(provider, report, &mut sources),
         "atomcode" => atomcode(provider, report, &mut sources),
-        "accio" | "accio-cn" => accio(provider, report, &mut sources),
+        "accio-cn" => accio(provider, report, &mut sources),
         "qoder" | "qoder-intl" => credits(provider, report, unit, &mut sources),
         // 千问办公的额度文档与 Qoder 是同一个形状（逐桶明细在 `credits` 里，
         // 见 `qoder/balance.rs` 的 `qwenwork_document`）；单位固定 credits。
@@ -99,16 +98,6 @@ fn codearts(provider: &str, report: &Value, output: &mut Vec<Value>) {
         let source = source(provider, kind, text(row, "displayName"), "积分",
             number(row.get("creditRemaining")), number(row.get("creditTotal")), number(row.get("creditUsed")));
         if number(source.get("remaining")).is_some() || number(source.get("used")).is_some() { output.push(source); }
-    }
-}
-
-fn windows(provider: &str, report: &Value, output: &mut Vec<Value>) {
-    for row in report.get("windows").and_then(Value::as_array).into_iter().flatten() {
-        let mut source = source(provider, &format!("window:{}", text(row, "key")), text(row, "label"), "%", None, None, None);
-        source["remainingPercent"] = row.get("remainingPercent").cloned().unwrap_or(Value::Null);
-        source["resetsAt"] = row.get("resetsAt").cloned().unwrap_or(json!(0));
-        source["models"] = row.get("models").cloned().unwrap_or(json!([]));
-        output.push(source);
     }
 }
 

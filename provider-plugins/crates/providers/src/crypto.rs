@@ -256,7 +256,8 @@ pub fn decrypt_enc_value(value: &str, aes_key: Option<&[u8]>) -> Result<String, 
 ///
 /// 与 [`decrypt_enc_value`] 的区别只在入口形态：那个收的是 Electron
 /// `enc:<base64>` 字段，这个收 Chromium 的 Cookies SQLite 里 `encrypted_value`
-/// 列的原始字节（豆包工作客户端的 Cookie 就走这条路，见 `doubaowork::cookies_db`）。
+/// 列的原始字节（原本豆包工作客户端的 Cookie 走这条路；该家已于 2026-12-02 下线，
+/// 函数保留给仍需要解 Chromium Cookie 的家）。
 pub fn decrypt_os_crypt_blob(blob: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
     if blob.len() < 3 {
         return Err("os_crypt 密文长度异常（不足版本前缀）".to_string());

@@ -19,8 +19,6 @@
 pub mod accio;
 #[cfg(feature = "codearts")]
 pub mod codearts;
-#[cfg(feature = "antigravity")]
-pub mod antigravity;
 #[cfg(feature = "atomcode")]
 pub mod atomcode;
 #[cfg(feature = "autoclaw")]
@@ -45,10 +43,6 @@ pub mod trae;
 pub mod workbuddy;
 #[cfg(feature = "zcode")]
 pub mod zcode;
-#[cfg(feature = "doubaowork")]
-pub mod doubaowork;
-#[cfg(feature = "kiro")]
-pub mod kiro;
 #[cfg(feature = "astudio")]
 pub mod astudio;
 // 本地新增（非上游）：MiniMax 国内站（账号 / 登录续期 / 签到 / 余额 / 转发）
@@ -70,19 +64,19 @@ pub fn registry() -> Vec<BoxProvider> {
 
     #[cfg(feature = "cline")]
     {
-        // Cline 的两个额度池是两个 provider、两个实例（同一份实现按池参数化）
-        list.push(Box::new(cline::ClineProvider::FREE));
+        // Cline 的两个额度池是两个 provider、两个实例（同一份实现按池参数化）；
+        // 2026-12-02 起只保留订阅池（`cline-free` 已下线）。
         list.push(Box::new(cline::ClineProvider::PASS));
     }
 
     #[cfg(feature = "kuku")]
     list.push(Box::new(kuku::KukuProvider));
 
-    // MonkeyCode 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
+    // MonkeyCode 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
+    // 2026-12-02 起只保留国内版（`monkeycode-intl` 已下线）。
     #[cfg(feature = "monkeycode")]
     {
         list.push(Box::new(monkeycode::MONKEYCODE_CN));
-        list.push(Box::new(monkeycode::MONKEYCODE_INTL));
     }
 
     // Qoder 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
@@ -136,22 +130,15 @@ pub fn registry() -> Vec<BoxProvider> {
     #[cfg(feature = "catpaw")]
     list.push(Box::new(catpaw::adapter::CatPawProvider));
 
-    // Accio 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
+    // Accio 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
+    // 2026-12-02 起只保留国内版（国际版 `accio` 已下线）。
     #[cfg(feature = "accio")]
     {
-        list.push(Box::new(accio::adapter::ACCIO));
         list.push(Box::new(accio::adapter::ACCIO_CN));
     }
 
     #[cfg(feature = "codearts")]
     list.push(Box::new(codearts::adapter::CODEARTS));
-    #[cfg(feature = "antigravity")]
-    list.push(Box::new(antigravity::adapter::ANTIGRAVITY));
-    #[cfg(feature = "doubaowork")]
-    list.push(Box::new(doubaowork::DoubaoWorkProvider));
-
-    #[cfg(feature = "kiro")]
-    list.push(Box::new(kiro::KiroProvider));
 
     #[cfg(feature = "astudio")]
     list.push(Box::new(astudio::AStudioProvider));
