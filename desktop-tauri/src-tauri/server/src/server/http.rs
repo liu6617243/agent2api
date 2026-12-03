@@ -1312,6 +1312,27 @@ pub fn gateway_router(state: ServerState) -> Router {
             "/mcp/memory",
             post(api::tool_runtime::mcp_memory).get(api::tool_runtime::mcp_unsupported),
         )
+        // ── 只填 origin 的客户端（豆包）─────────────────────────────
+        // 豆包桌面端的 connector 配置由**云端下发**，本地只拿到
+        // `server_origin=http://127.0.0.1:3065`，**不带路径**。它的 MCP helper
+        // 于是按根路径探测三种传输：
+        //
+        //     Streamable HTTP  → POST /            → 404
+        //     legacy HTTP+SSE  → GET  /            → 404
+        //     纯 HTTP          → POST /            → 404   ← 全灭
+        //
+        // 实测日志（`sdk_storage/log/saman_*.log`）：
+        //     HTTP transport auto-detection failed:
+        //       Streamable HTTP returned 404 Not Found;
+        //       legacy HTTP+SSE initialize failed
+        //
+        // 根路径补上记忆 MCP 之后，它只填 origin 就能连上，不必让用户去
+        // 云端配置里拼 `/mcp/memory`（那里也改不了）。
+        //
+        // 只挂 POST：这三个客户端都不发 GET（`mcp_unsupported` 仍然兜底），
+        // 而 GET / 留给未来的根页/健康检查，不被这条路由吃掉。
+        .route("/", post(api::tool_runtime::mcp_memory))
+        .route("/mcp", post(api::tool_runtime::mcp_memory))
         .route("/mcp/image-generation", post(api::tool_runtime::mcp_image_generation)
             .get(api::tool_runtime::mcp_unsupported).delete(api::tool_runtime::mcp_unsupported))
         .route("/mcp/image-generation/files/{id}", get(api::tool_images::download))
