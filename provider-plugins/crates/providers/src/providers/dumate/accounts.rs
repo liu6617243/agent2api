@@ -151,6 +151,15 @@ pub fn parse_cookie_loose(input: &str) -> Result<String, String> {
     if trimmed.starts_with('{') {
         return cookie_from_json(trimmed);
     }
+    // 回调地址形态：**这一家没有 URL 回调**，收到 URL 说明走错了路
+    // （历史上壳把百度 postlogin 的跳转当回调提交过，见 §113）。
+    // 直接说清楚，别让它掉进「Cookie 已失效」的误导性报错里。
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Err(
+            "收到的是回调地址而不是 Cookie：百度搭子不用回调地址换取登录态，请用「内置窗口」登录（会自动读取），或手动粘贴 Cookie 整行"
+                .to_string(),
+        );
+    }
     // Cookie 串形态（用户手动粘贴）
     let body = trimmed
         .strip_prefix("Cookie:")
