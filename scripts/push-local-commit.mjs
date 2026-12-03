@@ -69,22 +69,50 @@ function headersFor(token) {
 }
 
 async function call(token, method, path, body) {
-  const res = await fetch(API + path, {
-    method,
-    headers: headersFor(token),
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  const text = await res.text()
-  let json = null
-  try {
-    json = text ? JSON.parse(text) : null
-  } catch {
-    json = { raw: text }
+  // ── 为什么自带重试 ──────────────────────────────────────────
+  // 这里只有「建 blob / tree / commit / 移 ref」四类幂等调用（移 ref 带
+  // `force:false`，重复执行不会覆盖别的东西）。网络层偶发
+  // `ECONNRESET / Client network socket disconnected` 时，直接失败会让
+  // 人以为推送逻辑坏了 —— 2026-12-03 连试三次都是 TLS 断在握手阶段，
+  // 同一时刻 `curl` 打 api.github.com 是 200。
+  //
+  // 只重试网络异常与 5xx：4xx 是请求本身有问题（鉴权、冲突），重试无意义，
+  // 而且会把真正的错误信息盖掉。
+  const attempts = 4
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await fetch(API + path, {
+        method,
+        headers: headersFor(token),
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+      const text = await res.text()
+      let json = null
+      try {
+        json = text ? JSON.parse(text) : null
+      } catch {
+        json = { raw: text }
+      }
+      if (!res.ok) {
+        // 5xx 才值得重试；4xx 立即抛出（保留原始报文）
+        if (res.status >= 500 && attempt < attempts) {
+          lastError = new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 600)}`)
+          await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** (attempt - 1)))
+          continue
+        }
+        throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 600)}`)
+      }
+      return json
+    } catch (error) {
+      // fetch 本身的失败（TLS 断连 / DNS / 超时）没有 status，按网络异常重试
+      const network = !/-> \d{3} /.test(String(error?.message ?? ''))
+      if (!network || attempt >= attempts) throw error
+      lastError = error
+      await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** (attempt - 1)))
+    }
   }
-  if (!res.ok) {
-    throw new Error(`${method} ${path} -> ${res.status} ${text.slice(0, 600)}`)
-  }
-  return json
+  throw lastError ?? new Error(`${method} ${path} 失败`)
 }
 
 /**
