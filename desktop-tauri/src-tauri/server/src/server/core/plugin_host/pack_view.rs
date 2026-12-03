@@ -313,12 +313,19 @@ fn pack_icon_with_path(
         return (None, None, None);
     }
     let stamp = file_stamp(&path);
+    let icon = icon_data_uri(&path, stamp);
+    (Some(path), stamp, icon)
+}
+
+/// 一张图 → data URI；任何一步不成立都返回 `None`。
+///
+/// 与 [`pack_icon_with_path`] 共用同一套限制（体积上限、扩展名白名单），
+/// 抽出来是因为聚合包要按 provider 逐张读图 —— 两处各写一遍迟早会漂。
+fn icon_data_uri(path: &Path, stamp: Option<FileStamp>) -> Option<String> {
     if stamp.is_none_or(|meta| meta.len > ICON_MAX_BYTES) {
-        return (Some(path), stamp, None);
+        return None;
     }
-    let Ok(bytes) = std::fs::read(&path) else {
-        return (Some(path), stamp, None);
-    };
+    let bytes = std::fs::read(path).ok()?;
     let mime = match path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -330,10 +337,57 @@ fn pack_icon_with_path(
         "webp" => "image/webp",
         "jpg" | "jpeg" => "image/jpeg",
         "svg" => "image/svg+xml",
-        _ => return (Some(path), stamp, None),
+        _ => return None,
     };
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    (Some(path), stamp, Some(format!("data:{mime};base64,{encoded}")))
+    Some(format!("data:{mime};base64,{encoded}"))
+}
+
+/// 聚合包里**某一家**的图标：`{icons 目录}/{provider-id}.{ext}`。
+///
+/// ── 为什么按 id 约定文件名 ──────────────────────────────────
+/// 清单的 `icons` 是**一个目录**（协议里没有 per-provider 图标字段，加字段要
+/// 动外部协议 crate）。一个聚合包带 20 多家，只有一张包图标没法给每家都配上。
+/// 于是约定：目录下的 `<provider-id>.png|svg|webp|jpg` 就是那一家的图标。
+///
+/// 这条约定让「新增一家 provider」变成**纯插件侧改动** —— 往包里放一张
+/// `<id>.png`、在 `pack.json` 的 `providers[]` 里加一条，主程序不用重编。
+///
+/// 找不到就返回 `None`，界面回落字母（与包图标同一口径，绝不报错）。
+fn provider_icon(dir: &Path, icons_dir: &str, provider: &str) -> Option<String> {
+    // provider id 会被拼进路径：只允许字母/数字/`-`/`_`，其余一律拒绝。
+    // 这不是洁癖 —— `../` 能读到包目录外的任意文件，再内联进接口响应。
+    if provider.is_empty()
+        || provider.len() > 64
+        || !provider
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    if icons_dir.starts_with(['/', '\\'])
+        || icons_dir.contains(':')
+        || icons_dir.split(['/', '\\']).any(|part| part == "..")
+    {
+        return None;
+    }
+    let icons_dir = dir.join(icons_dir);
+    for ext in ["png", "svg", "webp", "jpg", "jpeg"] {
+        let path = icons_dir.join(format!("{provider}.{ext}"));
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(path) = path.canonicalize() else { continue };
+        // 符号链接可能指到包外：确认最终路径仍在图标目录里
+        let Ok(base) = dir.canonicalize() else { continue };
+        if !path.starts_with(&base) {
+            continue;
+        }
+        if let Some(icon) = icon_data_uri(&path, file_stamp(&path)) {
+            return Some(icon);
+        }
+    }
+    None
 }
 
 /// 扩展名是不是界面能显示的图片。
@@ -469,28 +523,65 @@ pub fn list_packs() -> Vec<PackSummary> {
 }
 
 /// 当前归属包的提供商图标；Wasm 单提供商包与插件卡片共用同一张图。
+///
+/// ── 聚合包也能逐家给图（2026-12-03）──────────────────────────
+/// 原来这里要求包**只声明一个** provider，否则整包跳过 —— 结果本 fork 这种
+/// 「一个包 22 家」的形态只能靠主程序内置表，加一家就要重编主程序、重出安装包。
+///
+/// 现在改成两级：
+///   1. 单 provider 的 Wasm 包 → 仍用包图标（历史行为不变）；
+///   2. 任意包 → 按 `<icons 目录>/<provider-id>.png|svg…` 逐家找（见
+///      [`provider_icon`]）。
+///
+/// 于是「加一家 provider + 配一张图」变成纯插件侧改动。
 pub fn provider_icons() -> serde_json::Value {
     let registry = PackRegistry::load();
     let scripts = super::script::runtime::display_owners();
     let owners = super::ownership::display_owners(&registry, &scripts);
     let mut icons = super::script::provider_icons().as_object().cloned().unwrap_or_default();
     for pack in registry.packs.iter().filter(|pack| super::support::installed_state(pack) == super::PackSupportState::Supported) {
-        let [provider] = pack.manifest_providers.as_slice() else { continue };
-        let id = provider.id.as_str();
-        if scripts.contains_key(id) || owners.get(id).is_none_or(|owner| owner != &pack.id) {
-            continue;
-        }
-        // 已安装的 Wasm 包保留提供商归属，缺图不能借用被覆盖的脚本插件图标。
-        icons.remove(id);
         let dir = plugins_dir().join(&pack.id).join(&pack.version);
         let disk = cached_pack_disk(&dir);
         let Ok(manifest) = disk.manifest.as_ref() else { continue };
-        if manifest.id != pack.id || !super::wasm::manifest::is_wasm(manifest)
-            || manifest.providers.len() != 1 || manifest.providers[0].id.as_str() != id {
+        if manifest.id != pack.id {
             continue;
         }
-        if let Some(icon) = disk.icon.clone() {
-            icons.insert(id.to_string(), serde_json::Value::String(icon));
+        let icons_dir = manifest.icons.as_deref();
+
+        // ── 1. 单 provider 的 Wasm 包：整包一张图（原有行为）──
+        if let [provider] = pack.manifest_providers.as_slice() {
+            let id = provider.id.as_str();
+            if !scripts.contains_key(id) && owners.get(id).is_none_or(|owner| owner == &pack.id) {
+                // 已安装的 Wasm 包保留提供商归属，缺图不能借用被覆盖的脚本插件图标。
+                // 注意 remove 必须在 wasm 判定**之前**：非 wasm 的单 provider 包
+                // 同样不能借用脚本插件的图（这是原有语义，别挪进下面的 if）。
+                icons.remove(id);
+                if super::wasm::manifest::is_wasm(manifest)
+                    && manifest.providers.len() == 1
+                    && manifest.providers[0].id.as_str() == id
+                {
+                    if let Some(icon) = disk.icon.clone() {
+                        icons.insert(id.to_string(), serde_json::Value::String(icon));
+                    }
+                }
+            }
+        }
+
+        // ── 2. 逐家图标：`<icons 目录>/<provider-id>.*` ──
+        // 对**任意**包生效（含聚合包）。已被脚本插件接管的家不覆盖。
+        let Some(icons_dir) = icons_dir else { continue };
+        for provider in &manifest.providers {
+            let id = provider.id.as_str();
+            if scripts.contains_key(id) || owners.get(id).is_some_and(|owner| owner != &pack.id) {
+                continue;
+            }
+            // 单 provider 包已经用包图标兜过底了，这里只在它缺图时补
+            if icons.contains_key(id) {
+                continue;
+            }
+            if let Some(icon) = provider_icon(&dir, icons_dir, id) {
+                icons.insert(id.to_string(), serde_json::Value::String(icon));
+            }
         }
     }
     serde_json::Value::Object(icons)
@@ -501,4 +592,84 @@ pub fn provider_icons() -> serde_json::Value {
 /// 旧插件网页不再托管；WASM 只使用主程序的声明式界面。
 pub fn resolve_ui_file(_pack_id: &str, _rest: &str) -> Option<PathBuf> {
     None
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use std::fs;
+
+    /// 建一个临时包目录：`assets/` 下放指定的文件。
+    fn fixture(tag: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("a2a-icon-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("assets")).ok();
+        for (name, bytes) in files {
+            fs::write(root.join("assets").join(name), bytes).ok();
+        }
+        root
+    }
+
+    // 1×1 透明 PNG，字节数足够小、扩展名对得上，走的是真实解码路径之外的分支
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89,
+    ];
+
+    /// 聚合包按 id 取图：这正是本 fork 需要的形态（一个包 22 家）。
+    #[test]
+    fn provider_icon_reads_by_id() {
+        let dir = fixture("byid", &[("dumate.png", PNG), ("quwork.png", PNG)]);
+        let icon = provider_icon(&dir, "assets", "dumate").expect("应读到 dumate 的图");
+        assert!(icon.starts_with("data:image/png;base64,"), "应是 PNG data URI");
+        let other = provider_icon(&dir, "assets", "quwork").expect("应读到 quwork 的图");
+        assert_ne!(icon, other, "两家各自的图不能被串");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 没配图的家返回 None（界面回落字母），不是报错。
+    #[test]
+    fn provider_icon_missing_returns_none() {
+        let dir = fixture("missing", &[("dumate.png", PNG)]);
+        assert!(provider_icon(&dir, "assets", "nobody").is_none());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 路径穿越必须被挡住 —— 这一条是安全边界，不是风格问题。
+    #[test]
+    fn provider_icon_rejects_traversal() {
+        let dir = fixture("traversal", &[("dumate.png", PNG)]);
+        for evil in ["../pack", "..", "a/b", "a\\b", "", "x y", "a.b"] {
+            assert!(
+                provider_icon(&dir, "assets", evil).is_none(),
+                "provider id {evil:?} 不该被接受"
+            );
+        }
+        // icons 目录本身也不许指到包外
+        assert!(provider_icon(&dir, "../assets", "dumate").is_none());
+        assert!(provider_icon(&dir, "/etc", "dumate").is_none());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 多种扩展名都能命中，且 PNG 优先于 SVG（同一家只该有一张图，
+    /// 顺序固定才不会因为文件系统枚举顺序换来换去）。
+    #[test]
+    fn provider_icon_prefers_png_over_svg() {
+        let dir = fixture(
+            "ext",
+            &[("dumate.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>"), ("dumate.png", PNG)],
+        );
+        let icon = provider_icon(&dir, "assets", "dumate").expect("应命中");
+        assert!(icon.starts_with("data:image/png;base64,"), "PNG 应优先");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 没有 icons 目录时安静返回 None，不影响其它家。
+    #[test]
+    fn provider_icon_without_icons_dir() {
+        let dir = fixture("nodir", &[]);
+        assert!(provider_icon(&dir, "absent", "dumate").is_none());
+        fs::remove_dir_all(&dir).ok();
+    }
 }

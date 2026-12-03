@@ -46,9 +46,6 @@ export const BUILTIN_PROVIDER_ICONS: Readonly<Record<string, string>> = {
   kiro: 'assets/providers/kiro.svg',
   astudio: 'assets/providers/astudio.png',
   quwork: 'assets/providers/quwork.png',
-  // 百度搭子 DuMate（本 fork 新增，原生包 `providers/dumate`）：图标取自
-  // 客户端图标集（magpie-dumate 的 icon.png，256×256）。
-  dumate: 'assets/providers/dumate.png',
   devin: 'assets/providers/devin.svg',
   factory: 'assets/providers/factory.svg',
   zed: 'assets/providers/zed.svg',
