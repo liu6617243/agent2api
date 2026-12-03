@@ -368,6 +368,17 @@ impl Provider for DumateProvider {
 /// 插件进程又开不了带调试端口的浏览器去自动抓。所以这一路的实际动作是
 /// 「打开登录页 → 用户在 DevTools 里复制 Cookie 整行」。提示里把步骤写全，
 /// 别让用户以为插件会自动读。
+///
+/// ── 为什么浏览器登录申报 `embeddedOnly` ──────────────────────
+/// 桌面壳对 dumate 有硬约束：内置窗口登录成功后，它自己读 WebView 的
+/// cookie store、拼成 `{"cookies":[…]}` 自动 POST 回来（`capture_dumate`）。
+/// 系统浏览器在**进程外**，壳读不到 → 壳直接拒绝 `mode == "external"`
+/// （「百度搭子网页登录需要桌面应用内的官方登录窗口，请改用粘贴 Cookie」）。
+/// 申报 `embeddedOnly` 后前端强制 `mode = "embedded"`，界面也不再给出
+/// 那个必然失败的选项。
+///
+/// 注意：`json!` 宏里**不能写注释** —— 宏内的 `//` 会被当成 JSON 内容，
+/// 编译期直接报错。说明一律写在这个函数文档里。
 fn login_methods() -> Value {
     serde_json::json!({ "methods": [
         {
@@ -390,6 +401,7 @@ fn login_methods() -> Value {
             "localOnly": false,
             "manualCallback": true,
             "callbackInput": "code",
+            "embeddedOnly": true,
         },
         {
             "methodIndex": 2,
