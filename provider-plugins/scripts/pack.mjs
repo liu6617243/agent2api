@@ -344,6 +344,14 @@ function main() {
   console.log(`[pack] 平台      ${target}${native ? '（宿主）' : '（交叉）'}`)
   console.log(`[pack] 二进制    ${binaryMb} MB`)
   console.log(`[pack] 图标      ${icons.length ? `${icons.length} 个（${manifest.icons}/）` : '无'}`)
+  // 逐家图标是**约定文件名**：`<icons>/<provider-id>.png|svg…`。缺一张不会
+  // 打包失败（界面回落字母），但没人会注意到 —— 所以在打包时点名缺了谁。
+  const noIcon = (manifest.providers || [])
+    .map((item) => item.id)
+    .filter((id) => !icons.some((entry) => new RegExp(`(^|/)${id}\\.(png|svg|webp|jpe?g)$`, 'i').test(entry.name)))
+  if (noIcon.length) {
+    console.log(`[pack] 缺图标    ${noIcon.join(', ')}（这些家在界面上会显示字母占位）`)
+  }
   const pageCount = Array.isArray(manifest.ui) ? manifest.ui.length : 0
   console.log(`[pack] 页面      ${pageCount ? `${pageCount} 个（${ui.length} 个文件）` : '无'}`)
   console.log(`[pack] 插件包    ${zipPath}`)
