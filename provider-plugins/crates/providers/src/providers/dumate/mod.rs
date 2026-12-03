@@ -271,7 +271,8 @@ impl Provider for DumateProvider {
                     }));
                 }
             };
-            let cookie = accounts::parse_cookie(&text)?;
+            // 宽松解析 + 接口判定：字段名会变，接口说了算（见 `parse_cookie_loose`）。
+            let cookie = accounts::parse_cookie_loose(&text)?;
             let credentials = accounts::validate(&cookie)
                 .await
                 .map_err(|error| error.message)?;

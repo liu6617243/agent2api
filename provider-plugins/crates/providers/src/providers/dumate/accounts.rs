@@ -132,35 +132,31 @@ fn text(value: &Value, key: &str) -> String {
         .to_string()
 }
 
-/// 规整用户粘进来的 Cookie。
+/// 宽松解析：JSON 形态与 Cookie 串形态都认，**不做字段名判定**。
 ///
-/// 三件事：去掉 `Cookie:` 前缀、把换行/多余空白压平、确认含**会话类**字段。
+/// ── 为什么不用 `parse_cookie` 的字段表 ─────────────────────────
+/// 字段名会变。壳认 `bce-long-term-sessionid`，参考实现认 `bce-sessionid`，
+/// 百度改版就可能再换一个。**拿一份必然过时的名单挡在接口前面** = 把
+/// 「登录成功」变成「缺少某个字段」—— 之前就是这么错的。
 ///
-/// ── 为什么是「会话类」而不是「必须是 bce-sessionid」──────────
-/// 百度控制面有两个会话 Cookie，两边要的**不是同一个**：
-///
-/// | 来源 | 认哪个 |
-/// |---|---|
-/// | 参考实现 magpie-dumate（手动粘贴） | `bce-sessionid` |
-/// | Agent2API 桌面壳内置窗口自动捕获 | `bce-long-term-sessionid` + `bce-user-info` |
-///
-/// 壳的判定是 `session |= bce && name == "bce-long-term-sessionid"`，
-/// 只有长效会话 + `bce-user-info` 同时在场才认登录成功 —— 捕获到的 JSON 里
-/// **可能压根没有 `bce-sessionid`**。所以按单一字段名卡，会让内置窗口那条
-/// 路在「登录成功」之后反而报「缺少 bce-sessionid」。
-///
-/// 真正能定论的是**接口**：`validate()` 会打 `/api/dumate/user/info`，
-/// 百度认不认这张 Cookie 它说了算。所以这里只做粗筛（有个像样的会话字段
-/// 即可），最终判定交给接口。
-pub fn parse_cookie(input: &str) -> Result<String, String> {
+/// 真正能定论的是接口：`validate()` 打 `/api/dumate/user/info`，
+/// 百度认不认这张 Cookie 它说了算。所以这里只做最基础的形状检查：
+/// 能解析出至少一个 `name=value` 就放行。
+pub fn parse_cookie_loose(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
-    let body = if let Some(rest) = trimmed.strip_prefix("Cookie:") {
-        rest.trim()
-    } else if let Some(rest) = trimmed.strip_prefix("cookie:") {
-        rest.trim()
-    } else {
-        trimmed
-    };
+    if trimmed.is_empty() {
+        return Err("没有收到 Cookie".to_string());
+    }
+    // JSON 形态（桌面壳自动捕获）
+    if trimmed.starts_with('{') {
+        return cookie_from_json(trimmed);
+    }
+    // Cookie 串形态（用户手动粘贴）
+    let body = trimmed
+        .strip_prefix("Cookie:")
+        .or_else(|| trimmed.strip_prefix("cookie:"))
+        .unwrap_or(trimmed)
+        .trim();
     let normalized = body
         .split(';')
         .map(str::trim)
@@ -168,28 +164,41 @@ pub fn parse_cookie(input: &str) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join("; ");
     if normalized.is_empty() {
-        return Err("没解析出 Cookie：请粘贴 `name=value; name2=value2` 形式".to_string());
-    }
-    // 任一会话类字段即可：具体哪个被上游认，由 `validate()` 的接口说了算。
-    const SESSION_FIELDS: [&str; 4] = [
-        "bce-sessionid",
-        "bce-long-term-sessionid",
-        "bce-user-info",
-        "STOKEN",
-    ];
-    let has_session = normalized.split(';').any(|part| {
-        part.trim()
-            .split_once('=')
-            .map(|(key, _)| SESSION_FIELDS.contains(&key.trim()))
-            .unwrap_or(false)
-    });
-    if !has_session {
         return Err(
-            "Cookie 里没有找到会话字段（bce-sessionid / bce-long-term-sessionid / bce-user-info / STOKEN）：请从 DevTools 的 Network 面板复制请求头里的 Cookie 整行（不是 document.cookie）"
+            "没解析出 Cookie：请粘贴 `name=value; name2=value2` 形式，或用内置窗口登录（会自动读取）"
                 .to_string(),
         );
     }
     Ok(normalized)
+}
+
+/// 把桌面壳的 cookie JSON 摊成 `name=value; …`。
+fn cookie_from_json(raw: &str) -> Result<String, String> {
+    let parsed: Value =
+        serde_json::from_str(raw).map_err(|_| "登录回调不是合法 JSON".to_string())?;
+    let list = parsed
+        .get("cookies")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "登录回调里没有 cookies 数组".to_string())?;
+    let mut parts: Vec<String> = Vec::new();
+    for item in list {
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("").trim();
+        if name.is_empty() {
+            continue;
+        }
+        let value = item
+            .get("value")
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
+        parts.push(format!("{name}={value}"));
+    }
+    if parts.is_empty() {
+        return Err("登录回调里的 cookies 是空的".to_string());
+    }
+    Ok(parts.join("; "))
 }
 
 /// csrftoken 取自 `bce-user-info` Cookie（去引号）。签到 POST 要它。

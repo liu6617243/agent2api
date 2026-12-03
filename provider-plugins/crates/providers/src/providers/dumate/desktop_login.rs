@@ -120,21 +120,31 @@ pub async fn start_browser() -> Result<proto::LoginStart, String> {
 /// 「Cookie 缺少关键字段 bce-sessionid」—— 因为 JSON 里根本没有 `=` 分隔。
 pub async fn callback(code: &str) -> Result<proto::LoginPoll, String> {
     let raw = code.trim().trim_matches('"').trim_matches('\'');
+    // 诊断：把回调输入的**形状**记下来（不记内容 —— 那是凭据）。
+    // 形状 = 长度 + 首字符 + 是否 JSON。这样「为什么没解析出来」不用猜。
+    crate::logging::log(
+        "[Dumate]",
+        &format!(
+            "收到登录回调：长度 {}，首字符 {:?}，是 JSON={}",
+            raw.len(),
+            raw.chars().next().unwrap_or('?'),
+            raw.starts_with('{')
+        ),
+    );
     if raw.is_empty() {
         return Ok(proto::LoginPoll::Failed {
             message: "没有收到 Cookie".into(),
         });
     }
-    let cookie = if raw.starts_with('{') {
-        match cookie_from_json(raw) {
-            Ok(cookie) => cookie,
-            Err(message) => return Ok(proto::LoginPoll::Failed { message }),
-        }
-    } else {
-        match accounts::parse_cookie(raw) {
-            Ok(cookie) => cookie,
-            Err(message) => return Ok(proto::LoginPoll::Failed { message }),
-        }
+    // ── 两种形态都要认，且**都不能靠字段名定生死** ──────────────
+    // 1. 桌面壳内置窗口自动捕获 → `{"cookies":[{name,value,domain,path}…],…}`
+    // 2. 用户手动粘贴 → `BDUSS=…; STOKEN=…; bce-sessionid=…`
+    //
+    // 判定交给接口（`validate()` 打 `/api/dumate/user/info`）。静态字段表
+    // 只在「明显不是 Cookie」时拦一下（比如整段没一个 `=`）。
+    let cookie = match accounts::parse_cookie_loose(raw) {
+        Ok(cookie) => cookie,
+        Err(message) => return Ok(proto::LoginPoll::Failed { message }),
     };
     match accounts::validate(&cookie).await {
         Ok(credentials) => Ok(proto::LoginPoll::Done {
@@ -142,36 +152,4 @@ pub async fn callback(code: &str) -> Result<proto::LoginPoll, String> {
         }),
         Err(error) => Ok(proto::LoginPoll::Failed { message: error.message }),
     }
-}
-
-/// 把桌面壳的 cookie JSON 摊成 `name=value; …`。
-///
-/// 不在这里做「有没有关键字段」的判定 —— 交给 `accounts::parse_cookie`
-/// 统一报错，两路（自动捕获 / 手动粘贴）的失败文案才一致。
-fn cookie_from_json(raw: &str) -> Result<String, String> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(raw).map_err(|_| "登录回调不是合法 JSON".to_string())?;
-    let list = parsed
-        .get("cookies")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "登录回调里没有 cookies 数组".to_string())?;
-    let mut parts: Vec<String> = Vec::new();
-    for item in list {
-        let name = item.get("name").and_then(serde_json::Value::as_str).unwrap_or("").trim();
-        if name.is_empty() {
-            continue;
-        }
-        let value = item
-            .get("value")
-            .map(|value| match value {
-                serde_json::Value::String(text) => text.clone(),
-                other => other.to_string(),
-            })
-            .unwrap_or_default();
-        parts.push(format!("{name}={value}"));
-    }
-    if parts.is_empty() {
-        return Err("登录回调里的 cookies 是空的".to_string());
-    }
-    Ok(parts.join("; "))
 }
