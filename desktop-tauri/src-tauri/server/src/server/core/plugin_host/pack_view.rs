@@ -620,11 +620,18 @@ mod icon_tests {
     /// 聚合包按 id 取图：这正是本 fork 需要的形态（一个包 22 家）。
     #[test]
     fn provider_icon_reads_by_id() {
-        let dir = fixture("byid", &[("dumate.png", PNG), ("quwork.png", PNG)]);
+        // 两张图内容**必须不同** —— 否则「不能串」这条断言是假的：
+        // 同一份字节 base64 后必然相等（第一版就栽在这，用例自己写错了）。
+        let mut other = PNG.to_vec();
+        other.push(0x00);
+        let dir = fixture(
+            "byid",
+            &[("dumate.png", PNG), ("quwork.png", &other)],
+        );
         let icon = provider_icon(&dir, "assets", "dumate").expect("应读到 dumate 的图");
         assert!(icon.starts_with("data:image/png;base64,"), "应是 PNG data URI");
-        let other = provider_icon(&dir, "assets", "quwork").expect("应读到 quwork 的图");
-        assert_ne!(icon, other, "两家各自的图不能被串");
+        let other_icon = provider_icon(&dir, "assets", "quwork").expect("应读到 quwork 的图");
+        assert_ne!(icon, other_icon, "两家各自的图不能被串");
         fs::remove_dir_all(&dir).ok();
     }
 
