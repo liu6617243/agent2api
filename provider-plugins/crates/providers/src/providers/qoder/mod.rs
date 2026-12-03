@@ -271,17 +271,16 @@ impl Provider for QoderProvider {
         //     `expires_at`（见 `balance.rs` 的 `web_credit_packs`）；不申报这一位，
         //     那一列会退回读访问令牌的 `expiresAt`，显示成「凭证还剩几天」——
         //     与「哪笔钱先过期」完全无关。漏了它就是 raccoon 那次「8 天后」的同一个坑。
-        //     **但只给 Qoder 两个站点开**：`meta()` 是四站共用的，而千问办公的
-        //     `qwenwork_document()` 逐行都不带 `expireAt`（`credit_row(..., None, ...)`
-        //     的到期位一律传 None，只有 `subscription.expireAt` 那个套餐续期时刻）。
-        //     给它开这一位，`CreditExpiryCell` 会因为「没有会到期的批次」而恒显示
-        //     「—」，把原本能看的凭证到期也弄丢 —— 比不开更糟。
-        //   `edition` —— 公开形态带 `edition` 供徽章显示。
-        //   `email_as_name` —— 本家账号以邮箱报名字。
+        //
+        //     千问办公**也开了**（原先排除，是错的）：`/api/v1/adapter/user/wallets`
+        //     的 `active_wallets.wallets[]` 是逐笔数组，每笔都带 `valid_to`
+        //     （抓包实测：三笔分别 2026-12-21 / 2027-01-01 / 2027-01-03）。
+        //     上一版只读了三档汇总、跳过这个数组，才以为「千问办公没有到期时刻」。
+        //     现在 `qwenwork_document` 会把逐笔行写进 `credits[].expireAt`。
         .with_account_features(proto::AccountFeatures {
             usage: true,
             credit_detail: true,
-            credit_expiry: !self.site.is_qwenwork(),
+            credit_expiry: true,
             edition: true,
             identifier: vec!["uid".to_string(), "userId".to_string()],
             expiry: vec!["expiresAt".to_string()],

@@ -208,6 +208,27 @@ fn credit_row(
     Some(Value::Object(row))
 }
 
+/// 带**到期时刻**的明细行。`expire_at` 是**毫秒**（`credits[].expireAt` 的口径）。
+///
+/// ── 为什么不给 `credit_row` 加参数 ──────────────────────────
+/// 它有 6 个调用点（Qoder 三个桶 + 千问办公积分），那些行本来就没有单一到期
+/// 时刻（是聚合桶）。硬塞一个 `Option` 参数会让每个调用点都写一遍 `None`，
+/// 而真正需要到期的只有「逐笔钱包」这一种 —— 单独一个函数更清楚。
+fn credit_row_expiring(
+    name: &str,
+    remain: Option<f64>,
+    expire_at_ms: i64,
+    doc_unit: &str,
+) -> Option<Value> {
+    let mut row = credit_row(name, None, None, remain, None, doc_unit)?;
+    if expire_at_ms > 0 {
+        if let Some(object) = row.as_object_mut() {
+            object.insert("expireAt".to_string(), json!(expire_at_ms));
+        }
+    }
+    Some(row)
+}
+
 /// 用**网页会话**读积分批次明细 → `credits[]` 的批次行。
 ///
 /// ── 为什么要另一条通道 ──────────────────────────────────────
@@ -397,6 +418,20 @@ const POOLS: &[(&str, &str, &str)] = &[
     ("longterm_credits", "长期积分", "longterm_credits"),
 ];
 
+/// 取 `active_wallets.wallets[]`（逐笔钱包）。
+///
+/// 上游把这个数组放在 `data.active_wallets.wallets`；也兼容顶层直接给
+/// `wallets` 的形态（两处都是抓包见过的形状）。
+fn active_wallets(wallets: &Value) -> Vec<&Value> {
+    let data = unwrap(wallets);
+    let list = data
+        .get("active_wallets")
+        .and_then(|active| active.get("wallets"))
+        .or_else(|| data.get("wallets"))
+        .and_then(Value::as_array);
+    list.map(|items| items.iter().collect()).unwrap_or_default()
+}
+
 /// 钱包（`/api/v1/adapter/user/wallets`）→ 逐格余额。
 ///
 /// 每一格的 `total_balance` 是这一档**还剩多少**（不是总额）；读不到的池不
@@ -447,6 +482,38 @@ fn qwenwork_document(context: &Value, wallets: Option<&Value>) -> Value {
     // 公有云的个人账号有这三档池：它们的分项是「余额里都是什么」，
     // 所以只作明细行，不再叠加进 `available`（那份余额本来就是三档之和）。
     if let Some(wallets) = wallets {
+        // ── 逐笔钱包：每笔各自什么时候到期 ──────────────────────
+        // `active_wallets.wallets[]` 是**逐笔**数组（抓包实测）：
+        //
+        // ```json
+        // {"active_wallets":{"wallets":[
+        //   {"balance":1971.0428,"valid_to":"2026-12-21T01:40:57.589+08:00"},
+        //   {"balance":100,     "valid_to":"2027-01-01T00:00:00+08:00"},
+        //   {"balance":500,     "valid_to":"2027-01-03T20:26:38+08:00"}
+        // ]}}
+        // ```
+        //
+        // 上一版只读了三档汇总（`daily/monthly/longterm_credits` 的
+        // `total_balance`），**把这个逐笔数组整个跳过了** —— 于是每行都没有
+        // `expireAt`，「有效期」列只能退回读凭证到期。上游其实是有的。
+        for (index, wallet) in active_wallets(wallets).iter().enumerate() {
+            let balance = number(wallet.get("balance"));
+            let expire_at = wallet
+                .get("valid_to")
+                .or_else(|| wallet.get("validTo"))
+                .and_then(Value::as_str)
+                .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+                .map(|time| time.timestamp_millis())
+                .unwrap_or(0);
+            // 名字用「积分包 N」而不是三档汇总名 —— 逐笔行看不出属于哪一档
+            // （上游没给），编号比编一个档位名诚实。
+            let label = format!("积分包 {}", index + 1);
+            if let Some(row) = credit_row_expiring(&label, balance, expire_at, unit) {
+                credits.push(row);
+            }
+        }
+        // 三档汇总行照旧保留：它们回答「余额里各档还剩多少」，与逐笔的
+        // 「哪笔先作废」是两个问题。汇总行不带 `expireAt`（它们没有单一时刻）。
         for (label, balance) in wallet_pools(wallets) {
             if let Some(row) = credit_row(&label, None, None, Some(balance), None, unit) {
                 credits.push(row);
