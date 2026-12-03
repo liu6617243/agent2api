@@ -1755,23 +1755,47 @@ async fn run_dynamic_login(
                 if window.url().is_ok_and(|url| dumate_login_url(&url)) {
                     let cookies = match read_window_cookies(window).await {
                         Ok(cookies) => cookies,
-                        Err(_) => break Err("读取百度搭子登录窗口失败，请重新发起或改用粘贴 Cookie".into()),
+                        Err(error) => {
+                            eprintln!("[Dumate] 读取登录窗口 Cookie 失败: {error}");
+                            break Err("读取百度搭子登录窗口失败，请重新发起或改用粘贴 Cookie".into());
+                        }
                     };
                     if !login_is_current(app, flow) { break Ok(json!({"ok":false,"canceled":true})); }
-                    if let Some(cookie) = dumate_cookie_payload(&cookies) {
-                        match &dumate_cookie_seen {
-                            Some((previous, since)) if previous == &cookie && since.elapsed() >= Duration::from_secs(4) => {
-                                // 原 flow 的凭据只提交一次；未知提交结果继续由原 /wait 确认。
-                                dumate_submitted = true;
-                                let _ = gateway::call("POST", "/api/session/login/callback",
-                                    Some(&json!({"state":flow,"callbackUrl":cookie}))).await;
-                                dumate_cookie_seen = None;
+                    match dumate_cookie_payload(&cookies) {
+                        Some(cookie) => {
+                            // 诊断：只记形状（长度与是否含会话字段），不记凭据本身。
+                            let has_session = cookie.contains("bce-long-term-sessionid");
+                            let has_csrf = cookie.contains("bce-user-info");
+                            eprintln!(
+                                "[Dumate] 捕获到候选 Cookie：{} 字节，长效会话={} csrf={}",
+                                cookie.len(), has_session, has_csrf
+                            );
+                            match &dumate_cookie_seen {
+                                Some((previous, since)) if previous == &cookie && since.elapsed() >= Duration::from_secs(4) => {
+                                    // 原 flow 的凭据只提交一次；未知提交结果继续由原 /wait 确认。
+                                    dumate_submitted = true;
+                                    let ok = gateway::call("POST", "/api/session/login/callback",
+                                        Some(&json!({"state":flow,"callbackUrl":cookie}))).await;
+                                    eprintln!("[Dumate] 提交自动捕获的凭据，结果 ok={:?}", ok.is_ok());
+                                    dumate_cookie_seen = None;
+                                }
+                                Some((previous, _)) if previous == &cookie => {}
+                                _ => dumate_cookie_seen = Some((cookie, tokio::time::Instant::now())),
                             }
-                            Some((previous, _)) if previous == &cookie => {}
-                            _ => dumate_cookie_seen = Some((cookie, tokio::time::Instant::now())),
                         }
-                    } else { dumate_cookie_seen = None; }
+                        None => {
+                            eprintln!(
+                                "[Dumate] 窗口 Cookie 还不够（需 bce-long-term-sessionid + bce-user-info），当前 {} 条",
+                                cookies.len()
+                            );
+                            dumate_cookie_seen = None;
+                        }
+                    }
+                } else {
+                    eprintln!("[Dumate] 窗口当前不在百度域名上，暂不捕获");
                 }
+            } else {
+                eprintln!("[Dumate] 没有内置窗口（系统浏览器模式），无法自动捕获");
             }
         }
         match poll_once(flow).await {
