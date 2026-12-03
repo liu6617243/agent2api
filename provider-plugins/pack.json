@@ -115,6 +115,18 @@
       "default_enabled": true
     },
     {
+      "id": "quwork",
+      "label": "QuWork",
+      "order": 33,
+      "default_enabled": true
+    },
+    {
+      "id": "dumate",
+      "label": "百度搭子",
+      "order": 34,
+      "default_enabled": true
+    },
+    {
       "id": "cline-pass",
       "label": "Cline 订阅池",
       "order": 18,
