@@ -293,7 +293,6 @@ function Agents(): React.ReactElement {
           <StateBadge state={installed ? 'ok' : 'warn'} label={t('{n} / {total} 个客户端已写入配置', { n: installed, total: data.cards.length })} />
           <StateBadge state={alive ? 'ok' : 'idle'} label={t('{n} 个有真实调用', { n: alive })} />
           <Badge variant='outline' shape='tag'>{data.tools} {t('个工具')}</Badge>
-          <Badge variant='outline' shape='tag'>{data.injectAgentsMd ? t('会写指令文件') : t('只写 MCP 配置')}</Badge>
         </div>
         <div className='mm-status-grid mm-status-compact'>
           <span>{t('服务名')}</span><code>{data.serverName}</code>

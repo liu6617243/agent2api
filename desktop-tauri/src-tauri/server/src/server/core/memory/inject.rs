@@ -98,6 +98,22 @@ struct Composed {
 pub const MARKER: &str = "<agent2api-memory>";
 const MARKER_END: &str = "</agent2api-memory>";
 
+/// 一行记忆带的短 id 长度。
+///
+/// 六位的取舍：本机记忆 id 形如 `20261120-0548-824864`，前六位就含「日期 + 时刻」，
+/// 在人眼可读的同时也基本唯一；再短（四位）会撞同分钟的条目，再长（完整 id）
+/// 每条多占 6 个字符的预算，对「定位到某条」没有增量价值。
+const SHORT_ID_LEN: usize = 6;
+
+/// 取一条记忆的短 id（不足六位就取全部）。
+///
+/// 不做哈希、不取后缀：哈希出来的六字符对不上任何文件名，用户拿到也查不了；
+/// 取前缀是因为它本身就是磁盘文件名的一部分 —— 拿这六位去 `浏览` 页搜，
+/// 或直接去记忆目录找 `20261120-0548-…`，都能对上。
+fn short_id(id: &str) -> String {
+    id.chars().take(SHORT_ID_LEN).collect()
+}
+
 /// 画像段最多几条。
 ///
 /// 硬编码 2 而不是跟着 `inject.maxItems`（默认 6）走：画像是「你是什么样的人」
@@ -1126,23 +1142,30 @@ fn rule_candidate(entry: &MemoryEntry) -> bool {
 /// 标题是裸标识符时只渲染摘要 —— 那一长串十六进制对模型是纯噪音（见
 /// [`junk_title`]）。
 fn line(entry: &MemoryEntry, width: usize) -> String {
+    // 行尾的 `[#xxxxxx]` 是**溯源标记**：只有它能回答「模型为什么拿三周前的
+    // 结论去改刚改对的代码」—— 用户把那串短 id 贴回来，就能直接定位到具体
+    // 条目。没有它时，注入块是一堆无主陈述，出了问题只能全库翻。
+    //
+    // 放在行尾而不是行首：行首那一段 `[类型]` 决定这条怎么读，放短 id 会把
+    // 每行的开头挤成两对方括号。行尾是「读完内容才要追出处」的位置。
+    let tag = short_id(&entry.id);
     let summary = entry.summary(width);
     if junk_title(&entry.title) {
         if !summary.trim().is_empty() {
-            return format!("- [{}] {}", entry.kind.label(), summary);
+            return format!("- [{}] {} [#{tag}]", entry.kind.label(), summary);
         }
         // 标题没用、摘要也空：这条拿不出任何可读内容，标题就是全部
         return format!(
-            "- [{}] {}",
+            "- [{}] {} [#{tag}]",
             entry.kind.label(),
             truncate_chars(&entry.title, width)
         );
     }
     if summary.trim().is_empty() {
-        format!("- [{}] {}", entry.kind.label(), truncate_chars(&entry.title, width))
+        format!("- [{}] {} [#{tag}]", entry.kind.label(), truncate_chars(&entry.title, width))
     } else {
         format!(
-            "- [{}] {} —— {}",
+            "- [{}] {} —— {} [#{tag}]",
             entry.kind.label(),
             truncate_chars(&entry.title, width),
             summary
@@ -1236,7 +1259,11 @@ fn note_traced(composed: &Composed, query: &str, tokens: usize, agent: Option<&s
     //
     // 台账要回答的是「当时在聊什么」，一句开头就够；要看全文，聊天记录本身
     // 还在，那里才是它的正确落点。
-    let short = truncate_chars(query, 240);
+    //
+    // 末尾的 `trace=` 与注入块头那串完全一致（同一个 `trace_id`）：用户从
+    // 模型回复里抄下那串，就能在这一列里直接搜到那一次注入 —— 只写在块头、
+    // 不写进台账，等于这串编号没有任何可检索的落点。
+    let short = format!("{} [trace={}]", truncate_chars(query, 220), trace_id(&composed.ids));
     if !super::index::global().trace_inject(&composed.ids, &short, tokens, agent, None) {
         INJECT_UNTRACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1631,7 +1658,7 @@ fn build_from(
         return None;
     }
     Some(Composed {
-        block: format!("{MARKER}\n{}\n{body}{MARKER_END}", header().trim_end()),
+        block: format!("{MARKER}\n{}\n{body}{MARKER_END}", header(&hit_ids).trim_end()),
         ids: hit_ids,
     })
 }
@@ -1641,10 +1668,41 @@ fn build_from(
 /// 最后那句「磁盘代码才是唯一现实」是硬约束，不能省：没有它，模型会拿三周前的
 /// 记忆去「修复」刚改对的代码 —— 那比没有记忆糟得多（`agents::INSTRUCTION_BLOCK`
 /// 里同一条，两处必须一致）。
-fn header() -> String {
-    "以下是本机记忆中枢里与本次任务相关的既有结论。\n\
-     它们是历史陈述，不代表当前代码状态；与本次对话冲突时以本次为准，改文件前先读文件。\n\n"
-        .to_string()
+///
+/// ── trace 这一行 ────────────────────────────────────────────
+/// 台账里已经有「这次注入了哪几条」（`note_traced` → `recall_log`），但那只有
+/// 运维能看到：模型看不到、用户也引用不到。补上这行之后，用户只要说「`trace=…`
+/// 那次给错了」，就能从注入预览或台账里把那一整块翻出来核对 —— 不必靠猜。
+///
+/// trace id 取**本次注入引用的条目 id 列表**的散列，而不是请求时刻的随机数：
+/// 同样一组记忆被注入两次（重试、60 秒缓存命中）要得到同一个 id，否则「同一批
+/// 记忆出现了两次、却是两个 trace」会让对账的人以为是两次不同的注入。它和
+/// 短 id 一样只用于定位，不参与任何判据。
+fn header(ids: &[String]) -> String {
+    format!(
+        "trace={}\n\
+         以下是本机记忆中枢里与本次任务相关的既有结论，行尾 [#xxxxxx] 是该条记忆的短 id。\n\
+         它们是历史陈述，不代表当前代码状态；与本次对话冲突时以本次为准，改文件前先读文件。\n\n",
+        trace_id(ids)
+    )
+}
+
+/// 一次注入的追溯编号。
+///
+/// 取**本次注入引用的条目 id 列表**的散列，而不是请求时刻的随机数：同样一组
+/// 记忆被注入两次（重试、60 秒缓存命中）要得到同一个 id，否则「同一批记忆
+/// 出现了两次、却是两个 trace」会让对账的人以为是两次不同的注入。它和短 id
+/// 一样只用于定位，不参与任何判据。
+fn trace_id(ids: &[String]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in ids {
+        for byte in id.as_bytes() {
+            hash ^= *byte as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0x1f;
+    }
+    format!("{hash:08x}")
 }
 
 // ── 注入到请求体 ─────────────────────────────────────────────
@@ -2603,9 +2661,51 @@ mod tests {
     #[test]
     fn header_forbids_trusting_stale_memory() {
         // 这条文案是硬约束：少了它，模型会拿旧记忆去改刚改对的代码
-        let text = header();
+        let text = header(&[]);
         assert!(text.contains("不代表当前代码状态"), "{text}");
         assert!(text.contains("改文件前先读文件"), "{text}");
+    }
+
+    // ── 溯源标记（2026-12-03）────────────────────────────────
+
+    #[test]
+    fn injected_lines_carry_a_locatable_short_id() {
+        // 没有这一标记时，注入块是一堆无主陈述：用户说「这条记忆是错的」之后
+        // 只能全库翻。有了它，六位短 id 直接对上记忆文件名（`20261120-0548-…`）。
+        let entry = MemoryEntry::draft(
+            "20261120-0548-824864",
+            "改文件前先读文件",
+            MemoryKind::Preference,
+            "改文件前先读文件，别凭记忆改",
+        );
+        let rendered = line(&entry, 56);
+        assert!(
+            rendered.ends_with("[#202611]"),
+            "行尾必须是这条记忆的短 id：{rendered}"
+        );
+        assert!(
+            rendered.contains("改文件前先读文件"),
+            "正文不能为了标记被挤掉：{rendered}"
+        );
+        // 短 id 本身要能在磁盘上对上 —— 它是文件名的前缀，不是哈希出来的新串
+        assert_eq!(short_id("20261120-0548-824864"), "202611");
+        // 短于六位的 id 不能 panic，也不能被补成别的样子
+        assert_eq!(short_id("a1"), "a1");
+    }
+
+    #[test]
+    fn trace_id_is_stable_for_the_same_set_of_memories() {
+        // 同一组记忆被注入两次（重试、缓存命中）必须得到同一个 trace id。
+        // 用「请求时刻」当 id 的后果是：用户拿 trace 来对账时发现同一批内容
+        // 有两个编号，会以为是两次不同的注入 —— 溯源反而更查不清。
+        let one = header(&["m1".to_string(), "m2".to_string()]);
+        let two = header(&["m1".to_string(), "m2".to_string()]);
+        assert_eq!(one, two);
+        assert!(one.contains("trace="), "{one}");
+        // 换一组记忆要换一个 id，否则追溯不到具体那一次
+        assert_ne!(one, header(&["m3".to_string()]));
+        // 块头要告诉模型行尾那串是什么，否则六位短 id 会被当成乱码忽略
+        assert!(one.contains("短 id"), "{one}");
     }
 
     #[test]
