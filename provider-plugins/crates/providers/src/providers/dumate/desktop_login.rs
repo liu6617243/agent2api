@@ -83,3 +83,45 @@ pub fn cancel(flow: &str) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(flow);
 }
+
+/// 百度账号登录页（登录成功后会跳到 console.bce.baidu.com）。
+pub const LOGIN_URL: &str =
+    "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F";
+
+/// 浏览器登录：起一个流程，让用户去登录页登录后回填 Cookie。
+///
+/// 这一路是**手动回调**：网关打开授权页 → 用户在 DevTools 复制 Cookie →
+/// 填回界面 → 网关调 [`callback`] 交给我们。关键 Cookie 是 httpOnly，
+/// 插件开不了浏览器去自动抓，所以只能这样。
+pub async fn start_browser() -> Result<proto::LoginStart, String> {
+    let flow = format!("dumate-browser-{}", crate::ids::uuid_v4());
+    Ok(proto::LoginStart {
+        flow,
+        url: LOGIN_URL.to_string(),
+        instructions: "在打开的页面里登录百度账号，登录成功后会跳到 console.bce.baidu.com；然后按 F12 打开 DevTools → Network，复制请求头里的 Cookie 整行填回这里。".into(),
+        // 手动回调型流程：没有轮询间隔，网关等用户回填。
+        poll_interval_ms: 0,
+        external_browser: false,
+        allowed_hosts: Vec::new(),
+    })
+}
+
+/// 收到用户回填的 Cookie：校验后落成账号。
+pub async fn callback(code: &str) -> Result<proto::LoginPoll, String> {
+    let raw = code.trim().trim_matches('"').trim_matches('\'');
+    if raw.is_empty() || !raw.contains('=') {
+        return Ok(proto::LoginPoll::Failed {
+            message: "请粘贴请求头中 Cookie 行的完整值".into(),
+        });
+    }
+    let cookie = match accounts::parse_cookie(raw) {
+        Ok(cookie) => cookie,
+        Err(message) => return Ok(proto::LoginPoll::Failed { message }),
+    };
+    match accounts::validate(&cookie).await {
+        Ok(credentials) => Ok(proto::LoginPoll::Done {
+            account: accounts::normalized(credentials),
+        }),
+        Err(error) => Ok(proto::LoginPoll::Failed { message: error.message }),
+    }
+}

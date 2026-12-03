@@ -296,8 +296,20 @@ impl Provider for DumateProvider {
             if method == "desktop" || index == 0 {
                 return desktop_login::start().await;
             }
-            Err("百度搭子只用「本机桌面端登录态」方式发起登录；粘贴 Cookie 请用「添加账号」表单".to_string())
+            if method == "browser" || index == 1 {
+                return desktop_login::start_browser().await;
+            }
+            Err("百度搭子的登录方式：0 = 本机桌面端登录态，1 = 百度账号浏览器登录；粘贴 Cookie 请用「添加账号」表单".to_string())
         })
+    }
+
+    /// 用户把 Cookie 回填回来（`callbackInput: "code"` 的手动回调）。
+    fn login_callback<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        callback: proto::LoginCallback,
+    ) -> SendFuture<'a, proto::LoginPoll> {
+        Box::pin(async move { desktop_login::callback(&callback.code).await })
     }
 
     fn login_poll<'a>(&'a self, _ctx: &'a PluginCtx, flow: &'a str) -> SendFuture<'a, proto::LoginPoll> {
@@ -373,20 +385,11 @@ fn login_methods() -> Value {
             "methodIndex": 1,
             "type": "oauth",
             "label": "百度账号浏览器登录（无需安装百度搭子）",
-            "instructions": "1. 打开百度登录页（https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F）登录百度账号，登录成功后会跳到 console.bce.baidu.com。\n2. 在 console.bce.baidu.com 页面按 F12 打开 DevTools → Network（网络）面板，刷新页面，点第一个请求。\n3. 在 Request Headers（请求标头）里找到 Cookie 一行，右键 → Copy value（复制值），把整段粘贴到下方。\n（不要用 document.cookie：关键登录 Cookie 是 httpOnly，控制台拿不到）",
-            "prompts": [
-                {
-                    "key": "cookie",
-                    "type": "text",
-                    "label": "Cookie（DevTools → Request Headers → Cookie 整行）",
-                    "placeholder": "BDUSS=…; STOKEN=…; bce-sessionid=…",
-                    "secret": true,
-                    "optional": false,
-                },
-            ],
+            "instructions": "1. 点上方按钮打开百度登录页，登录百度账号（登录成功后会跳到 console.bce.baidu.com）。\n2. 在 console.bce.baidu.com 页面按 F12 打开 DevTools → Network（网络）面板，刷新页面，点第一个请求。\n3. 在 Request Headers（请求标头）里找到 Cookie 一行，右键 → Copy value（复制值），把整段粘贴到下方。\n（不要用 document.cookie：关键登录 Cookie 是 httpOnly，控制台拿不到）",
+            "prompts": [],
             "localOnly": false,
-            "manualCallback": false,
-            "callbackInput": "url",
+            "manualCallback": true,
+            "callbackInput": "code",
         },
         {
             "methodIndex": 2,
