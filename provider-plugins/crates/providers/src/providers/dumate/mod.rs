@@ -99,7 +99,16 @@ impl Provider for DumateProvider {
             })
             .with_account_features(proto::AccountFeatures {
                 usage: true,
-                // 赠送包带到期时刻，可以给逐份列表
+                // `credit_detail` —— `query_usage` 出 `credits[]`（逐笔积分包：
+                //   来源名 / 面额 / 已用 / 剩余 / 到期时刻），界面据此画明细列表。
+                // `credit_expiry` —— 每笔的 `expireDate`（秒）乘 1000 写成
+                //   `credits[].expireAt`（毫秒），「有效期」列才有值可读。
+                //
+                //   口径：**只放会真正到期的批次**。上游用 `4102415940`
+                //   （2099-12-31 23:59）当「长期有效」的哨兵值，那笔不进
+                //   `credits[]` —— 否则「有效期」列会显示「还有 26000 多天」，
+                //   还会挤掉真正快到期的那笔（该列的取法是「最先到期的有效批次」）。
+                //   余额照样计入顶层 `available` / `total`，只是不参与到期展示。
                 credit_detail: true,
                 credit_expiry: true,
                 ..Default::default()
