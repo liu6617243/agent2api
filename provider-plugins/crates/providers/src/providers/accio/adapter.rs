@@ -523,6 +523,33 @@ impl Provider for AccioProvider {
 
     // ── 登录（回调型 / 设备授权）──────────────────────────────
 
+    /// 网关添加账号时先问 `auth.methods`。
+    ///
+    /// 插件 provider 的 `dynamic_login()` 恒为真，网关**只**认这个动作；
+    /// 不实现就返回 501，界面显示「无法读取登录方式」。
+    fn admin_action<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        _account: &'a str,
+        action: &'a str,
+        _payload: &'a Value,
+    ) -> SendFuture<'a, Value> {
+        Box::pin(async move {
+            match action {
+                "auth.methods" => Ok(serde_json::json!({ "methods": [
+                    {
+                        "methodIndex": 0, "type": "oauth", "label": "浏览器登录",
+                        "instructions": "在打开的 Accio 授权页完成登录，完成后回到这里等待几秒",
+                        "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+                    },
+                ] })),
+                other => Err(agent2api_provider_sdk::unsupported(format!(
+                    "Accio 不支持管理动作「{other}」"
+                ))),
+            }
+        })
+    }
+
     fn login_start<'a>(
         &'a self,
         _ctx: &'a PluginCtx,

@@ -265,9 +265,63 @@ impl Provider for DumateProvider {
         })
     }
 
+    // ── 管理动作 ──────────────────────────────────────────────
+
+    /// 网关添加账号时先问 `auth.methods`。
+    ///
+    /// ── 不实现会怎样 ────────────────────────────────────────────
+    /// 这家申报了 `dynamic_login`，网关就走动态登录那条路；`auth.methods`
+    /// 没实现时返回 501，界面上就是「无法读取登录方式」。声明了
+    /// `LoginMethod::Token` 不等于能登录 —— **两条路各走各的**：
+    /// `meta().login` 只用于展示，真正驱动表单的是这个动作。
+    fn admin_action<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        _account: &'a str,
+        action: &'a str,
+        _payload: &'a Value,
+    ) -> SendFuture<'a, Value> {
+        Box::pin(async move {
+            match action {
+                "auth.methods" => Ok(login_methods()),
+                _ => Err(agent2api_provider_sdk::unsupported(
+                    "百度搭子不支持该管理动作",
+                )),
+            }
+        })
+    }
+
     fn account_identity(&self, secret: &Value) -> Result<String, String> {
         accounts::Credentials::from_secret(secret)
             .map(|credentials| credentials.identity())
             .map_err(|error| error.message)
     }
+}
+
+/// 「粘贴 Cookie」这一种登录方式的元数据。
+///
+/// 关键 Cookie（`bce-sessionid`）是 httpOnly，`document.cookie` 拿不到 ——
+/// 提示里必须写明从 Network 面板复制，否则用户会照常见做法抄一份空的回来。
+fn login_methods() -> Value {
+    serde_json::json!({ "methods": [
+        {
+            "methodIndex": 0,
+            "type": "api",
+            "label": "粘贴 Cookie",
+            "instructions": "在浏览器登录 console.bce.baidu.com 后，打开 DevTools → Network，点任一请求，复制 Request Headers 里的 Cookie 整行。关键字段 bce-sessionid 是 httpOnly，document.cookie 取不到。",
+            "prompts": [
+                {
+                    "key": "cookie",
+                    "type": "text",
+                    "label": "Cookie",
+                    "placeholder": "BDUSS=…; STOKEN=…; bce-sessionid=…",
+                    "secret": true,
+                    "optional": false,
+                },
+            ],
+            "localOnly": false,
+            "manualCallback": false,
+            "callbackInput": "url",
+        },
+    ] })
 }

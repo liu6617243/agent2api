@@ -329,6 +329,44 @@ impl Provider for MonkeyCodeProvider {
         Ok(accounts::account_view(self.region, secret))
     }
 
+    // ── 管理动作 ──────────────────────────────────────────────
+
+    /// 网关添加账号时先问 `auth.methods`。
+    ///
+    /// 插件 provider 的 `dynamic_login()` 恒为真，网关**只**认这个动作；
+    /// 不实现就返回 501，界面显示「无法读取登录方式」。`meta().login`
+    /// 只用于展示，驱动表单的是这里。
+    fn admin_action<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        _account: &'a str,
+        action: &'a str,
+        _payload: &'a Value,
+    ) -> SendFuture<'a, Value> {
+        Box::pin(async move {
+            match action {
+                "auth.methods" => Ok(serde_json::json!({ "methods": [
+        {
+            "methodIndex": 0, "type": "oauth", "label": "网页登录",
+            "instructions": "在桌面内嵌窗口完成官方登录，成功后自动添加账号；浏览器面板请粘贴 session",
+            "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        },
+        {
+            "methodIndex": 1, "type": "api", "label": "Session",
+            "instructions": "monkeycode_ai_session 的值（可整行粘贴 Cookie）",
+            "prompts": [
+                { "key": "session", "type": "text", "label": "Session", "placeholder": "Session", "secret": true, "optional": false },
+            ],
+            "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        },
+                ] })),
+                other => Err(agent2api_provider_sdk::unsupported(format!(
+                    "monkeycode 不支持管理动作「{other}」"
+                ))),
+            }
+        })
+    }
+
     fn account_identity(&self, secret: &Value) -> Result<String, String> {
         Ok(accounts::identity_of(secret))
     }

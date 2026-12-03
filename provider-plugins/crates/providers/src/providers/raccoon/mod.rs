@@ -517,6 +517,44 @@ impl Provider for RaccoonProvider {
         Ok(account_view(secret, ""))
     }
 
+    // ── 管理动作 ──────────────────────────────────────────────
+
+    /// 网关添加账号时先问 `auth.methods`。
+    ///
+    /// 插件 provider 的 `dynamic_login()` 恒为真，网关**只**认这个动作；
+    /// 不实现就返回 501，界面显示「无法读取登录方式」。`meta().login`
+    /// 只用于展示，驱动表单的是这里。
+    fn admin_action<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        _account: &'a str,
+        action: &'a str,
+        _payload: &'a Value,
+    ) -> SendFuture<'a, Value> {
+        Box::pin(async move {
+            match action {
+                "auth.methods" => Ok(serde_json::json!({ "methods": [
+        {
+            "methodIndex": 0, "type": "oauth", "label": "网页登录",
+            "instructions": "打开小浣熊官方登录页，登录后自动回填账号",
+            "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        },
+        {
+            "methodIndex": 1, "type": "api", "label": "登录态 JSON",
+            "instructions": "粘贴 auth.json 的内容，或直接粘贴 accessToken",
+            "prompts": [
+                { "key": "credentials", "type": "text", "label": "登录态 JSON", "placeholder": "登录态 JSON", "secret": true, "optional": false },
+            ],
+            "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        },
+                ] })),
+                other => Err(agent2api_provider_sdk::unsupported(format!(
+                    "raccoon 不支持管理动作「{other}」"
+                ))),
+            }
+        })
+    }
+
     fn account_identity(&self, secret: &Value) -> Result<String, String> {
         Ok(identity_of(secret))
     }
