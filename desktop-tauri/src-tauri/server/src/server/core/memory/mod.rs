@@ -2035,6 +2035,11 @@ fn dedup_keeper(entry: &MemoryEntry, candidate_id: &str) -> DedupKeeper {
 
 /// 一条记忆与另一条的「整体近似度」：正文 Dice、正文编辑距离、标题相似度三项加权。
 ///
+/// ── 缺项不惩罚 ──────────────────────────────────────────────
+/// 分母是**有值项**的权重之和，不是常数 —— 没标题的条目不被标题项拉低。
+/// 这一条不是「调参」，它修的是一个真实后果：标题为空时旧算法恒扣 20%，
+/// 让「两条都没标题的高相似正文」停在阈值下方（0.72 vs 阈值 0.72）。
+///
 /// ── 为什么必须只有这一份实现 ────────────────────────────────
 /// 判重有两个入口，判的都是同一件事「这两条是不是在讲同一件事」：
 ///   ① `write_inner` 落地新条目时（`near_duplicate`）
@@ -2053,12 +2058,35 @@ fn pair_similarity(entry: &MemoryEntry, other: &MemoryEntry) -> f64 {
     let dice = dice_coefficient(&entry.body, &other.body);
     let chars = entry.body.chars().count().max(other.body.chars().count()).max(1);
     let edit = 1.0 - (levenshtein(&entry.body, &other.body) as f64) / chars as f64;
-    let title_score = similarity(&entry.title, &other.title);
+
     // 三项各算各的再加权：早先这里把 Dice 与编辑距离都算成了 `similarity()`
-    // 的均值，等于同一个数用了两遍，权重配置（wDice / wEdit）实际没生效
-    let score = (dice * w_dice + edit * w_edit + title_score * w_title)
-        / (w_dice + w_edit + w_title).max(0.001);
-    score.clamp(0.0, 1.0)
+    // 的均值，等于同一个数用了两遍，权重配置（wDice / wEdit）实际没生效。
+    //
+    // 累加写法而不是两个分支各写一遍：权重和分子必须同步增加，写成两个
+    // if/else 分支就等于同一道公式存在两份，改一处忘另一处时两边会静默分叉。
+    let mut weighted = dice * w_dice + edit * w_edit;
+    let mut weights = w_dice + w_edit;
+
+    // ── 缺项不惩罚（2026-12-03）────────────────────────────────
+    // 标题只在**两侧都有**时才进入分子与分母。因为 `similarity()` 对任一空串
+    // 都返回 `0.0`，而这一个 0 同时代表两件相反的事：
+    //   (a) 没法比（至少一侧没标题）—— 不该罚；
+    //   (b) 比了但毫不相似 —— 是真实信号，必须保留。
+    // 旧写法分母恒为 `wDice + wEdit + wTitle`，两者不分，于是「两条都没标题」
+    // 的高相似正文被静默扣掉 20%：dice≈0.9 / edit≈0.9 算出来正好 0.72，
+    // 压在默认阈值上；日志只写「无近似」，看不出扣分来自一个不存在的字段。
+    // 判据取「两侧都非空」而不是「算出的分是否 > 0」，就是 (a)(b) 的区分。
+    if !entry.title.trim().is_empty() && !other.title.trim().is_empty() {
+        weighted += similarity(&entry.title, &other.title) * w_title;
+        weights += w_title;
+    }
+
+    // 权重可能被全配成 0（配置层允许 0~1）：此时没有任何可加权的项，
+    // 返回 0 而不是 NaN，让调用方按「不够近似」处理。
+    if weights <= 0.0 {
+        return 0.0;
+    }
+    (weighted / weights).clamp(0.0, 1.0)
 }
 
 /// L2 近似重复的候选：词面相似度（Dice + 编辑距离）超过 `dedup.l2.candidateThreshold`。
@@ -5188,6 +5216,51 @@ mod tests {
         );
         assert!(pair_similarity(&a, &b) > pair_similarity(&a, &c));
         assert!(pair_similarity(&a, &a) > 0.99);
+    }
+
+    /// 缺标题不许扣分（2026-12-03）。
+    ///
+    /// `MemoryEntry::draft` 造出来的条目 `title` 为空，所以上面那条测试
+    /// 一直在「两侧都没标题」的分支上跑 —— 旧算法照样给它扣了 `wTitle=0.2`：
+    /// 正文几乎相同的 a/b 只拿到 0.72（默认阈值正好 0.72，差一点就进不了
+    /// 候选队列），而日志只会写「无近似」，看不出扣分来自一个不存在的字段。
+    ///
+    /// 这里用**数值**卡住，而不是只断言 `a > b`：只要有人把分母改回常数，
+    /// 下面 0.90 这个断言会立刻红。
+    #[test]
+    fn pair_similarity_does_not_punish_a_missing_title() {
+        let w_dice = config::number("dedup.l2.wDice");
+        let w_edit = config::number("dedup.l2.wEdit");
+        let w_title = config::number("dedup.l2.wTitle");
+
+        // 正文逐字相同、都没标题 → 有值项（dice=1, edit=1）归一后必须是满分。
+        let no_title_a = MemoryEntry::draft("a", "", MemoryKind::Pitfall, "同一段正文");
+        let no_title_b = MemoryEntry::draft("b", "", MemoryKind::Pitfall, "同一段正文");
+        assert!(
+            (pair_similarity(&no_title_a, &no_title_b) - 1.0).abs() < 1e-9,
+            "两段完全相同的无标题正文应当判 1.0，实际 {}",
+            pair_similarity(&no_title_a, &no_title_b)
+        );
+
+        // 一侧有标题、一侧没有 → 也不该罚（没法比 ≠ 比了不相似）。
+        let titled = MemoryEntry::draft("c", "同一个标题", MemoryKind::Pitfall, "同一段正文");
+        assert!(
+            (pair_similarity(&no_title_a, &titled) - 1.0).abs() < 1e-9,
+            "只有一侧有标题时标题项不参与分母，正文相同应当判 1.0"
+        );
+
+        // 两侧都有标题、且标题完全不同 → 这一项必须**真的**参与扣分，
+        // 否则「缺项不惩罚」会被写成「永远不惩罚」。
+        let other_title = MemoryEntry::draft("d", "完全不相干的标题", MemoryKind::Pitfall, "同一段正文");
+        let with_both = pair_similarity(&titled, &other_title);
+        assert!(
+            with_both < 1.0,
+            "两侧都有标题且不相同时必须有扣分，实际 {with_both}"
+        );
+        assert!(
+            (w_dice + w_edit + w_title) > 0.0 && with_both > 0.0,
+            "三项权重与结果都不该退化成 0"
+        );
     }
 
     /// 「被反驳」与「被取代」是两条独立的轴，不能互相顶替。
