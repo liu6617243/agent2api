@@ -666,7 +666,7 @@ impl Provider for QoderProvider {
     ) -> SendFuture<'a, Value> {
         Box::pin(async move {
             match action {
-                "auth.methods" => Ok(super::login_methods_json(self.site)),
+                "auth.methods" => Ok(login_methods_json(self.site)),
                 "risk.status" => Ok(risk::status(self.site)),
                 "risk.install" => risk::install_component()
                     .await

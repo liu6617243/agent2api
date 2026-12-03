@@ -301,11 +301,11 @@ impl Provider for DumateProvider {
     }
 
     fn login_poll<'a>(&'a self, _ctx: &'a PluginCtx, flow: &'a str) -> SendFuture<'a, proto::LoginPoll> {
-        Box::pin(async move { desktop_login::poll(flow) })
+        Box::pin(async move { Ok(desktop_login::poll(flow)) })
     }
 
     fn login_cancel<'a>(&'a self, _ctx: &'a PluginCtx, flow: &'a str) -> SendFuture<'a, ()> {
-        Box::pin(async move { desktop_login::cancel(flow) })
+        Box::pin(async move { desktop_login::cancel(flow); Ok(()) })
     }
 
     // ── 管理动作 ──────────────────────────────────────────────

@@ -561,7 +561,7 @@ impl Provider for AutoClawProvider {
         Box::pin(async move {
             let region = self.region;
             match action {
-                "auth.methods" => Ok(super::login_methods_json(region)),
+                "auth.methods" => Ok(login_methods_json(region)),
                 "login.sms-send" => {
                     let phone = payload.get("phone").and_then(Value::as_str).unwrap_or("");
                     login::send_code(region, phone)
