@@ -1411,7 +1411,31 @@ impl DynamicNavigation {
             if matches!(key, "redirect_uri" | "redirect" | "redirect_url" | "callback_url"
                 | "auth_callback_url" | "navigate_uri" | "return_url") {
                 if let Ok(callback) = url::Url::parse(value) {
-                    if callback.host_str().is_some() && callback.username().is_empty() && callback.password().is_none() {
+                    // ── 只有「本进程能接收」的地址才算回调 ──────────────
+                    // 同一个键名在不同家里含义完全不同：
+                    //   - catpaw 的 `redirect` 是回环接收端（`127.0.0.1:<port>`）
+                    //   - zcode 的 `redirect` 是自定义协议（`zcode://oauth/callback`）
+                    //   - dumate 的 `redirect` 是**登录后落地页**
+                    //     （`https://console.bce.baidu.com/`）—— 不是接收端
+                    //
+                    // 不区分的话，dumate 登录成功后跳落地页会被判成「回调」，
+                    // 于是**整条 URL** 被当成凭据提交（实测长度 46、首字符 'h'，
+                    // 正是 `https://console.bce.baidu.com/?_=<时间戳>`）→
+                    // 插件按 Cookie 解析必失败，报「返回了登录页而不是数据」。
+                    //
+                    // 判据：`http`/`https` 必须是**回环主机**；其它 scheme
+                    // （自定义协议）本来就只能由本机注册的 handler 接收。
+                    let receivable = match callback.scheme() {
+                        "http" | "https" => callback
+                            .host_str()
+                            .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "[::1]")),
+                        _ => true,
+                    };
+                    if receivable
+                        && callback.host_str().is_some()
+                        && callback.username().is_empty()
+                        && callback.password().is_none()
+                    {
                         callbacks.push(callback);
                     }
                 }
@@ -1598,6 +1622,17 @@ async fn run_dynamic_login(
                 .on_navigation(move |url| {
                     if nav_policy.is_callback(url) {
                         if direct_callback { return true; }
+                        // ── 百度搭子不走 URL 回调 ──────────────────────────
+                        // 它的凭据是窗口里的 cookie store（下面的 `capture_dumate`
+                        // 分支负责读），不是「回调地址里的一次性 code」。
+                        //
+                        // 不排除的话，百度登录成功后跳的 `postlogin?...` 会被
+                        // `is_callback` 判成回调，于是**整条 URL** 被当成凭据提交
+                        // （实测长度 46、首字符 'h'）→ 插件按 Cookie 解析必失败，
+                        // 报「返回了登录页而不是数据」。窗口也会被 `return false` 拦下。
+                        if capture_dumate {
+                            return true;
+                        }
                         if !nav_seen.swap(true, Ordering::SeqCst) {
                             let state = nav_state.clone();
                             let callback = url.as_str().to_string();
