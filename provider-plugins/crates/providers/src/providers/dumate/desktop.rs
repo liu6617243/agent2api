@@ -27,7 +27,8 @@ use crate::errors::GatewayError;
 /// `~/Library/Application Support`、Linux 的 `$XDG_CONFIG_HOME`。
 /// 只拼 Windows 路径会让 Mac/Linux 上的桌面登录态永远找不到 —— 这是
 /// 参考实现（magpie-dumate）0.3.0 修过的同一个坑。
-fn desktop_roots() -> Vec<PathBuf> {
+/// 客户端数据目录候选（供 `models` 定位 `qianfan_desk_xdg` 使用）。
+pub(super) fn desktop_roots() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     // 环境变量优先（三个平台都用同一个名字，和参考实现一致）
     if let Ok(value) = std::env::var("DUMATE_USER_DATA_DIR") {
