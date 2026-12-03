@@ -666,6 +666,7 @@ impl Provider for QoderProvider {
     ) -> SendFuture<'a, Value> {
         Box::pin(async move {
             match action {
+                "auth.methods" => Ok(super::login_methods_json(self.site)),
                 "risk.status" => Ok(risk::status(self.site)),
                 "risk.install" => risk::install_component()
                     .await
@@ -1236,4 +1237,39 @@ async fn drive_aggregate(
     // 冲刷拆解器的尾巴，再成形（少了这一步，回答末尾会少几个字符）
     translator.finish();
     Ok(translator.completion_body())
+}
+
+/// 本家的动态登录方式清单（网关 `auth.methods` 的 camelCase 契约）。
+///
+/// **按站点生成**：PAT 只在部分站点可用（见 `Site::supports_pat`），把
+/// 不支持的方式也报上去会让用户点进一个必然失败的表单。
+fn login_methods_json(site: Site) -> Value {
+    let mut methods: Vec<Value> = Vec::new();
+    if site.supports_pat() {
+        methods.push(serde_json::json!({
+            "methodIndex": 0, "type": "api",
+            "label": "个人访问令牌（PAT）",
+            "instructions": format!("粘贴 {} 的个人访问令牌（PAT）", site.product()),
+            "prompts": [
+                {
+                    "key": "pat", "type": "text",
+                    "label": "个人访问令牌（PAT）",
+                    "placeholder": format!("{} 个人访问令牌（PAT）", site.product()),
+                    "secret": true, "optional": false,
+                },
+            ],
+            "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        }));
+    }
+    let index = methods.len() as u64;
+    methods.push(serde_json::json!({
+        "methodIndex": index, "type": "oauth", "label": "网页登录",
+        "instructions": if site.is_qwenwork() {
+            format!("在浏览器里登录 {}，授权完成后会自动收下账号", site.display_name())
+        } else {
+            format!("打开 {} 授权页，完成后自动收下账号", site.product())
+        },
+        "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+    }));
+    serde_json::json!({ "methods": methods })
 }

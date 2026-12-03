@@ -401,6 +401,13 @@ impl Provider for OfficeAceProvider {
     ) -> SendFuture<'a, Value> {
         Box::pin(async move {
             match action {
+                "auth.methods" => Ok(serde_json::json!({ "methods": [
+                    {
+                        "methodIndex": 0, "type": "oauth", "label": "网页登录",
+                        "instructions": "完成华为云授权后，网关会自动轮询取回登录凭据",
+                        "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+                    },
+                ] })),
                 "subscription.preview" => activation::preview(ctx, account).await,
                 "subscription.ensure" => activation::ensure(
                     ctx, account, payload.get("confirmAgreements").and_then(Value::as_bool) == Some(true),

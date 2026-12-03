@@ -279,7 +279,12 @@ pub fn decrypt_os_crypt_blob(blob: &[u8], key: &[u8]) -> Result<Vec<u8>, String>
 ///
 /// 全程无 panic：密钥长度由 `new_from_slice` 校验，nonce 由 `try_from` 转换
 /// （都是 Result），解密失败由 GCM 的 tag 校验给出 Error。
-fn aes_gcm_decrypt(
+///
+/// ── 为什么是公开的 ────────────────────────────────────────────
+/// 不只 os_crypt 用它：百度搭子桌面端的 `auth.json` 里 cookies 也是
+/// `iv(12) + tag(16) + 密文` 的同一套布局（密钥在 `.cookie-key`）。
+/// 各家自己实现一遍 AES 只会漂 —— 一处错位，全盘解不开。
+pub fn aes_gcm_decrypt(
     key: &[u8],
     nonce: &[u8],
     ciphertext_with_tag: &[u8],
@@ -290,14 +295,14 @@ fn aes_gcm_decrypt(
 
     if key.len() != AES_KEY_LEN {
         return Err(format!(
-            "os_crypt 密钥长度异常（期望 {AES_KEY_LEN} 字节，实际 {} 字节）",
+            "AES-256 密钥长度异常（期望 {AES_KEY_LEN} 字节，实际 {} 字节）",
             key.len()
         ));
     }
     let cipher = Aes256Gcm::new_from_slice(key)
-        .map_err(|_| "os_crypt 密钥长度不受 AES-256 支持".to_string())?;
+        .map_err(|_| "密钥长度不受 AES-256 支持".to_string())?;
     let nonce = Nonce::<U12>::try_from(nonce)
-        .map_err(|_| format!("os_crypt nonce 长度异常（期望 {NONCE_LEN} 字节）"))?;
+        .map_err(|_| format!("AES-GCM nonce 长度异常（期望 {NONCE_LEN} 字节）"))?;
     cipher
         .decrypt(&nonce, ciphertext_with_tag)
         .map_err(|_| "AES-GCM 解密失败（密钥或数据不匹配）".to_string())

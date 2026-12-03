@@ -42,6 +42,8 @@
 pub mod accounts;
 pub mod chat;
 pub mod checkin;
+pub mod desktop;
+pub mod desktop_login;
 pub mod models;
 pub mod usage;
 
@@ -240,9 +242,16 @@ impl Provider for DumateProvider {
         Box::pin(async move {
             let text = match &input.source {
                 proto::NormalizeSource::Manual { payload } => {
+                    // 动态登录方式（methodIndex + inputs）把 prompt 值包在
+                    // `inputs` 里；旧入口直接把字段放在顶层。**两种都要认** ——
+                    // 只认顶层的话，界面上填了表单却说「没找到 Cookie」。
+                    let fields = payload
+                        .get("inputs")
+                        .filter(|value| value.is_object())
+                        .unwrap_or(&payload);
                     ["cookie", "Cookie", "token"]
                         .iter()
-                        .find_map(|key| payload.get(*key).and_then(Value::as_str))
+                        .find_map(|key| fields.get(*key).and_then(Value::as_str))
                         .unwrap_or("")
                         .to_string()
                 }
@@ -251,10 +260,15 @@ impl Provider for DumateProvider {
                     return Err("百度搭子只接受文本 Cookie，不支持二进制文件导入".to_string())
                 }
                 proto::NormalizeSource::Desktop => {
-                    return Err(
-                        "百度搭子暂不支持从本机客户端导入：请在浏览器登录 console.bce.baidu.com 后，从 DevTools → Network 复制请求头里的 Cookie 整行"
-                            .to_string(),
-                    )
+                    // 本机百度搭子客户端的登录态（只读复用）
+                    let login = desktop::read().await.map_err(|error| error.message)?;
+                    return Ok(accounts::normalized(accounts::Credentials {
+                        cookie: login.cookie,
+                        uid: login.account_id,
+                        name: login.name,
+                        token: String::new(),
+                        token_expires: 0,
+                    }));
                 }
             };
             let cookie = accounts::parse_cookie(&text)?;
@@ -263,6 +277,35 @@ impl Provider for DumateProvider {
                 .map_err(|error| error.message)?;
             Ok(accounts::normalized(credentials))
         })
+    }
+
+    // ── 登录 ──────────────────────────────────────────────────
+
+    /// 本机桌面端登录态（`methodIndex 0`）：读一次 auth.json，账号走 poll 取回。
+    fn login_start<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        method: &'a str,
+        payload: &'a Value,
+    ) -> SendFuture<'a, proto::LoginStart> {
+        Box::pin(async move {
+            let index = payload
+                .get("methodIndex")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if method == "desktop" || index == 0 {
+                return desktop_login::start().await;
+            }
+            Err("百度搭子只用「本机桌面端登录态」方式发起登录；粘贴 Cookie 请用「添加账号」表单".to_string())
+        })
+    }
+
+    fn login_poll<'a>(&'a self, _ctx: &'a PluginCtx, flow: &'a str) -> SendFuture<'a, proto::LoginPoll> {
+        Box::pin(async move { desktop_login::poll(flow) })
+    }
+
+    fn login_cancel<'a>(&'a self, _ctx: &'a PluginCtx, flow: &'a str) -> SendFuture<'a, ()> {
+        Box::pin(async move { desktop_login::cancel(flow) })
     }
 
     // ── 管理动作 ──────────────────────────────────────────────
@@ -298,22 +341,63 @@ impl Provider for DumateProvider {
     }
 }
 
-/// 「粘贴 Cookie」这一种登录方式的元数据。
+/// 「添加账号」页的三种登录方式。
 ///
-/// 关键 Cookie（`bce-sessionid`）是 httpOnly，`document.cookie` 拿不到 ——
-/// 提示里必须写明从 Network 面板复制，否则用户会照常见做法抄一份空的回来。
+/// 与参考实现（magpie-dumate）对齐：
+///
+/// | 方式 | kind | 走哪条通道 |
+/// |---|---|---|
+/// | 桌面端登录态（本机 auth.json，只读复用） | `desktop` | 前端发 `importDesktop:true` → `NormalizeSource::Desktop` |
+/// | 浏览器登录（无需安装百度搭子） | `oauth` | 打开登录页 → 用户贴 Cookie |
+/// | 手动粘贴 Cookie 字符串 | `api` | 表单提交 → `NormalizeSource::Manual` |
+///
+/// ── 为什么「浏览器登录」也是贴 Cookie ────────────────────────
+/// 关键 Cookie（`bce-sessionid`）是 httpOnly，`document.cookie` 拿不到；
+/// 插件进程又开不了带调试端口的浏览器去自动抓。所以这一路的实际动作是
+/// 「打开登录页 → 用户在 DevTools 里复制 Cookie 整行」。提示里把步骤写全，
+/// 别让用户以为插件会自动读。
 fn login_methods() -> Value {
     serde_json::json!({ "methods": [
         {
             "methodIndex": 0,
-            "type": "api",
-            "label": "粘贴 Cookie",
-            "instructions": "在浏览器登录 console.bce.baidu.com 后，打开 DevTools → Network，点任一请求，复制 Request Headers 里的 Cookie 整行。关键字段 bce-sessionid 是 httpOnly，document.cookie 取不到。",
+            "type": "oauth",
+            "label": "百度搭子桌面端登录态（本机 auth.json，只读复用）",
+            "instructions": "直接复用本机百度搭子客户端的登录态（读取 auth.json + .cookie-key，只读，不写任何文件）。请先安装并登录百度搭子。",
+            "prompts": [],
+            "localOnly": true,
+            "manualCallback": false,
+            "callbackInput": "url",
+            "browserMode": "none",
+        },
+        {
+            "methodIndex": 1,
+            "type": "oauth",
+            "label": "百度账号浏览器登录（无需安装百度搭子）",
+            "instructions": "1. 打开百度登录页（https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F）登录百度账号，登录成功后会跳到 console.bce.baidu.com。\n2. 在 console.bce.baidu.com 页面按 F12 打开 DevTools → Network（网络）面板，刷新页面，点第一个请求。\n3. 在 Request Headers（请求标头）里找到 Cookie 一行，右键 → Copy value（复制值），把整段粘贴到下方。\n（不要用 document.cookie：关键登录 Cookie 是 httpOnly，控制台拿不到）",
             "prompts": [
                 {
                     "key": "cookie",
                     "type": "text",
-                    "label": "Cookie",
+                    "label": "Cookie（DevTools → Request Headers → Cookie 整行）",
+                    "placeholder": "BDUSS=…; STOKEN=…; bce-sessionid=…",
+                    "secret": true,
+                    "optional": false,
+                },
+            ],
+            "localOnly": false,
+            "manualCallback": false,
+            "callbackInput": "url",
+        },
+        {
+            "methodIndex": 2,
+            "type": "api",
+            "label": "手动粘贴 Cookie 字符串",
+            "instructions": "粘贴完整的 Cookie 字符串（name=value; name2=value2 格式，需包含 bce-sessionid，来自 console.bce.baidu.com 的请求头）。",
+            "prompts": [
+                {
+                    "key": "cookie",
+                    "type": "text",
+                    "label": "Cookie 字符串",
                     "placeholder": "BDUSS=…; STOKEN=…; bce-sessionid=…",
                     "secret": true,
                     "optional": false,

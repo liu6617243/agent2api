@@ -69,6 +69,19 @@ pub(super) async fn dispatch(
     payload: &Value,
 ) -> Result<Value, GatewayError> {
     let region = Region::from_provider_id(provider_id).unwrap_or(Region::Cn);
+    // ── 登录方式清单：两家共用 ──────────────────────────────────
+    // 网关添加账号时先问这个；不实现就返回 501，界面上是
+    // 「该提供商未声明动态登录方式」。它与成长任务无关，所以放在最前面
+    // （国际版那条「只认 activity.run」的闸在下面，否则这里永远进不去）。
+    if action == "auth.methods" {
+        return Ok(serde_json::json!({ "methods": [
+            {
+                "methodIndex": 0, "type": "oauth", "label": "网页登录",
+                "instructions": "在打开的页面里登录 WorkBuddy 账号，完成后本页会自动继续",
+                "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+            },
+        ] }));
+    }
     // ── 计费 / 运营动作：两家共用，先分流 ────────────────────────
     // 它们与成长任务无关，且国际版也有其中几条（签到状态、banner、大使、
     // 每日活跃）。因此必须在下面那条「国际版只认 activity.run」的闸之前。

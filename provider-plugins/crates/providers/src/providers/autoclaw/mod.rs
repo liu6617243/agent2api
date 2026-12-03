@@ -561,6 +561,7 @@ impl Provider for AutoClawProvider {
         Box::pin(async move {
             let region = self.region;
             match action {
+                "auth.methods" => Ok(super::login_methods_json(region)),
                 "login.sms-send" => {
                     let phone = payload.get("phone").and_then(Value::as_str).unwrap_or("");
                     login::send_code(region, phone)
@@ -1096,4 +1097,33 @@ fn checkin_report_of(claim: &Value) -> proto::CheckinReport {
         streak: None,
         message,
     }
+}
+
+/// 本家的动态登录方式清单（网关 `auth.methods` 的 camelCase 契约）。
+///
+/// **按地区生成**：国内版只有手机号验证码（官方唯一登录方式），国际版是
+/// Zai / Google 网页登录 —— 把不支持的方式也报上去，用户点进去必然失败。
+fn login_methods_json(region: Region) -> Value {
+    let methods = match region {
+        Region::Cn => vec![serde_json::json!({
+            "methodIndex": 0, "type": "sms", "label": "手机验证码登录",
+            "instructions": "用绑定的手机号登录：点「获取验证码」后填入即可",
+            "prompts": [],
+            "localOnly": false, "manualCallback": false, "callbackInput": "url",
+            "sms": {
+                "phoneLabel": "手机号",
+                "phonePlaceholder": "11 位中国大陆手机号",
+                "countryCodes": [{ "value": "86", "label": "中国 +86" }],
+                "phoneMinLength": 11, "phoneMaxLength": 11,
+                "codeMinLength": 4, "codeMaxLength": 8,
+                "resendAfterSeconds": 60, "expiresAfterSeconds": 300,
+            },
+        })],
+        Region::Intl => vec![serde_json::json!({
+            "methodIndex": 0, "type": "oauth", "label": "网页登录（Zai / Google）",
+            "instructions": "点按钮后先过一次滑块验证（官方风控），随后打开登录页，登录完成即自动添加账号",
+            "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        })],
+    };
+    serde_json::json!({ "methods": methods })
 }

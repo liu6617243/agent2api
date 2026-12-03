@@ -458,6 +458,15 @@ impl Provider for ClineProvider {
         _payload: &'a Value,
     ) -> SendFuture<'a, Value> {
         Box::pin(async move {
+            if action == "auth.methods" {
+                return Ok(serde_json::json!({ "methods": [
+                    {
+                        "methodIndex": 0, "type": "oauth", "label": "浏览器登录",
+                        "instructions": "会打开 Cline 的授权页：输入页面上显示的授权码即可（本机不需要回调端口）",
+                        "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+                    },
+                ] }));
+            }
             if action != "headers.preview" {
                 return Err(format!("Cline 没有实现管理动作「{action}」"));
             }

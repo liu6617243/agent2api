@@ -823,6 +823,13 @@ impl Provider for CodeArtsProvider {
             let base = super::models::DEFAULT_BASE_URL;
             let now_ms = logging::now_ms();
             match action {
+                "auth.methods" => Ok(serde_json::json!({ "methods": [
+                    {
+                        "methodIndex": 0, "type": "oauth", "label": "浏览器登录",
+                        "instructions": "打开 CodeArts 授权页完成登录，完成后自动收下账号",
+                        "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+                    },
+                ] })),
                 "welfare.preview" => super::welfare::preview(ctx, account, base, now_ms)
                     .await
                     .map_err(GatewayError::into_message),
