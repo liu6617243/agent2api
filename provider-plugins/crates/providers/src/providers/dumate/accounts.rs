@@ -134,8 +134,24 @@ fn text(value: &Value, key: &str) -> String {
 
 /// 规整用户粘进来的 Cookie。
 ///
-/// 三件事：去掉 `Cookie:` 前缀、把换行/多余空白压平、确认含 `bce-sessionid`
-/// （缺了它百度一定不认，与其等到请求失败，不如当场说清楚）。
+/// 三件事：去掉 `Cookie:` 前缀、把换行/多余空白压平、确认含**会话类**字段。
+///
+/// ── 为什么是「会话类」而不是「必须是 bce-sessionid」──────────
+/// 百度控制面有两个会话 Cookie，两边要的**不是同一个**：
+///
+/// | 来源 | 认哪个 |
+/// |---|---|
+/// | 参考实现 magpie-dumate（手动粘贴） | `bce-sessionid` |
+/// | Agent2API 桌面壳内置窗口自动捕获 | `bce-long-term-sessionid` + `bce-user-info` |
+///
+/// 壳的判定是 `session |= bce && name == "bce-long-term-sessionid"`，
+/// 只有长效会话 + `bce-user-info` 同时在场才认登录成功 —— 捕获到的 JSON 里
+/// **可能压根没有 `bce-sessionid`**。所以按单一字段名卡，会让内置窗口那条
+/// 路在「登录成功」之后反而报「缺少 bce-sessionid」。
+///
+/// 真正能定论的是**接口**：`validate()` 会打 `/api/dumate/user/info`，
+/// 百度认不认这张 Cookie 它说了算。所以这里只做粗筛（有个像样的会话字段
+/// 即可），最终判定交给接口。
 pub fn parse_cookie(input: &str) -> Result<String, String> {
     let trimmed = input.trim();
     let body = if let Some(rest) = trimmed.strip_prefix("Cookie:") {
@@ -154,14 +170,22 @@ pub fn parse_cookie(input: &str) -> Result<String, String> {
     if normalized.is_empty() {
         return Err("没解析出 Cookie：请粘贴 `name=value; name2=value2` 形式".to_string());
     }
-    if !normalized.split(';').any(|part| {
+    // 任一会话类字段即可：具体哪个被上游认，由 `validate()` 的接口说了算。
+    const SESSION_FIELDS: [&str; 4] = [
+        "bce-sessionid",
+        "bce-long-term-sessionid",
+        "bce-user-info",
+        "STOKEN",
+    ];
+    let has_session = normalized.split(';').any(|part| {
         part.trim()
             .split_once('=')
-            .map(|(key, _)| key.trim() == "bce-sessionid")
+            .map(|(key, _)| SESSION_FIELDS.contains(&key.trim()))
             .unwrap_or(false)
-    }) {
+    });
+    if !has_session {
         return Err(
-            "Cookie 缺少关键字段 bce-sessionid：请从 DevTools 的 Network 面板复制请求头里的 Cookie 整行（不是 document.cookie）"
+            "Cookie 里没有找到会话字段（bce-sessionid / bce-long-term-sessionid / bce-user-info / STOKEN）：请从 DevTools 的 Network 面板复制请求头里的 Cookie 整行（不是 document.cookie）"
                 .to_string(),
         );
     }
