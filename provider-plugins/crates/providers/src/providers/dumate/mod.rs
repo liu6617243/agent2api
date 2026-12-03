@@ -369,13 +369,25 @@ impl Provider for DumateProvider {
 /// 「打开登录页 → 用户在 DevTools 里复制 Cookie 整行」。提示里把步骤写全，
 /// 别让用户以为插件会自动读。
 ///
-/// ── 为什么浏览器登录申报 `embeddedOnly` ──────────────────────
-/// 桌面壳对 dumate 有硬约束：内置窗口登录成功后，它自己读 WebView 的
-/// cookie store、拼成 `{"cookies":[…]}` 自动 POST 回来（`capture_dumate`）。
-/// 系统浏览器在**进程外**，壳读不到 → 壳直接拒绝 `mode == "external"`
-/// （「百度搭子网页登录需要桌面应用内的官方登录窗口，请改用粘贴 Cookie」）。
-/// 申报 `embeddedOnly` 后前端强制 `mode = "embedded"`，界面也不再给出
-/// 那个必然失败的选项。
+/// ── 两种打开方式都要能用（**别申报 `embeddedOnly`**）─────────
+/// 桌面壳里有一条按 provider id 硬编码的限制：
+///
+/// ```text
+/// let capture_dumate = provider == "dumate";   // 只认 "dumate" 这一个 id
+/// if capture_dumate && mode == "external" { return Err(…); }
+/// ```
+///
+/// 它只对 id 恰好是 `"dumate"` 的**原生 provider** 生效（脚本插件的 id 是
+/// `dumate-magpie`，走不到这条）。这条限制的存在理由是：内置窗口里壳会自己
+/// 读 cookie store 并自动回填，系统浏览器在进程外读不到。
+///
+/// 但**系统浏览器这条路本来就有意义**：用户在自己常用的浏览器里登录，
+/// 再从 DevTools 复制 Cookie 贴回来 —— 这正是 `manualCallback` 支持的形态。
+/// 申报 `embeddedOnly` 会把这条路堵死（前端强制 `mode = "embedded"`），
+/// 等于比参考实现少一种用法。所以**不申报**：
+///   - 内置窗口 → 壳自动捕获（提交的是 `{"cookies":[…]}` JSON）
+///   - 系统浏览器 → 用户贴 `name=value; …` 串
+/// 两条都由 `callback()` 认，见 `desktop_login.rs`。
 ///
 /// 注意：`json!` 宏里**不能写注释** —— 宏内的 `//` 会被当成 JSON 内容，
 /// 编译期直接报错。说明一律写在这个函数文档里。
@@ -401,7 +413,6 @@ fn login_methods() -> Value {
             "localOnly": false,
             "manualCallback": true,
             "callbackInput": "code",
-            "embeddedOnly": true,
         },
         {
             "methodIndex": 2,
