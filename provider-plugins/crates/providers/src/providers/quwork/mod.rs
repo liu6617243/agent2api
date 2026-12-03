@@ -4,6 +4,7 @@
 
 mod accounts;
 mod benefits;
+mod browser_profile;
 mod chat;
 mod checkin;
 mod client;

@@ -12,6 +12,36 @@ fn flows() -> &'static Mutex<HashMap<String, (i64, proto::NormalizedAccount)>> {
     FLOWS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// 进行中的「浏览器自动抓取」流程。
+///
+/// ── 为什么单独一张表 ────────────────────────────────────────
+/// `flows` 存的是**已完成**的账号（本机导入是一次读、立刻完成）。浏览器抓取
+/// 要「等用户在浏览器里登录完」，所以得存**基准**：进入时先把当前凭据快照
+/// 下来，轮询只接受「与基准不同」的结果。
+///
+/// ── 为什么必须比基准（最容易做错的一点）────────────────────
+/// 用户点「打开浏览器登录」时，本机很可能**已经**有旧凭据。不比对的话第一次
+/// 读就「成功」，用户拿到的其实是旧账号。参考实现同样是先快照完整凭据
+/// （`browserCallback` 里的 `baseline`）。
+struct BrowserFlow {
+    /// 发起时刻（毫秒）。
+    started_at: i64,
+    /// 基准：进入时的 token 与文件 mtime。轮询时任一变化才算「新登录」。
+    base_token: String,
+    base_mtime: i64,
+}
+
+fn browser_flows() -> &'static Mutex<HashMap<String, BrowserFlow>> {
+    static FLOWS: OnceLock<Mutex<HashMap<String, BrowserFlow>>> = OnceLock::new();
+    FLOWS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 浏览器抓取的最长等待（毫秒）。参考实现是 3 分钟。
+const BROWSER_FLOW_TTL_MS: i64 = 180_000;
+
+/// QuWork 网页版登录页。
+const WEB_LOGIN_URL: &str = "https://quwork.cn/";
+
 /// 本家的动态登录方式清单（网关 `auth.methods` 的 camelCase 契约）。
 ///
 /// ── 对齐参考实现 magpie-quwork 的入口（不是自己发明）────────
@@ -68,6 +98,11 @@ pub fn methods() -> Value {
             ],
             "localOnly": false, "manualCallback": false, "callbackInput": "url",
         },
+        {
+            "methodIndex": 4, "type": "oauth", "label": "打开浏览器登录（自动抓取）",
+            "instructions": "打开 quwork.cn 登录页。你在浏览器里登录完成后，插件会自动从浏览器本地存储里读到登录态并继续 —— 不需要回来贴任何东西。\n（读的是 Chrome / Edge / Brave / Opera 的本地存储，只读，不改动浏览器数据。）",
+            "prompts": [], "localOnly": false, "manualCallback": false, "callbackInput": "url",
+        },
     ] })
 }
 
@@ -87,6 +122,9 @@ pub async fn start(method: &str, payload: &Value) -> Result<proto::LoginStart, S
         .get("methodIndex")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    if index == 4 {
+        return start_browser().await;
+    }
     if index != 0 {
         return Err("QuWork 的这一种方式不走登录流程；请用「粘贴」类方式直接提交".into());
     }
@@ -122,7 +160,115 @@ pub async fn start(method: &str, payload: &Value) -> Result<proto::LoginStart, S
     })
 }
 
+/// 起一个「打开浏览器登录」流程：先快照基准，再让用户去浏览器登录。
+///
+/// `poll_interval_ms > 0` → 轮询型：网关会周期性调 `login.poll`，我们每拍
+/// 读一次浏览器 profile，出现**新**凭据就 Done。
+async fn start_browser() -> Result<proto::LoginStart, String> {
+    // 基准：当前浏览器里已有的凭据（可能为空 = 之前没登录过）。
+    let (base_token, base_mtime) = match super::browser_profile::read() {
+        Ok(found) => (found.llm_token, found.file_mtime),
+        Err(_) => (String::new(), 0),
+    };
+    let mut bytes = [0_u8; 24];
+    getrandom::getrandom(&mut bytes).map_err(|_| "无法生成 QuWork 登录标识".to_string())?;
+    let flow = format!(
+        "quwork-web-{}",
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    );
+    let now = crate::http::now_ms();
+    {
+        let mut table = browser_flows()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        table.retain(|_, item| now.saturating_sub(item.started_at) < BROWSER_FLOW_TTL_MS);
+        if table.len() >= 32 {
+            return Err("QuWork 登录请求过多，请稍后重试".into());
+        }
+        table.insert(
+            flow.clone(),
+            BrowserFlow {
+                started_at: now,
+                base_token,
+                base_mtime,
+            },
+        );
+    }
+    Ok(proto::LoginStart {
+        flow,
+        // 交给网关打开：内置窗口 / 系统浏览器由界面上的「打开方式」决定。
+        url: WEB_LOGIN_URL.to_string(),
+        instructions: "在打开的页面里登录 QuWork。登录完成后这里会自动继续 —— 不用回来贴任何东西。".into(),
+        poll_interval_ms: 2000,
+        external_browser: false,
+        allowed_hosts: Vec::new(),
+    })
+}
+
 pub fn poll(flow: &str) -> proto::LoginPoll {
+    // 先看是不是「浏览器抓取」流程。
+    let browser_state = {
+        let mut table = browser_flows()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match table.get(flow) {
+            Some(item) if crate::http::now_ms().saturating_sub(item.started_at) < BROWSER_FLOW_TTL_MS => {
+                Some((item.base_token.clone(), item.base_mtime))
+            }
+            Some(_) => {
+                table.remove(flow);
+                return proto::LoginPoll::Failed {
+                    message: "3 分钟内没检测到新的 QuWork 登录状态，请确认已在浏览器完成登录后重试".into(),
+                };
+            }
+            None => None,
+        }
+    };
+    if let Some((base_token, base_mtime)) = browser_state {
+        return match super::browser_profile::read() {
+            Ok(found) => {
+                // 判据与参考实现一致：token 变了，或文件 mtime 变新。
+                // 只比 token 不够 —— 服务端可能复用同一个 sk- token。
+                let changed = found.llm_token != base_token || found.file_mtime > base_mtime;
+                if !changed {
+                    return proto::LoginPoll::Pending {
+                        hint: Some("等待你在浏览器里完成登录…".into()),
+                    };
+                }
+                let mut payload = serde_json::Map::new();
+                if !found.llm_token.is_empty() {
+                    payload.insert("llmToken".to_string(), json!(found.llm_token));
+                }
+                if !found.access_token.is_empty() {
+                    payload.insert("accessToken".to_string(), json!(found.access_token));
+                }
+                if found.expires_at > 0 {
+                    payload.insert("expiresAt".to_string(), json!(found.expires_at));
+                }
+                match accounts::parse(&Value::Object(payload)) {
+                    Ok(secret) => {
+                        let mut table = browser_flows()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        table.remove(flow);
+                        proto::LoginPoll::Done {
+                            account: accounts::normalized(secret, None, false),
+                        }
+                    }
+                    Err(error) => proto::LoginPoll::Failed {
+                        message: error.message,
+                    },
+                }
+            }
+            // 还没读到（浏览器没登录完 / 文件被占用）→ 继续等。
+            Err(_) => proto::LoginPoll::Pending {
+                hint: Some("等待你在浏览器里完成登录…".into()),
+            },
+        };
+    }
     let found = flows()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -139,6 +285,10 @@ pub fn poll(flow: &str) -> proto::LoginPoll {
 
 pub fn cancel(flow: &str) {
     flows()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(flow);
+    browser_flows()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .remove(flow);

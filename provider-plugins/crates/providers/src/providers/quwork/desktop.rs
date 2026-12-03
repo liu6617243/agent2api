@@ -98,9 +98,31 @@ fn read_local() -> Result<Value, GatewayError> {
             return Ok(secret);
         }
     }
+    // ⓪ 浏览器 profile：**网页版登录**的主来源（用户不装客户端，只在
+    //    quwork.cn 登录）。放在 sqlite / yaml 之后 —— 装了客户端的用户，
+    //    客户端那份更权威（它会自己刷新 token 并写回 sqlite）；只有浏览器
+    //    登录过的用户，前两条都读不到，这里才兜住。
+    if let Ok(found) = super::browser_profile::read() {
+        // 复用同一条解析路径：把浏览器读到的字段摊成凭证对象。
+        // `parse` 认 `llmToken` / `accessToken` / `expiresAt`，与这里一致。
+        let mut payload = serde_json::Map::new();
+        if !found.llm_token.is_empty() {
+            payload.insert("llmToken".to_string(), json!(found.llm_token));
+        }
+        if !found.access_token.is_empty() {
+            payload.insert("accessToken".to_string(), json!(found.access_token));
+        }
+        if found.expires_at > 0 {
+            payload.insert("expiresAt".to_string(), json!(found.expires_at));
+        }
+        let value = Value::Object(payload);
+        let mut secret = accounts::parse(&value)?;
+        secret["origin"] = json!(format!("浏览器 {}", found.source));
+        return Ok(secret);
+    }
     Err(GatewayError::with_status(
         400,
-        "未找到 QuWork 本机登录态，请先在运行网关的电脑上登录 QuWork；远程部署可粘贴凭证 JSON",
+        "未找到 QuWork 本机登录态：请先在运行网关的电脑上登录 QuWork，或在浏览器打开 quwork.cn 登录；远程部署可粘贴凭证 JSON",
     ))
 }
 
