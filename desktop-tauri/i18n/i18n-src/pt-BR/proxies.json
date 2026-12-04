@@ -412,5 +412,15 @@
   "首次购买使用优惠码 AGENT2API25 享 75 折。": "Use o código AGENT2API25 para 25% de desconto na primeira compra.",
   "＋ 新增代理": "+ Adicionar proxy",
   "＋ 新增订阅": "+ Nova assinatura",
-  "，": "; "
+  "，": "; ",
+  "连接速度": "Velocidade de conexão",
+  "未测": "Não testado",
+  "还没测过这个节点": "Este nó ainda não foi testado",
+  "还没有耗时读数": "Ainda sem leitura de tempo",
+  "出口 {ip} · {took}": "Saída {ip} · {took}",
+  "未知": "Desconhecido",
+  "测速当前筛选出的全部节点（含未勾选）": "Testar velocidade de todos os nós filtrados (incluindo não selecionados)",
+  "测速中 {done}/{total}": "Testando {done}/{total}",
+  "一键测速": "Teste rápido",
+  "超时": "Tempo esgotado"
 }

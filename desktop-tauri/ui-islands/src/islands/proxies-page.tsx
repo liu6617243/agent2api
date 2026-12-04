@@ -14,7 +14,7 @@ import {
   batchTest, canRemoveItem, clearSelection, durationText, enableHint, executeBatchRemove,
   executeRemoveItem, formatTime, getSnapshot, isOrphanSubscriptionItem, isPicked,
   isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, readonlyHint, setAllPicked,
-  subscribe, syncClash, testItem, toggleItem, togglePick, wb, type ProxyPoolItem,
+  speedInfo, subscribe, syncClash, testAll, testItem, toggleItem, togglePick, wb, type ProxyPoolItem,
 } from './proxies-state'
 import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarget } from './proxies-dialogs'
 import {
@@ -234,6 +234,22 @@ function ProxiesPage() {
           aria-label={t('启用「{name}」', { name: item.name || t('未命名') })}
           onCheckedChange={next => void toggleItem(item, next)} />
       }
+      case 'speed': {
+        /* 连接速度：只把一次测试的耗时压成「一个数字 + 一档颜色」，
+           与代理客户端节点面板同款 —— 一眼扫谁快谁慢，不必逐行点开。
+           测试中给转圈；数据来自 lastTest（与「最近检测」列同源）。 */
+        if (snapshot.testing === item.id) return <span className='inline-flex w-full justify-center text-muted-foreground'><Spinner /></span>
+        const speed = speedInfo(item)
+        return <span className={cn('inline-flex min-w-0 items-center justify-center gap-1 font-mono text-[12px] tabular-nums',
+          speed.tone === 'success' && 'text-success',
+          speed.tone === 'warning' && 'text-warning',
+          speed.tone === 'destructive' && 'text-destructive',
+          speed.tone === 'muted' && 'text-muted-foreground')}
+          title={speed.title}>
+          {speed.tone !== 'muted' ? <StatusDot variant={speed.tone} className='translate-y-[-1px]' /> : null}
+          {speed.text}
+        </span>
+      }
       case 'test': {
         if (snapshot.testing === item.id) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'><Spinner />{t('测试中…')}</span>
         const last = item.lastTest
@@ -372,6 +388,12 @@ function ProxiesPage() {
             <SyncIcon spinning={snapshot.syncing} />{snapshot.syncing ? t('同步中…') : t('同步 {provider}', { provider })}
           </Button>
           <span className='mx-0.5 hidden h-4 w-px bg-border min-[1024px]:block' aria-hidden='true' />
+          {/* 一键测速：不用先勾选、也不用逐行点「测试」——把当前筛选出的条目一次测完。
+              与「批量测试」共用串行 + 进度 + 汇总，进度直接显示在按钮上。 */}
+          <Button variant='outline' disabled={locked || !shownIds.length} title={t('测速当前筛选出的全部节点（含未勾选）')}
+            onClick={() => void testAll(shownIds)}>
+            <PlayIcon />{progress ? t('测速中 {done}/{total}', { done: progress.done, total: progress.total }) : t('一键测速')}
+          </Button>
           <Button variant='outline' disabled={locked} onClick={() => setSettingsOpen(true)}>
             <SlidersIcon />{t('测试设置')}
           </Button>

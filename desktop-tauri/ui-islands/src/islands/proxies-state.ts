@@ -136,6 +136,29 @@ export function durationText(value: unknown): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 }
 
+/** 连接速度档位：与代理客户端节点面板同一语义 —— 绿快 / 黄中 / 红慢或超时 / 灰未测 */
+export type SpeedTone = 'success' | 'warning' | 'destructive' | 'muted'
+
+/**
+ * 把一条的最近测试结果压成「一个数字 + 一档颜色」。
+ * 数据源只有 `lastTest`（后端测试后写回），不额外发请求 —— 与"最近检测"列同源。
+ */
+export function speedInfo(item: ProxyPoolItem): { text: string; tone: SpeedTone; title: string } {
+  const last = item.lastTest
+  if (!last?.at) return { text: t('未测'), tone: 'muted', title: t('还没测过这个节点') }
+  if (last.success === false) {
+    return { text: t('超时'), tone: 'destructive', title: last.error || t('连接失败') }
+  }
+  const ms = Number(last.durationMs)
+  if (!Number.isFinite(ms) || ms < 0) {
+    return { text: t('未测'), tone: 'muted', title: t('还没有耗时读数') }
+  }
+  const text = durationText(ms)
+  // 阈值照代理客户端节点面板的观感：<0.5s 绿、<1s 黄、≥1s 红
+  const tone: SpeedTone = ms < 500 ? 'success' : ms < 1000 ? 'warning' : 'destructive'
+  return { text, tone, title: t('出口 {ip} · {took}', { ip: last.ip || t('未知'), took: text }) }
+}
+
 /** 确认框 / 提示里的 HTML 转义（值来自用户输入的名称） */
 export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, char => (
@@ -596,14 +619,17 @@ export async function removeItem(item: ProxyPoolItem): Promise<void> {
 
 /* ─── 批量 ───────────────────────────────────── */
 
-export async function batchTest(): Promise<void> {
+/**
+ * 跑一批测试并汇总。传入的目标已被调用方定好（勾选集 / 当前可见集），
+ * 这里只管串行跑完 + 进度 + 汇总，两个入口共用同一条语义。
+ */
+async function runBatchTest(targets: ProxyPoolItem[], summaryKey: 'batch' | 'all'): Promise<void> {
   const bridge = wb().workbuddyDesktop
   if (typeof bridge?.testProxyPoolItem !== 'function') {
     toast(t('当前环境不支持代理测试（桥接方法缺失）'), 'err')
     return
   }
   if (state.batchBusy || state.testing) return
-  const targets = items().filter(item => state.selected.has(item.id))
   if (!targets.length) return
   patch({ batchBusy: true, batchProgress: { done: 0, total: targets.length } })
   let ok = 0
@@ -625,8 +651,22 @@ export async function batchTest(): Promise<void> {
   const summary = failed
     ? t('批量测试完成：{ok} 个可用、{failed} 个失败（共 {total} 个）', { ok, failed, total: targets.length })
     : t('批量测试完成：{ok} 个可用（共 {total} 个）', { ok, total: targets.length })
-  toast(failed ? summary : `✅ ${summary}`, failed ? 'err' : 'ok')
+  toast(summaryKey === 'all' ? `⚡ ${summary}` : (failed ? summary : `✅ ${summary}`), failed ? 'err' : 'ok')
   if (saveError) toast(t('部分测试结果没能记下：{reason}', { reason: saveError }), 'err')
+}
+
+/** 批量测试：只测勾选的条目 */
+export async function batchTest(): Promise<void> {
+  await runBatchTest(items().filter(item => state.selected.has(item.id)), 'batch')
+}
+
+/**
+ * 一键测速：测传入的整批（页面把当前筛选出的可见条目传进来）。
+ * 与批量测试共用串行 + 进度 + 汇总，区别只在目标集合与汇总前缀。
+ */
+export async function testAll(ids: readonly string[]): Promise<void> {
+  const byId = new Map(items().map(item => [item.id, item]))
+  await runBatchTest(ids.map(id => byId.get(id)).filter((item): item is ProxyPoolItem => Boolean(item)), 'all')
 }
 
 export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: number } | null {

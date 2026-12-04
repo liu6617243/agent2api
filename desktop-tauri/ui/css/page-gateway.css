@@ -283,6 +283,7 @@
 .proxies-table .p-addr { width: 19%; }
 .proxies-table .p-usage { width: 13%; }
 .proxies-table .p-state { width: 64px; }
+.proxies-table .p-speed { width: 88px; }
 .proxies-table .p-test { width: 26%; }
 .proxies-table .p-act { width: 164px; }
 @media (min-width: 768px) {
