@@ -11,7 +11,7 @@ import { Empty, Panel, Section, num, stamp, timeText, useLoad } from './memory-s
  * 原来的来源区是一行一条：名字 / 路径 / 开关 / 移除。它能回答「我配了几条」，
  * 回答不了用户真正在问的三个问题：
  *
- *   1. 这台机器上**有哪些 Agent 的历史**？（→ 12 个内置来源，找到了几个）
+ *   1. 这台机器上**有哪些 Agent 的历史**？（→ 13 个内置来源，找到了几个）
  *   2. 每个来源里**到底有多少东西、上次读到哪**？（→ 体量 + 水位）
  *   3. 我现在**该做哪个动作**？（→ 导入该来源 / 改路径 / 忽略）
  *
@@ -116,7 +116,13 @@ function SourceCard({
   }
 
   const place = row.path || row.candidates[0] || ''
-  const readable = row.exists && row.enabled
+  // 读法是否已接入导入链路。目前后端只认 md / jsonl 两种 —— 加密库（trae 的
+  // SQLCipher 主库、antigravity 的 bin）与 sqlite 专有读法都读不了。这类来源
+  // 必须把「导入该来源」明确禁用并说清原因，而不是留一个能点、点了却扫 0 条的按钮。
+  const supported = row.kind === 'md' || row.kind === 'jsonl'
+  // 能导 = 盘上有、读法支持。已启用与否不挡点按钮：用户点「导入该来源」这个
+  // 动作本身就表示「我要导它」，父层会先帮它启用（写进 import.sources）再扫。
+  const canImport = row.exists && supported
 
   return (
     <div className='mm-src-card'>
@@ -172,7 +178,10 @@ function SourceCard({
         <Button
           type='button'
           size='sm'
-          disabled={busy || !readable}
+          disabled={busy || !canImport}
+          title={!supported
+            ? t('这个来源的读法还没接入导入链路（加密库 / 专有数据库），暂时不能导入')
+            : undefined}
           onClick={onImport}
         >
           {t('导入该来源')}
@@ -437,6 +446,35 @@ function Import(): React.ReactElement {
     }
   }
 
+  /**
+   * 点「导入该来源」：先确保这个来源已启用（写进 import.sources），再干跑。
+   *
+   * ── 为什么不能直接 dryRun ───────────────────────────────────
+   * `preview` 的 `only` 过滤只在 `import.sources` 里的来源上生效（`scan()` 读的
+   * 是生效清单）。一个「已找到、但没启用」的来源，直接拿它的路径去预览，后端
+   * `scan()` 里那条 `same_path` 匹配不到任何 source —— 扫 0 个文件、什么都不显示，
+   * 用户看到的就是「点了导入没有任何变化」。所以点这个按钮的语义就是「我要导它」，
+   * 父层先把它启用，再扫。
+   */
+  const importOne = async (row: m.ImportRegistryRow) => {
+    if (!row.exists) return
+    if (!row.enabled) {
+      // 启用会把路径写进 import.sources 并返回新清册；失败就直接报错，别假装扫过了。
+      const ok = await act('toggle', async () => {
+        try {
+          await m.enableImportSource(row.id)
+          return true
+        } catch (caught) {
+          setActionError(caught instanceof Error ? caught.message : String(caught))
+          return false
+        }
+      })
+      if (!ok) return
+      registry.reload()
+    }
+    await dryRun(row.path)
+  }
+
   /** 干跑。`path` 为空 = 全部来源；否则只预览这一条（后端按路径规范化后匹配）。 */
   const dryRun = async (path: string) => {
     scanSeq.current += 1
@@ -453,10 +491,16 @@ function Import(): React.ReactElement {
         if (snapshot?.fresh && snapshot.preview) {
           setPreview(snapshot.preview)
           if (snapshot.at) setRestoredAt(snapshot.at)
+          // 缓存接回来的也要刷一次清册：上次这家的导入进度可能刚更新过。
+          registry.reload()
           return
         }
         throw caught
       }
+      // 扫完立刻刷清册：卡片上「已导入」一列读的是后端逐来源的导入统计，
+      // 只更新预览而不刷新清册的话，用户会看到清单变了但卡片还是旧数字，
+      // 正是「点了导入没变化」的那种观感。
+      registry.reload()
     })
   }
 
@@ -583,7 +627,7 @@ function Import(): React.ReactElement {
                   key={row.id}
                   row={row}
                   busy={busy !== '' || running}
-                  onImport={() => void dryRun(row.path)}
+                  onImport={() => void importOne(row)}
                   onEnable={() => void act('toggle', () => apply(m.enableImportSource(row.id)))}
                   onDisable={() => void act('toggle', () => apply(m.disableImportSource(row.id)))}
                   onEditPath={path => void act('path', () => apply(m.setImportSourcePath(row.id, path)))}
@@ -597,7 +641,7 @@ function Import(): React.ReactElement {
       </Section>
 
       {/* ── 添加自定义来源 ────────────────────────────────────────
-          内置 12 家覆盖不到的路径（一个笔记目录、某个自己写的导出目录）。
+          内置 13 家覆盖不到的路径（一个笔记目录、某个自己写的导出目录）。
           折叠在标题行右侧的按钮里：它是低频动作，常驻一行会把来源网格往下推。
           添加完成后卡片**直接出现在上面的网格里**（后端返回整份清册），
           所以这里不需要另起一份「自定义来源列表」—— 两份列表会让用户
@@ -605,7 +649,7 @@ function Import(): React.ReactElement {
       {addOpen ? (
         <Section
           title={t('添加自定义来源')}
-          hint={t('内置 12 家之外的历史数据，可以自己指一个目录或文件；添加后出现在上面的来源网格里。')}
+          hint={t('内置 13 家之外的历史数据，可以自己指一个目录或文件；添加后出现在上面的来源网格里。')}
         >
           <CustomSources onAdded={() => { setAddOpen(false); registry.reload() }} />
         </Section>

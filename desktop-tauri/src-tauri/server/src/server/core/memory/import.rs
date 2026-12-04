@@ -126,12 +126,72 @@ fn preview_lock() -> std::sync::MutexGuard<'static, PreviewSlot> {
 
 const LAST_RUN_KEY: &str = "import.lastRun";
 
+/// 逐来源的「上次导入读到了什么」。
+///
+/// ── 为什么需要它 ────────────────────────────────────────────
+/// 来源卡片的「已导入」一列，原来只据 `import.watermarks`（增量水位）说话，
+/// 而**手动导入从不写水印** —— 于是用户手动导了几百条，卡片上依然写着「还没导过」，
+/// 像是白导了。这里按来源路径（`import.sources` 里那条字符串）记下「上次手动导入
+/// 为这个来源读了多少个文件、写进去多少条、什么时候」，卡片据此显示真实进度。
+///
+/// 为什么不复用 `import.watermarks`：那是给自动增量续读用的字节偏移，语义是
+/// 「下次从哪接着读」，与「这个来源一共导进来多少」不是一回事，且手动导入没有水位。
+/// 两个东西混在一张表里，迟早互相覆盖。
+const SOURCE_RUNS_KEY: &str = "import.sourceRuns";
+
 /// 自动增量导入的水位（毫秒）。存 `sync_state` 而不是配置文件 —— 它是运行时
 /// 状态：换机、重置来源时该清掉，而路径要留着。
 const AUTO_AT_KEY: &str = "import.autoAt";
 
 /// 上次自动增量导入的结果摘要。
 const AUTO_LAST_KEY: &str = "import.autoLast";
+
+/// 逐来源的「上次手动导入读到了什么」（键 = `canon(来源路径)`）。
+///
+/// 手动导入不写 `import.watermarks`（那是自动增量的字节游标），所以来源卡片
+/// 的「已导入」列必须另有一份真实数据，否则永远显示「还没导过」。这里就是那份。
+pub fn source_runs() -> Value {
+    index::global()
+        .sync_get(SOURCE_RUNS_KEY)
+        .and_then(|(raw, _)| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()))
+}
+
+/// 某个来源上次导入的一条描述；没有记录时返回空串（页面据此显示「还没导过」）。
+///
+/// `at_all` 用于「导入全部来源」那种一次扫多个来源的场景：此时每个来源各自
+/// 有自己的写入条数，逐个显示比一个总数有用得多。
+pub fn source_run_text(path: &str) -> String {
+    let runs = source_runs();
+    let Some(row) = runs.get(canon(path)) else {
+        return String::new();
+    };
+    let written = row.get("written").and_then(Value::as_i64).unwrap_or(0);
+    let duplicated = row.get("duplicated").and_then(Value::as_i64).unwrap_or(0);
+    let skipped = row.get("skipped").and_then(Value::as_i64).unwrap_or(0);
+    let at = row.get("atText").and_then(Value::as_str).unwrap_or("");
+    // 「上次导入」比「已导入」更准确 —— 用户关心的是「我上次点它，动了没有」。
+    let mut parts: Vec<String> = Vec::new();
+    if written > 0 {
+        parts.push(format!("写入 {written} 条"));
+    }
+    if duplicated > 0 {
+        parts.push(format!("重复 {duplicated}"));
+    }
+    if skipped > 0 {
+        parts.push(format!("跳过 {skipped}"));
+    }
+    if parts.is_empty() {
+        // 一个来源这次一条都没读到（比如目录空/路径变）：明确说「读到 0 条」，
+        // 而不是留空让页面回落成「还没导过」—— 那两件事对用户是不同的信号。
+        parts.push("读到 0 条".to_string());
+    }
+    if at.is_empty() {
+        parts.join("，")
+    } else {
+        format!("{}（{}）", parts.join("，"), at)
+    }
+}
 
 /// 每个会话文件读到第几个字节。键是规范化后的绝对路径，值是偏移 + 读取时的文件长度。
 ///
@@ -2475,12 +2535,16 @@ fn run_core(
     let scanned = candidates.len();
     let mut skipped = 0usize;
     let mut reasons: Vec<String> = Vec::new();
+    // 逐来源统计（键 = 来源路径，即 `Pending.source`）。`[写入, 重复, 跳过]`。
+    // 手动导入结束后落进 `SOURCE_RUNS_KEY`，供来源卡片的「已导入」一列显示真实进度。
+    let mut per_source: std::collections::BTreeMap<String, [usize; 3]> =
+        std::collections::BTreeMap::new();
 
     // 先把能写的挑出来，记下每条对应哪个文件（失败时要把文件名报给用户）
     //
     // 第二个字段是**原始路径**，不是给人看的展示路径：游标表以它为键，
     // 拿 `display_path` 去掉盘符前缀后就对不上了。
-    let mut queue: Vec<(String, PathBuf, WriteInput)> = Vec::new();
+    let mut queue: Vec<(String, PathBuf, WriteInput, String)> = Vec::new();
     for candidate in &candidates {
         if candidate.skip.is_some() {
             // 敏感内容开关关掉时，被标记为「含密钥」的条目也照导 —— 但只限这一类，
@@ -2491,6 +2555,7 @@ fn run_core(
                 .is_some_and(|reason| reason.starts_with("含"));
             if !(privacy && !sensitive_skip) {
                 skipped += 1;
+                per_source.entry(candidate.source.clone()).or_default()[2] += 1;
                 continue;
             }
         }
@@ -2533,6 +2598,7 @@ fn run_core(
                 valid_to: None,
                 evidence: Vec::new(),
             },
+            candidate.source.clone(),
         ));
     }
 
@@ -2560,14 +2626,18 @@ fn run_core(
         // O(n²) 写放大的关键。窗口按批开关，而不是整次导入一个窗口 ——
         // 这样即便中途 panic，已完成批次也已落盘，不会整批丢在内存里。
         super::store::begin_deferred();
-        for (path, origin, input) in queue.drain(..take) {
+        for (path, origin, input, src) in queue.drain(..take) {
             batch_files.push(origin.clone());
             match writer.write(input) {
                 // `write` 命中 hash 去重时会返回 `duplicate: true` 且不新增条目
                 Ok(value) if value.get("duplicate").and_then(Value::as_bool).unwrap_or(false) => {
                     duplicated += 1;
+                    per_source.entry(src).or_default()[1] += 1;
                 }
-                Ok(_) => written += 1,
+                Ok(_) => {
+                    written += 1;
+                    per_source.entry(src).or_default()[0] += 1;
+                }
                 Err(error) => {
                     failed += 1;
                     failed_files.insert(origin);
@@ -2621,6 +2691,32 @@ fn run_core(
 
     let now = crate::server::logging::now_ms();
     let elapsed_ms = started.elapsed().as_millis() as u64;
+    // 逐来源统计落盘：只记「这次真的动过」的来源（有写入/重复/跳过之一的）。
+    // 键是来源路径（`import.sources` 里那条字符串的原样 `source`，见 collect_files
+    // 用 `item.source.path` 打的标），供清册按路径回查。合并旧值而不是覆盖：
+    // 手动「只导这一个来源」不该把别的来源上次的进度抹成空。
+    if !per_source.is_empty() {
+        let mut merged: serde_json::Map<String, Value> = index::global()
+            .sync_get(SOURCE_RUNS_KEY)
+            .and_then(|(raw, _)| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        for (src, [w, dup, sk]) in &per_source {
+            if src.is_empty() {
+                continue;
+            }
+            merged.insert(
+                canon(src),
+                json!({
+                    "written": w,
+                    "duplicated": dup,
+                    "skipped": sk,
+                    "at": now,
+                    "atText": stamp_text(now),
+                }),
+            );
+        }
+        index::global().sync_set(SOURCE_RUNS_KEY, &Value::Object(merged).to_string());
+    }
     let summary = json!({
         "written": written,
         "duplicated": duplicated,

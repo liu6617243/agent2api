@@ -124,7 +124,23 @@ pub const BUILTINS: &[Builtin] = &[
             "~/AppData/Roaming/Trae CN",
             "~/AppData/Roaming/Trae Solo",
         ],
-        about: "Trae 家族的加密会话库，内置 SQLCipher 解密后按 id 增量读。",
+        about: "Trae 家族的加密会话库。这是 SQLCipher 加密的会话主库，本机不装运行时读不了；\
+                想要可导入的 Trae 记忆，用下面的「Trae 原生记忆目录」。",
+    },
+    // ── 为什么 Trae 要拆成两条来源 ──────────────────────────────
+    // 上面那条 `trae` 指向的是 AppData/Roaming 下的**加密会话库**（SQLCipher，
+    // 231 MB），导入链路根本读不了 —— 它只用来在页面上报体量、提示「要 SQLCipher」。
+    // 而 Trae 真正可读、可导的记忆在 `~/.trae-cn/memory/`：纯 Markdown，按项目
+    // 分目录、一个会话日一个 `topics.md`，外加 `project_memory.md` 与 `user_profile.md`。
+    // 早先只挂了加密库那一条，用户点「导入该来源」自然「没有任何变化」：扫的就是一个
+    // 解不开的库。这里补一条 `kind: md` 的来源，把可读的记忆接进导入链路。
+    Builtin {
+        id: "trae-memory",
+        name: "Trae 原生记忆（~/.trae-cn/memory）",
+        kind: "md",
+        paths: &["~/.trae-cn/memory"],
+        about: "Trae 自己整理好的记忆：按项目分目录的 topics.md、project_memory.md、\
+                以及 user_profile.md。纯 Markdown，可直接导入。",
     },
     Builtin {
         id: "antigravity",
@@ -419,19 +435,25 @@ fn probe(entry: &Builtin) -> Probed {
         }
     };
 
-    // 水位文案。有水位时说清「读到哪」，没有时说「首次全量」——
-    // 这句话直接决定用户敢不敢点导入。
-    let estimate = marks
-        .get(entry.id)
-        .map(|mark| describe_watermark(mark))
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| {
-            if items > 0 {
-                "首次导入，将全量扫描".to_string()
-            } else {
-                String::new()
-            }
-        });
+    // 水位文案。优先说「上次手动导入读到了什么」（用户直接点卡片导入的结果），
+    // 没有手动记录时再看自动增量的水位 —— 两者是不同链路，混着显示会让用户
+    // 「明明点过导入，怎么还说没导过」。都没有才提示「首次全量」。
+    let manual = super::import::source_run_text(&path.to_string_lossy());
+    let estimate = if !manual.is_empty() {
+        manual
+    } else {
+        marks
+            .get(entry.id)
+            .map(|mark| describe_watermark(mark))
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| {
+                if items > 0 {
+                    "首次导入，将全量扫描".to_string()
+                } else {
+                    String::new()
+                }
+            })
+    };
 
     Probed { path, custom, exists, items, bytes, estimate, note }
 }
@@ -463,13 +485,66 @@ fn bytes_text(bytes: u64) -> String {
     }
 }
 
-/// 页面用的完整清册：12 个内置来源 + 自定义来源。
+/// 一次性自愈：清掉历史误写进 `import.sources` 的「加密库当 jsonl」条目。
+///
+/// ── 背景 ─────────────────────────────────────────────────────
+/// 旧 `enable()` 把非 md 来源（含 `trae` 加密库）一律按 `jsonl` 写进清单。于是
+/// `~/AppData/Roaming/Trae CN` 这条**加密会话库**被当成 JSONL 目录，一旦「导入
+/// 全部来源」就会递归去读它下面几百个 `.json`（都是 Trae 的设置/缓存，逐行按
+/// JSONL 解析全失败）。它既导不出记忆，又拖慢扫描。现在 `enable()` 已修好（不支持
+/// 的读法直接报错），但**已经写进配置的那条不会自己消失**，所以升级后补一次清理。
+///
+/// 判据只针对内置加密/专有来源的候选路径：路径命中且 format 还是 `jsonl`/`md`
+/// 的，说明是老逻辑塞进去的，移出清单（不动用户改过的路径、不动真正支持读法的
+/// jsonl 会话目录）。`OnceLock` 保证每进程只算一次。
+fn heal_unsupported_sources_once() {
+    static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    DONE.get_or_init(|| {
+        // 只清理「Trae 系加密会话库」这一类的候选路径。它下面有几百个 `.json`
+        // （Trae 自己的设置/缓存），被当 jsonl 扫时会逐个按 JSONL 解析、全失败，
+        // 既拖慢又一条都导不出来 —— 这是用户实际踩到的那条。其它加密/专有来源
+        // （antigravity 的 .bin、sqlite 的单文件）扫 0 条但不会产生垃圾，为免误删
+        // 用户已启用的条目，这里不动它们。
+        let unsupported: Vec<&str> = BUILTINS
+            .iter()
+            .filter(|entry| entry.kind == "trae")
+            .flat_map(|entry| entry.paths.iter().copied())
+            .collect();
+        if unsupported.is_empty() {
+            return;
+        }
+        let changed = super::import::update_sources(|sources, ignored| {
+            let (keep, dropped): (Vec<String>, Vec<String>) = sources.iter().cloned().partition(|item| {
+                let head = item.split('|').next().unwrap_or_default();
+                !unsupported.iter().any(|candidate| canon(candidate) == canon(head))
+            });
+            if dropped.is_empty() {
+                return Ok((sources.to_vec(), ignored.to_vec()));
+            }
+            crate::server::logging::log(
+                "[Memory]",
+                &format!(
+                    "清理历史误写入的加密/专有来源 {} 条（读法未接入，导入会扫 0 条）：{}",
+                    dropped.len(),
+                    dropped.join("；")
+                ),
+            );
+            Ok((keep, ignored.to_vec()))
+        });
+        if let Err(error) = changed {
+            crate::server::logging::log("[Memory]", &format!("清理历史误写入来源失败：{error}"));
+        }
+    });
+}
+
+/// 页面用的完整清册：13 个内置来源 + 自定义来源。
 ///
 /// ── 为什么自定义来源也要并进来 ──────────────────────────────
 /// 用户手填的路径（`D:/notes`）在清册里没有 id，但它确实是一个来源。分成两张
-/// 卡片会让页面出现「内置 4/12 已找到」+「自定义 1 个」两套口径，用户得自己
+/// 卡片会让页面出现「内置 4/13 已找到」+「自定义 1 个」两套口径，用户得自己
 /// 拼。并进来统一编号，标题才能诚实地说「4/13 个已找到」。
 pub fn view() -> Value {
+    heal_unsupported_sources_once();
     let mut rows: Vec<Value> = Vec::new();
     let mut found = 0usize;
     let mut total_bytes = 0u64;
@@ -563,7 +638,7 @@ pub fn view() -> Value {
             "items": items,
             "bytes": bytes,
             "bytesText": bytes_text(bytes),
-            "estimate": "",
+            "estimate": super::import::source_run_text(&source.path),
             "note": "",
             "about": "用户自填的来源",
             "candidates": Vec::<String>::new(),
@@ -883,7 +958,7 @@ mod tests {
                 "jsonl" | "md" | "sqlite" | "sqlcipher" | "trae" | "antigravity" | "dsh"
             ));
         }
-        assert_eq!(BUILTINS.len(), 12, "页面按 12 个内置来源设计");
+        assert_eq!(BUILTINS.len(), 13, "内置来源数变了，页面网格与文案（12 家 / 13 家）要一起改");
     }
 
     #[test]

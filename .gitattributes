@@ -6,5 +6,10 @@
 # 维持现状，不做全仓库行尾规范化。
 .githooks/** text eol=lf
 
+# scripts/ 下的 shell 脚本同理，且理由更硬：它们是**闸门**（预检、重放核对），
+# 被 CRLF 化之后不是「样式难看」，而是 bash 直接 `bad interpreter` 起不来。
+# 闸门起不来不会有人说，只会有人以为什么都通过了 —— 比没有闸门更糟。
+scripts/*.sh text eol=lf
+
 # 补丁文件必须原样保存：CRLF 化之后 `git apply` 会因上下文不匹配而失败。
 .workbuddy/patches/*.patch -text
