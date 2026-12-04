@@ -422,7 +422,7 @@ export function ProxyDeleteDialog({
           ) : null}
           {target.skipped > 0 ? (
             <p className='text-xs text-subtle'>
-              {t('另有 {n} 条正在与 EasyClash 同步，将跳过（请到 EasyClash 里删）。', { n: target.skipped })}
+              {t('另有 {n} 条是同步来的只读条目（Clash / 订阅），将跳过。', { n: target.skipped })}
             </p>
           ) : null}
         </DialogBody>

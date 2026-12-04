@@ -405,5 +405,10 @@
   "首次购买使用优惠码 AGENT2API25 享 75 折。": "Use code AGENT2API25 for 25% off your first purchase.",
   "＋ 新增代理": "+ New proxy",
   "＋ 新增订阅": "+ New subscription",
-  "，": ", "
+  "，": ", ",
+  "存放位置要填绝对路径，例如 D://proxy-kernel": "Location must be an absolute path, e.g. D://proxy-kernel",
+  "所属订阅已停用，本页启用不生效 —— 到「订阅管理」里启用它": "Its subscription is disabled, so enabling it here has no effect — enable it in \"Subscription manager\"",
+  "所属订阅已删除，可手动删除清理": "Its subscription was deleted; you can remove this entry to clean up",
+  "未分配端口": "No port assigned",
+  "端口在账号或服务线路引用后由内核分配": "The kernel assigns a port once an account or service route references it"
 }

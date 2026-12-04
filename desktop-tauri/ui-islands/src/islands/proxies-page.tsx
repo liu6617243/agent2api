@@ -60,8 +60,8 @@ function ProxiesPage() {
   const copyTimer = React.useRef<number | null>(null)
   const [, forceTick] = React.useReducer((tick: number) => tick + 1, 0)
   const rows = items()
-  const activeCount = rows.filter(item => item.enabled !== false && !item.resolveError).length
-  const invalidCount = rows.filter(item => item.enabled !== false && Boolean(item.resolveError)).length
+  const activeCount = rows.filter(item => item.enabled !== false && (isPortlessSubscription(item) || !item.resolveError)).length
+  const invalidCount = rows.filter(item => item.enabled !== false && !isPortlessSubscription(item) && Boolean(item.resolveError)).length
   const ready = snapshot.data !== null
   const selectedCount = snapshot.selected.size
   const progress = snapshot.batchProgress
@@ -420,7 +420,9 @@ function ProxiesPage() {
 
 function stateOf(item: ProxyPoolItem): string {
   if (item.enabled === false) return 'off'
-  if (item.resolveError) return 'fail'
+  /* 没有端口的订阅节点不是失效：端口是懒分配的（见 accounts-shared 的
+     isPortlessSubscription），后端给它带的 resolveError 是「还没有监听端口」 */
+  if (!isPortlessSubscription(item) && item.resolveError) return 'fail'
   if (!item.lastTest?.at) return 'none'
   return item.lastTest.success ? 'ok' : 'fail'
 }
