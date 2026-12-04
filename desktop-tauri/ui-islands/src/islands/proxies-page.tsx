@@ -1,4 +1,4 @@
-/** 网络代理页：手动 HTTP / SOCKS5 地址与 EasyClash 同步端点。 */
+/** 网络代理页：手动 HTTP / SOCKS5 地址、EasyClash 同步端点与订阅节点（内核镜像）。 */
 
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
@@ -9,14 +9,18 @@ import {
   SelectItem, SelectTrigger, SelectValue, Spinner, StatusDot, Switch, Table, TableBody, TableCell,
   TableHead, TableHeader, TableRow, cn,
 } from '@ui'
-import { poolItemAddress } from './accounts-shared'
+import { isPortlessSubscription, poolItemAddress } from './accounts-shared'
 import {
-  batchTest, canRemoveItem, clearSelection, durationText, executeBatchRemove,
-  executeRemoveItem, formatTime, getSnapshot, isPicked, items, loadPanel,
-  prepareBatchRemove, setAllPicked, subscribe, syncClash, testItem, toggleItem,
-  togglePick, wb, type ProxyPoolItem,
+  batchTest, canRemoveItem, clearSelection, durationText, enableHint, executeBatchRemove,
+  executeRemoveItem, formatTime, getSnapshot, isOrphanSubscriptionItem, isPicked,
+  isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, readonlyHint, setAllPicked,
+  subscribe, syncClash, testItem, toggleItem, togglePick, wb, type ProxyPoolItem,
 } from './proxies-state'
 import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarget } from './proxies-dialogs'
+import {
+  getSnapshot as getSubSnapshot, loadSection, subscribe as subscribeSubs,
+} from './proxies-sub-state'
+import { KernelBar, SubscriptionManagerDialog } from './proxies-sub-view'
 import { COL_CLASS, closeColumnPanel, repaintColumnWidths, setupColumns, visibleColumns } from './proxies-columns'
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
@@ -34,6 +38,9 @@ function enteredPage(): void {
 
 function ProxiesPage() {
   const snapshot = React.useSyncExternalStore(subscribe, getSnapshot)
+  // 订阅清单：条数给「订阅管理」按钮带读数，id / 名字给「提供方」下拉认家
+  //（下拉的档位不靠节点名猜，就是这份清单 + 池里的 providerId）
+  const subs = React.useSyncExternalStore(subscribeSubs, getSubSnapshot).data?.items ?? []
   const notice = React.useSyncExternalStore(listener => {
     noticeListeners.add(listener)
     return () => { noticeListeners.delete(listener) }
@@ -42,9 +49,11 @@ function ProxiesPage() {
   const [modal, setModal] = React.useState<{ item: ProxyPoolItem | null } | null>(null)
   const [deleteTarget, setDeleteTarget] = React.useState<ProxyDeleteTarget | null>(null)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [subsOpen, setSubsOpen] = React.useState(false)
   const [filterOpen, setFilterOpen] = React.useState(false)
   const [keyword, setKeyword] = React.useState('')
   const [protocol, setProtocol] = React.useState('all')
+  const [vendor, setVendor] = React.useState('all')
   const [status, setStatus] = React.useState('all')
   const [colRetry, setColRetry] = React.useState(0)
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
@@ -59,7 +68,9 @@ function ProxiesPage() {
   const locked = snapshot.syncing || snapshot.batchBusy || snapshot.testing !== null || snapshot.pending.size > 0
   const columns = visibleColumns()
   const query = keyword.trim().toLowerCase()
+  const vendors = vendorOptions(rows, subs)
   const shown = rows.filter(item => (protocol === 'all' || (item.resolved?.protocol || item.protocol) === protocol)
+    && vendorHit(item, vendor)
     && (status === 'all' || stateOf(item) === status)
     && (!query || [item.name, poolItemAddress(item), item.host, item.protocol, item.port, item.resolveError].join(' ').toLowerCase().includes(query)))
   const shownIds = shown.map(item => item.id)
@@ -69,7 +80,8 @@ function ProxiesPage() {
   const pageRows = paging.paged ? paging.slice(shown) : shown
 
   React.useEffect(() => { if (notice > 0) setNoticeOpen(true) }, [notice])
-  React.useEffect(() => { paging.goto(1) }, [query, protocol, status])
+  React.useEffect(() => { void loadSection() }, [])
+  React.useEffect(() => { paging.goto(1) }, [query, protocol, vendor, status])
   React.useLayoutEffect(() => {
     if (!setupColumns(() => forceTick())) {
       const timer = window.setTimeout(() => setColRetry(tick => tick + 1), 50)
@@ -84,7 +96,7 @@ function ProxiesPage() {
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
   }, [])
 
-  function clearFilters(): void { setKeyword(''); setProtocol('all'); setStatus('all') }
+  function clearFilters(): void { setKeyword(''); setProtocol('all'); setVendor('all'); setStatus('all') }
   function markCopied(id: string): void {
     setCopiedId(id)
     if (copyTimer.current !== null) window.clearTimeout(copyTimer.current)
@@ -104,6 +116,9 @@ function ProxiesPage() {
            标签盒子一多，整张表就从「列表」变成「仪表盘」 */
         const protocolText = (item.resolved?.protocol || item.protocol || '').toUpperCase()
         const clashSynced = item.source === 'clash' && !canRemoveItem(item)
+        /* 订阅节点的来源标注：所属订阅名（找不到就写「订阅」），孤儿单独说 ——
+           这条说明是用户判断「这节点哪儿来的、要改去哪个弹窗」的唯一入口 */
+        const subName = item.providerId ? subs.find(sub => sub.id === item.providerId)?.name : ''
         return <div className='flex min-w-0 flex-col gap-0.5'>
           <span className='truncate text-[12.5px] font-medium' title={item.name || t('未命名')}>{item.name || t('未命名')}</span>
           <span className='flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground'>
@@ -122,7 +137,12 @@ function ProxiesPage() {
                   <span className='opacity-45' aria-hidden='true'>·</span>
                   <span className='shrink-0 text-destructive'>{t('已失效')}</span>
                 </span>
-              : <span className='truncate'>{t('手动添加')}</span>}
+              : item.source === 'subscription'
+                ? <span className='inline-flex min-w-0 items-center gap-1' title={isOrphanSubscriptionItem(item) ? t('所属订阅已删除，可手动删除清理') : t('只读：在「订阅管理」里改')}>
+                  <LockIcon />
+                  <span className='truncate'>{isOrphanSubscriptionItem(item) ? t('已移除的订阅') : (subName || t('订阅'))}</span>
+                </span>
+                : <span className='truncate'>{t('手动添加')}</span>}
             {item.nonDirect ? <>
               <span className='opacity-45' aria-hidden='true'>·</span>
               <span className='shrink-0' title={t('先经过系统代理，再连接到此代理')}>{t('非直连')}</span>
@@ -135,6 +155,13 @@ function ProxiesPage() {
         </div>
       }
       case 'addr': {
+        /* 没有端口的订阅节点是 lazy listeners 的正常状态，不是解析失败：
+           `poolItemAddress` 已经按引用状态给出说明（内核未安装 / 未被使用 /
+           端口准备中），这里原样显示、不摆复制按钮（那串字不是地址） */
+        if (isPortlessSubscription(item)) {
+          return <span className='min-w-0 truncate text-xs leading-[1.5] text-subtle'
+            title={t('端口在账号或服务线路引用后由内核分配')}>{poolItemAddress(item)}</span>
+        }
         const address = poolItemAddress(item)
         if (!address && item.resolveError) {
           return <div className='flex min-w-0 items-center gap-1.5'>
@@ -181,18 +208,33 @@ function ProxiesPage() {
       }
       case 'state': {
         const clashBroken = item.source === 'clash' && canRemoveItem(item)
-        return <Switch checked={item.enabled !== false} disabled={locked || item.source === 'clash' && item.sourceEnabled === false}
-          title={item.source === 'clash'
-            ? item.sourceEnabled === false ? t('这条在 EasyClash 里是停用的，本页启用不生效 —— 到 EasyClash 里打开它')
-              : clashBroken ? t('未检测到对应的 EasyClash 端口；可关闭开关或直接删除清理')
-                : t('禁用后本端不再用它（引用它的账号回退直连）；端口在 EasyClash 侧，不受影响')
-            : undefined}
+        /* 来源侧本身就关着的镜像条目（Clash 里那条监听器停用 / 订阅被停用）：
+           本地开关改不了它，禁用并指路 —— 否则点一下弹回原位，像界面坏了 */
+        const sourceOff = isReadonlyPoolItem(item) && item.sourceEnabled === false
+        return <Switch checked={item.enabled !== false} disabled={locked || sourceOff}
+          title={sourceOff
+            ? item.source === 'subscription'
+              ? t('所属订阅已停用，本页启用不生效 —— 到「订阅管理」里启用它')
+              : t('这条在 EasyClash 里是停用的，本页启用不生效 —— 到 EasyClash 里打开它')
+            : clashBroken ? t('未检测到对应的 EasyClash 端口；可关闭开关或直接删除清理') : enableHint(item)}
           aria-label={t('启用「{name}」', { name: item.name || t('未命名') })}
           onCheckedChange={next => void toggleItem(item, next)} />
       }
       case 'test': {
         if (snapshot.testing === item.id) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'><Spinner />{t('测试中…')}</span>
         const last = item.lastTest
+        /* 没有端口的订阅节点不是「不可用」：端口是懒分配的（被账号引用才开），
+           而测试走内核的统一测试口、不依赖专用端口 —— 照 resolveError 画红会让
+           整列看着像出了事故，用户还会去查节点 / 订阅 */
+        if (isPortlessSubscription(item) && item.resolveError) {
+          return <div className='flex min-w-0 flex-col gap-0.5'>
+            <span className='flex items-baseline gap-1.5'>
+              <StatusDot variant='muted' className='translate-y-[-1px]' />
+              <span className='text-[12px] text-muted-foreground'>{t('未分配端口')}</span>
+            </span>
+            <span className='min-w-0 truncate text-[10.5px] text-subtle' title={poolItemAddress(item)}>{poolItemAddress(item)}</span>
+          </div>
+        }
         if (item.resolveError) {
           return <div className='flex min-w-0 flex-col gap-0.5'>
             <span className='flex items-baseline gap-1.5'>
@@ -230,16 +272,17 @@ function ProxiesPage() {
       }
       case 'act':
         /* 「测试」压在最右边：整列右对齐，于是它永远贴着表格右缘 ——
-           编辑 / 删除留在它左边，统一等高带框，默认清晰可辨 */
+           编辑 / 删除留在它左边，统一等高带框，默认清晰可辨。
+           只读镜像（Clash / 订阅）不给编辑入口：改去来源侧（见 readonlyHint） */
         return <div className='row-actions'>
-          {item.source !== 'clash' ? (
+          {!isReadonlyPoolItem(item) ? (
             <Button size='icon-sm' variant='outline' className='size-7 rounded-sm' disabled={locked}
               title={t('编辑')} aria-label={t('编辑')} onClick={() => setModal({ item })}><EditIcon /></Button>
           ) : null}
           {canRemoveItem(item) ? (
             <Button size='icon-sm' variant='outline'
               className='size-7 rounded-sm hover:border-destructive-bd hover:bg-destructive-soft hover:text-destructive'
-              disabled={locked} title={t('删除')} aria-label={t('删除')}
+              disabled={locked} title={isReadonlyPoolItem(item) ? readonlyHint(item) : t('删除')} aria-label={t('删除')}
               onClick={() => setDeleteTarget({ mode: 'single', items: [item], skipped: 0 })}><TrashIcon /></Button>
           ) : null}
           <Button size='sm' variant='outline' className='h-7 gap-1.5 rounded-sm px-2.5' disabled={locked}
@@ -262,6 +305,13 @@ function ProxiesPage() {
           {/* 全部实感化，与列设置同一套边框与高度；主操作与工具动作间在宽屏留出轻分隔 */}
           <Button disabled={locked} onClick={() => setModal({ item: null })}><PlusIcon />{t('新增代理')}</Button>
           <Button variant='outline' className='hidden max-[767px]:inline-flex' onClick={() => setFilterOpen(true)}>{t('筛选')}</Button>
+          {/* 订阅管理：订阅表的唯一入口（页面上没有第二个面板）。带订阅条数 ——
+              0 条时只写按钮名，免得出现「订阅管理（0）」这种读数。
+              「同步 EasyClash」也在这个弹窗里（两者同属「把外面的出口集合整份
+              镜像进池」），工具条上保留一颗快捷入口，弹窗里那颗是正式入口 */}
+          <Button variant='outline' disabled={locked} onClick={() => setSubsOpen(true)}>
+            {subs.length ? t('订阅管理（{n}）', { n: subs.length }) : t('订阅管理')}
+          </Button>
           <Button variant='outline' disabled={locked} onClick={() => void syncClash()}>
             <SyncIcon spinning={snapshot.syncing} />{snapshot.syncing ? t('同步中…') : t('同步 EasyClash')}
           </Button>
@@ -269,11 +319,16 @@ function ProxiesPage() {
           <Button variant='outline' disabled={locked} onClick={() => setSettingsOpen(true)}>
             <SlidersIcon />{t('测试设置')}
           </Button>
-          <Button variant='outline' disabled={snapshot.loading || locked} onClick={() => void loadPanel()}>
+          <Button variant='outline' disabled={snapshot.loading || locked} onClick={() => { void loadPanel(); void loadSection(true) }}>
             <RefreshIcon spinning={snapshot.loading} />{snapshot.loading ? t('刷新中…') : t('刷新')}
           </Button>
         </div>
       </CardHeader>
+      {/* 内核状态条：本机内核与节点端口是全局的事（端口用尽也报在这里），
+          不跟着订阅表一起收进弹窗 */}
+      <div className='px-3 pt-3'>
+        <KernelBar showPortRange />
+      </div>
       {selectedCount ? <div className='batch-bar active'>
         <span className='batch-count'>{t('已选')} <b>{selectedCount}</b> {t('个')}</span>
         <div className='batch-actions'>
@@ -293,6 +348,28 @@ function ProxiesPage() {
             onChange={event => setKeyword(event.currentTarget.value)} />
           <InputGroupAddon align='inline-start' aria-hidden='true'><SearchIcon /></InputGroupAddon>
         </InputGroup>
+        {/* 提供方下拉排在协议之前：它比协议更「粗」，先认哪家再看什么协议。
+            SelectValue 显式给当前档的文案 —— 组件库的 Select 不靠 value 反查
+            展示文本（见 AGENTS 的 SelectValue 约定） */}
+        <Select value={vendor} onValueChange={value => setVendor(value || 'all')}>
+          <SelectTrigger className='w-[clamp(150px,18vw,210px)]' aria-label={t('按提供方筛选')}>
+            <SelectValue>{vendors.find(option => option.value === vendor)?.label ?? t('全部提供方')}</SelectValue>
+          </SelectTrigger>
+          <SelectContent>
+            {vendors.map(option => (
+              <SelectItem key={option.value} value={option.value}>
+                {/* 0 条的档弱化显示但**留着**：订阅还在、节点还没落地时，档位凭空
+                    消失会让人以为是没订阅上 */}
+                <span className='flex w-full items-center gap-2'>
+                  <span className={'min-w-0 flex-1 truncate' + (option.count ? '' : ' text-subtle')}>
+                    {option.label}
+                  </span>
+                  <span className='flex-none text-[11px] text-subtle'>{option.count}</span>
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Select value={protocol} onValueChange={value => setProtocol(value || 'all')}>
           <SelectTrigger className='w-[120px]' aria-label={t('按协议筛选')}><SelectValue>{protocol === 'all' ? t('全部协议') : protocol.toUpperCase()}</SelectValue></SelectTrigger>
           <SelectContent><SelectItem value='all'>{t('全部协议')}</SelectItem><SelectItem value='http'>HTTP</SelectItem><SelectItem value='socks5'>SOCKS5</SelectItem></SelectContent>
@@ -327,6 +404,7 @@ function ProxiesPage() {
     </Card>
     {modal ? <ProxyModal item={modal.item} onClose={() => setModal(null)} /> : null}
     {settingsOpen ? <ProxySettingsModal onClose={() => setSettingsOpen(false)} /> : null}
+    {subsOpen ? <SubscriptionManagerDialog onClose={() => setSubsOpen(false)} /> : null}
     {deleteTarget ? <ProxyDeleteDialog target={deleteTarget}
       onClose={() => setDeleteTarget(null)}
       onConfirm={async options => {
@@ -345,6 +423,68 @@ function stateOf(item: ProxyPoolItem): string {
   if (item.resolveError) return 'fail'
   if (!item.lastTest?.at) return 'none'
   return item.lastTest.success ? 'ok' : 'fail'
+}
+
+/* ─── 提供方（订阅）筛选 ─────────────────────── */
+
+/** 「已移除的订阅」这一档的值（不是订阅 id，用一个不可能撞上的前缀） */
+const ORPHAN_VENDOR = '__orphan__'
+
+/**
+ * 一条条目属于哪个来源组（顺序与表格分组一致：手动 / Clash / 订阅）。
+ *
+ * 只认 `source`，不看名字或 providerId —— 订阅节点在机场清单里的节点名不受
+ * 我们控制，拿名字猜来源必错。
+ */
+function groupOf(item: ProxyPoolItem): string {
+  if (item.source === 'clash') return 'clash'
+  if (item.source === 'subscription') return 'subscription'
+  return 'manual'
+}
+
+/**
+ * 提供方是否命中。档位有三种形态：
+ *   · `all` —— 不筛；
+ *   · 粗档（manual / clash / subscription）—— 按来源组比；
+ *   · 细档 —— 订阅 id（比 `providerId`）或「已移除的订阅」（比后端标的 `orphan`）。
+ */
+function vendorHit(item: ProxyPoolItem, vendor: string): boolean {
+  if (vendor === 'all') return true
+  if (vendor === 'manual' || vendor === 'clash' || vendor === 'subscription') {
+    return groupOf(item) === vendor
+  }
+  if (vendor === ORPHAN_VENDOR) return Boolean(item.orphan)
+  return item.source === 'subscription' && !item.orphan && item.providerId === vendor
+}
+
+/**
+ * 提供方下拉的档位：粗档在前，各家订阅按池里条数从多到少排。
+ *
+ * 档位只从**订阅清单**（真身）与**池里条目**（镜像）来，不靠节点名猜 ——
+ * 订阅还在但节点还没落地时也要留着那一档（count 为 0），否则用户会以为
+ * 「这家没订阅上」。
+ */
+function vendorOptions(
+  rows: ProxyPoolItem[],
+  subs: Array<{ id: string; name?: string }>,
+): Array<{ value: string; label: string; count: number }> {
+  const subscription = rows.filter(item => groupOf(item) === 'subscription')
+  const named = subs
+    .map(sub => ({
+      value: sub.id,
+      label: sub.name || sub.id,
+      count: subscription.filter(item => !item.orphan && item.providerId === sub.id).length,
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+  const orphanCount = subscription.filter(item => item.orphan).length
+  return [
+    { value: 'all', label: t('全部提供方'), count: rows.length },
+    { value: 'manual', label: t('手动'), count: rows.filter(item => groupOf(item) === 'manual').length },
+    { value: 'clash', label: 'EasyClash', count: rows.filter(item => groupOf(item) === 'clash').length },
+    { value: 'subscription', label: t('全部订阅'), count: subscription.length },
+    ...named,
+    ...(orphanCount ? [{ value: ORPHAN_VENDOR, label: t('已移除的订阅'), count: orphanCount }] : []),
+  ]
 }
 
 function statusOptions(rows: ProxyPoolItem[]): Array<{ value: string; label: string; count: number }> {

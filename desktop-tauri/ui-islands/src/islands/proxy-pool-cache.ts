@@ -1,8 +1,16 @@
 import { t } from '../i18n'
-import { shared, type PoolItem } from './accounts-shared'
+import { setKernelInstalled, shared, type PoolItem } from './accounts-shared'
 
+/**
+ * 池列表响应里本模块关心的部分：条目 + 内核安装状态。
+ *
+ * `kernelInstalled` 由后端在池列表里一起带出来（账号页下拉拿不到订阅接口的
+ * 快照，只能从这里取）—— 它决定「没有端口的订阅节点」该说成「内核未安装」
+ * 还是「未被使用」。
+ */
 type ProxyPoolData = {
   items: PoolItem[]
+  kernelInstalled?: boolean
 }
 
 /** 已缓存的池列表（`null` = 还没读过）；下拉首帧用它避免先空一拍 */
@@ -77,9 +85,10 @@ export function invalidateProxyPoolCache(): void {
   lastSignature = null
 }
 
-export function acceptProxyPool(items: PoolItem[] | null | undefined): void {
+export function acceptProxyPool(items: PoolItem[] | null | undefined, installed?: boolean | null): void {
   if (!Array.isArray(items)) return
   poolCache = items
+  if (typeof installed === 'boolean') setKernelInstalled(installed)
   writeSeq += 1
   lastPoolError = null
   retryAt = 0
@@ -106,7 +115,7 @@ export async function proxyPoolOptions(options: { force?: boolean } = {}): Promi
           throw new Error(t('代理池响应异常（{type}）', { type: typeof data }))
         }
         // 校验过 items 是数组，这里把它收窄成必填 —— 下游不必再判一次
-        return { items: data.items }
+        return { items: data.items, kernelInstalled: data.kernelInstalled }
       } finally {
         poolInflight = null
       }
@@ -120,6 +129,7 @@ export async function proxyPoolOptions(options: { force?: boolean } = {}): Promi
   lastPoolError = null
   if (!fresh && poolCache) return poolCache
   poolCache = items
+  if (typeof data.kernelInstalled === 'boolean') setKernelInstalled(data.kernelInstalled)
   // 真读到了就通知：弹窗里点「重新读取」、切页兜底重读，都会让背后的账号表格
   // 跟着换掉下拉选项（它读的是同步快照，没有通知就看不到新数据）
   if (!unchanged(items)) {

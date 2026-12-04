@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import { acceptProxyPool } from './proxy-pool-cache'
 import type { ProxyUsage } from '../../../ui-shared/proxy-usage'
+import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
 import type { ClashProxySnapshot } from '../../../ui-shared/clash-proxy'
 
 /* ─── 后端形态 ───────────────────────────────── */
@@ -31,6 +32,12 @@ export type ProxyPoolItem = ProxyUsage & {
   } | null
   resolved: { protocol?: string; host?: string; port?: number | null; label?: string } | null
   resolveError: string | null
+  /** 订阅节点的归属订阅（`subscriptions` 里的 id）；手动 / Clash 条目为空串 */
+  providerId?: string
+  /** 订阅节点在机场清单里的原始节点名（池条目的展示名可能被改过） */
+  node?: string
+  /** 孤儿订阅节点：所属订阅已不存在（后端标注），只读镜像的**唯一例外** —— 可手动删除 */
+  orphan?: boolean
 }
 
 export type ProxyPoolPayload = {
@@ -41,6 +48,14 @@ export type ProxyPoolPayload = {
   clash?: ClashProxySnapshot
   changes?: number
   syncError?: string | null
+  /** 内核装没装（见 accounts-shared 的 portlessSubscriptionLabel） */
+  kernelInstalled?: boolean
+  /**
+   * 启用 / 禁用响应里的监听器联动（`none` / `closing` / `opening`）：
+   * 订阅节点的端口要等内核重建完才落地，页面按它决定要不要盯一会儿列表
+   * （见 `settleListener`）。manual / clash 条目恒 `none`。
+   */
+  listener?: 'none' | 'closing' | 'opening'
   imported?: import('../../../ui-shared/proxy-import').ProxyImportReport
 }
 
@@ -56,8 +71,14 @@ export type ProxyTestResult = {
 }
 
 export type ProxySettings = {
+  listenerPortBase?: number
+  listenerPortEnd?: number
   testUrl?: string
-  defaults?: { testUrl?: string }
+  defaults?: {
+    listenerPortBase?: number
+    listenerPortEnd?: number
+    testUrl?: string
+  }
 }
 
 /* ─── 桥（只声明本页用到的成员；不 declare global，理由见 accounts-shared）─── */
@@ -85,6 +106,10 @@ export type ProxySharedWindow = {
     /** 当前页标识：首屏只在用户正看着本页时才自拉一次 */
     readonly currentPage?: string
   }
+  /** 确认框（删除前问一句；与账号页同一个全局桥） */
+  wbConfirm?: {
+    ask?: (options: { title?: string; html?: string; okText?: string; okClass?: string }) => Promise<boolean>
+  }
 }
 
 export function wb(): ProxySharedWindow {
@@ -110,12 +135,149 @@ export function durationText(value: unknown): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 }
 
+/** 确认框 / 提示里的 HTML 转义（值来自用户输入的名称） */
+export function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, char => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] || char
+  ))
+}
+
 export function itemName(item: ProxyPoolItem | null | undefined): string {
   return String(item?.name || item?.id || '')
 }
 
 export function canRemoveItem(item: ProxyPoolItem): boolean {
   return typeof item.deletable === 'boolean' ? item.deletable : item.source !== 'clash'
+}
+
+/* ─── 三种来源的只读语义 ─────────────────────── */
+
+/** lazy listeners：条目是否「还没有监听端口」（订阅节点的 port 为 null） */
+export function isUnprovisionedItem(item: ProxyPoolItem): boolean {
+  return item.source === 'subscription' && (item.port === null || item.port === undefined)
+}
+
+/**
+ * 是否 Clash 同步来的只读镜像。
+ *
+ * 判定只认 `source`：视图侧据此禁用**编辑 / 删除**（名称与端口必须跟随 Clash），
+ * 但**测试与批量测试照常可用**，**启用列也能开关** —— 那条开关写的是本地
+ * 禁用位（本端用不用它），不是 Clash 侧的东西（见 ProxyPoolItem.localDisabled）。
+ */
+export function isClashItem(item: ProxyPoolItem): boolean {
+  return item.source === 'clash'
+}
+
+/**
+ * 是否订阅节点镜像（内核同步进来的只读条目，见 `core::proxy_pool`）。
+ * 与 Clash 条目同一只读语义：禁用编辑 / 删除，测试与启停照常。
+ */
+export function isSubscriptionItem(item: ProxyPoolItem): boolean {
+  return item.source === 'subscription'
+}
+
+/** 只读条目的统一判定（Clash 同步 / 订阅镜像都不给编辑与删除入口） */
+export function isReadonlyPoolItem(item: ProxyPoolItem): boolean {
+  return isClashItem(item) || isSubscriptionItem(item)
+}
+
+/**
+ * 本地禁用中的条目（本页开关关掉的那一类）。
+ *
+ * 三种来源都有 `enabled`，但只有镜像条目会带 `localDisabled`：manual 条目的
+ * 开关就是它自己的 `enabled`，所以判定要看**两处**而不是只看 `enabled === false`
+ * —— 镜像条目的 `enabled` 是来源侧的值（Clash 里这条监听器开没开），
+ * 它与本地那位是两条独立的轴。
+ */
+function isDisabledItem(item: ProxyPoolItem): boolean {
+  return item.localDisabled === true || item.enabled === false
+}
+
+/**
+ * 来源侧本身就关着的镜像条目（Clash 里这条监听器是停用的）。
+ *
+ * 这种 off **本页改不动**（本地开关改不了来源侧），所以开关要禁用并说明
+ * 去哪儿改 —— 否则用户点一下、开关又弹回原位，只会以为是界面坏了。
+ */
+export function isMirrorOffItem(item: ProxyPoolItem): boolean {
+  return isReadonlyPoolItem(item) && item.enabled === false && item.localDisabled !== true
+}
+
+/**
+ * 禁用中的订阅节点（它的监听端口已被关闭流程收掉）。
+ *
+ * **测试照常可用**：测试走统一测试口（切组即换节点，不开端口，见后端
+ * `pool_test`），禁用挡的是「专用监听器与账号取用」，不挡测试 ——「先关着、
+ * 偶尔测一下看机场修好没有」是合理用法。这里只用于地址列：禁用中又没有端口
+ * 的条目，地址格要说明「为什么没有地址」。
+ */
+export function isDisabledSubscriptionItem(item: ProxyPoolItem): boolean {
+  return isSubscriptionItem(item) && isDisabledItem(item)
+}
+
+/**
+ * 孤儿订阅节点：所属订阅已不存在（后端标注 `orphan`）。
+ *
+ * 只读镜像的唯一例外 —— 归属订阅已删，任何同步都不会再碰它，允许手动删除
+ * 清理（正常路径下订阅删除 / 禁用后条目会随同步自动摘掉，孤儿只出现在
+ * 数据被外部工具清掉的场景）。仍不给编辑 / 启停（删除是唯一出路）。
+ */
+export function isOrphanSubscriptionItem(item: ProxyPoolItem): boolean {
+  return isSubscriptionItem(item) && item.orphan === true
+}
+
+/** 写操作（删除）是否放行：只读镜像不放，孤儿订阅节点放 */
+export function isWritablePoolItem(item: ProxyPoolItem): boolean {
+  return !isReadonlyPoolItem(item) || isOrphanSubscriptionItem(item)
+}
+
+/** 只读条目的统一说明（与后端同口径；岛在词典注入之后才求值） */
+export const CLASH_READONLY_HINT = t(
+  '来自 Clash Verge 同步（名称、端口跟随 Clash），请到 Clash Verge 中修改；启用可在本页关闭',
+)
+
+/** 订阅节点的只读说明（与后端 SUBSCRIPTION_READONLY_HINT 同口径；入口是「订阅管理」弹窗） */
+export const SUBSCRIPTION_READONLY_HINT = t(
+  '该节点来自订阅（名称、端口跟随订阅与内核），请在「订阅管理」里修改；启用可在本页关闭',
+)
+
+/** 孤儿订阅节点的提示（可删除；与其它只读条目的说明区分开） */
+export const ORPHAN_SUBSCRIPTION_HINT = t(
+  '该节点所属订阅已删除，不会再被同步更新，可手动删除清理',
+)
+
+export function readonlyHint(item: ProxyPoolItem): string {
+  if (isOrphanSubscriptionItem(item)) return ORPHAN_SUBSCRIPTION_HINT
+  return isSubscriptionItem(item) ? SUBSCRIPTION_READONLY_HINT : CLASH_READONLY_HINT
+}
+
+/** Clash 条目开着的提示：讲清禁用改的是**哪一侧**（Clash 侧的端口不受影响） */
+const CLASH_ENABLE_HINT = t('禁用后本端不再用它（引用它的账号回退直连）；端口在 Clash Verge 侧，不受影响')
+
+/** 订阅节点开着的提示（端口是本机内核起的，禁用会把它关掉） */
+const SUB_ENABLE_HINT = t('禁用后本端不再用它（引用它的账号回退直连），并会关掉它的本地监听端口')
+
+/** 本页禁用中的镜像条目：开着开关就恢复 */
+const LOCAL_DISABLED_HINT = t('已在本页禁用（打开开关即恢复）')
+
+/** 来源侧关着的条目（实践中只有 Clash 条目会这样）：本地开关改不动它 */
+const MIRROR_OFF_HINT = t('这条在 Clash Verge 里是停用的，本页启用不生效 —— 到 Clash Verge 里打开它')
+
+/**
+ * 启用列开关的悬浮提示：按「这条现在是什么状态、点在改哪一侧」选一句话。
+ *
+ * 四种状态各说各的，是因为它们对用户的意义完全不同：开着（可关，说清关了会
+ * 发生什么）、本页关着（点一下就回来）、来源侧关着（本页改不了，得去哪儿改）、
+ * 孤儿订阅节点（删了拉倒）。提示不写「已启用」这种同义反复 —— 开关的样子
+ * 已经说明状态了。
+ */
+export function enableHint(item: ProxyPoolItem): string | undefined {
+  if (isOrphanSubscriptionItem(item)) return ORPHAN_SUBSCRIPTION_HINT
+  if (item.localDisabled === true) return LOCAL_DISABLED_HINT
+  if (isMirrorOffItem(item)) return MIRROR_OFF_HINT
+  if (isSubscriptionItem(item)) return SUB_ENABLE_HINT
+  if (isClashItem(item)) return CLASH_ENABLE_HINT
+  return undefined
 }
 
 /* ─── store ─────────────────────────────────── */
@@ -206,7 +368,9 @@ export function accept(payload: ProxyPoolPayload | null | undefined): void {
   const alive = new Set(payload.items.map(item => item.id))
   const selected = new Set([...state.selected].filter(id => alive.has(id)))
   patch({ data: { ...state.data, ...payload }, error: '', selected })
-  acceptProxyPool(payload.items)
+  // 内核安装状态一起写进共享缓存：账号页下拉与这一页的地址列都按它区分
+  // 「未被使用」与「内核未安装」（见 accounts-shared 的 portlessSubscriptionLabel）
+  acceptProxyPool(payload.items, payload.kernelInstalled)
 }
 
 /* ─── 取数与单条动作 ─────────────────────────── */
@@ -296,7 +460,19 @@ export async function toggleItem(item: ProxyPoolItem, enabled: boolean): Promise
     const data = await bridge.setProxyPoolItemEnabled({ id: item.id, enabled })
     accept(data)
     const name = itemName(item)
-    toast(enabled ? t('已启用「{name}」', { name }) : t('已禁用「{name}」', { name }))
+    // 订阅节点的端口要等内核重建完才落地（见 settleListener）：后端不在请求里等，
+    // 只回一句 listener，这里据此把文案说准，并悄悄盯几轮列表
+    const listener = data?.listener ?? 'none'
+    if (enabled) {
+      toast(listener === 'opening'
+        ? t('已启用「{name}」，正在补建监听端口（内核重建中）', { name })
+        : t('已启用「{name}」', { name }))
+    } else {
+      toast(listener === 'closing'
+        ? t('已禁用「{name}」，监听端口正在关闭（内核重建中）', { name })
+        : t('已禁用「{name}」', { name }))
+    }
+    if (listener === 'closing' || listener === 'opening') void settleListener(item.id, listener)
   } catch (error) {
     toast(t('保存失败：{reason}', { reason: errorMessage(error) }), 'err')
   } finally {
@@ -306,12 +482,34 @@ export async function toggleItem(item: ProxyPoolItem, enabled: boolean): Promise
   }
 }
 
+/**
+ * 内核重建期间盯几轮列表，等这条的监听端口落到期望形态（禁用 → 清空、
+ * 启用 → 有值）就收手。
+ *
+ * 与订阅增删后的 `pollSectionAfterChange` 同一手法（都是「后端命令是异步的、
+ * 界面的最终状态要轮几轮才齐」），只是判据窄得多：只关心**这一条**的端口，
+ * 所以收手条件是确定的，不必靠「刷够几轮就停」糊过去。上限 12 轮 × 1.5s：
+ * 内核重建 + 节点同步的常见路径在一两秒内，慢路径（首次拉订阅）会走到上限，
+ * 那时界面停在「端口待定」上也不假 —— 下一轮刷新（用户点刷新 / 切页）自然
+ * 会把它拉到最终值。
+ */
+async function settleListener(id: string, listener: 'closing' | 'opening'): Promise<void> {
+  for (let round = 0; round < 12; round += 1) {
+    await new Promise(resolve => setTimeout(resolve, 1500))
+    await loadPanel(true)
+    const item = items().find(entry => entry.id === id)
+    if (!item) return // 条目被删了（切订阅 / 手工删）—— 没什么可等的
+    const open = item.port !== null && item.port !== undefined
+    if (listener === 'closing' ? !open : open) return
+  }
+}
+
 export async function executeRemoveItem(
   item: ProxyPoolItem,
   options?: { resetUpdateProxy?: boolean },
 ): Promise<boolean> {
   if (!canRemoveItem(item)) {
-    toast(t('该代理正在与 EasyClash 同步，不能删除（请到 EasyClash 里删）'), 'err')
+    toast(readonlyHint(item), 'err')
     return false
   }
   const bridge = wb().workbuddyDesktop
@@ -338,6 +536,47 @@ export async function executeRemoveItem(
     next.delete(item.id)
     patch({ pending: next })
   }
+}
+
+/* ─── 单条删除（确认框 + 走上面那条通道）───────── */
+
+/**
+ * 删除一条（行内删除按钮）。确认框把「几个账号在用」「用于哪些线路」说清楚 ——
+ * 只说「删除代理」用户没法判断代价。
+ *
+ * 真正的写走 `executeRemoveItem`：只读判定、在途禁用、`updateProxyReset` 的
+ * 播报都在那边，这里只负责问一句。
+ */
+export async function removeItem(item: ProxyPoolItem): Promise<void> {
+  const bridge = wb().workbuddyDesktop
+  if (typeof bridge?.removeProxyPoolItem !== 'function') return
+  // 只读镜像不放行，孤儿订阅节点例外（后端同样按这个口径路由，见 pool_remove）
+  if (!isWritablePoolItem(item)) {
+    toast(readonlyHint(item), 'err')
+    return
+  }
+  const used = item.usedBy || []
+  const usedHtml = used.length
+    ? `<p style="margin-top:6px">${t('有 <strong>{n}</strong> 个账号正在使用它（{names}）—— 删除后这些账号会回退直连。', {
+        n: used.length,
+        names: used.map(entry => escapeHtml(String(entry.name || entry.id || ''))).join(t('、')),
+      })}</p>`
+    : ''
+  const services = proxyServiceLabels(item, t)
+  const serviceHtml = services.length
+    ? `<p style="margin-top:6px">${t('此代理用于{services}；删除后这些线路将不可用，不会自动回退直连。', { services: services.map(escapeHtml).join(t('、')) })}</p>`
+    : ''
+  const ok = await wb().wbConfirm?.ask?.({
+    title: t('删除代理'),
+    html: t('确定删除「<strong>{name}</strong>」？{used}', {
+      name: escapeHtml(itemName(item)),
+      used: usedHtml + serviceHtml,
+    }),
+    okText: t('删除'),
+    okClass: 'danger',
+  })
+  if (!ok) return
+  await executeRemoveItem(item)
 }
 
 /* ─── 批量 ───────────────────────────────────── */
@@ -385,7 +624,7 @@ export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: num
   const deletable = picked.filter(canRemoveItem)
   const skipped = picked.length - deletable.length
   if (!deletable.length) {
-    if (skipped) toast(t('选中的 {n} 条正在与 EasyClash 同步，不能删除（请到 EasyClash 里删）', { n: skipped }), 'err')
+    if (skipped) toast(t('选中的 {n} 条都是同步来的只读条目（Clash / 订阅），不能删除', { n: skipped }), 'err')
     return null
   }
   return { deletable, skipped }
@@ -423,12 +662,50 @@ export async function executeBatchRemove(
   patch({ batchBusy: false, batchProgress: null })
   const parts = [t('已删除 {n} 个代理', { n: done })]
   if (updateProxyReset) parts.push(t('更新出网线路已恢复为默认线路'))
-  if (skipped) parts.push(t('跳过 {n} 个（EasyClash 同步）', { n: skipped }))
+  if (skipped) parts.push(t('跳过 {n} 个（同步只读条目）', { n: skipped }))
   if (failed) parts.push(t('失败 {n} 个（{reason}）', { n: failed, reason: firstError }))
   toast(failed ? parts.join(t('，')) : `✅ ${parts.join(t('，'))}`, failed ? 'err' : 'ok')
   if (updateProxyResetSaveFailed) {
     toast(t('更新出网线路已切回默认线路，但写入磁盘失败（重启后会恢复原线路）'), 'err')
   }
+}
+
+/**
+ * 批量删除（批量条上的按钮）：先问一句，再走 `prepareBatchRemove` /
+ * `executeBatchRemove`。
+ *
+ * 逐条而不是并发：每条删除都会整份重写池（kv 一个键），并发写会互相覆盖 ——
+ * 后一条的读发生在先一条写之前时，先一条的删除就被吞掉了（丢更新）。
+ */
+export async function batchRemove(): Promise<void> {
+  const bridge = wb().workbuddyDesktop
+  if (typeof bridge?.removeProxyPoolItem !== 'function') return
+  const plan = prepareBatchRemove()
+  if (!plan) return
+  const { deletable, skipped } = plan
+  const names = deletable.slice(0, 8).map(item => escapeHtml(itemName(item))).join(t('、'))
+  const namesText = deletable.length > 8
+    ? t('{names} 等 {n} 条', { names, n: deletable.length })
+    : names
+  const usedCount = deletable.filter(item => (item.usedBy || []).length).length
+  const usedHtml = usedCount
+    ? `<p style="margin-top:6px">${t('其中 <strong>{n}</strong> 条正被账号使用 —— 删除后那些账号会回退直连。', { n: usedCount })}</p>`
+    : ''
+  const services = [...new Set(deletable.flatMap(item => proxyServiceLabels(item, t)))]
+  const serviceHtml = services.length
+    ? `<p style="margin-top:6px">${t('选中的代理用于{services}；删除后这些线路将不可用，不会自动回退直连。', { services: services.map(escapeHtml).join(t('、')) })}</p>`
+    : ''
+  const skipHtml = skipped
+    ? `<p style="margin-top:6px">${t('另有 {n} 条是同步来的只读条目（Clash / 订阅），将跳过。', { n: skipped })}</p>`
+    : ''
+  const ok = await wb().wbConfirm?.ask?.({
+    title: t('批量删除代理'),
+    html: `${t('确定删除选中的 <strong>{n}</strong> 个代理？', { n: deletable.length })}<p style="margin-top:6px">${namesText}</p>${usedHtml}${serviceHtml}${skipHtml}`,
+    okText: t('删除'),
+    okClass: 'danger',
+  })
+  if (!ok) return
+  await executeBatchRemove(deletable, skipped)
 }
 
 /** 新建 / 编辑提交（表单已在弹窗里校验过形状） */

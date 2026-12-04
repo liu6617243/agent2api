@@ -133,6 +133,12 @@ fn pool_payload(state: &ServerState) -> Value {
         item["usedBy"] = json!(used);
         item["usedByServices"] = json!(services);
         item["orphan"] = json!(orphan);
+        // 订阅节点是只读镜像（名称 / 端口 / 启用跟随订阅与内核），唯一例外是
+        // 孤儿 —— core 层不认识订阅存储，`deletable` 那边只能按 clash 口径算，
+        // 所以「订阅条目能不能删」在这里覆盖：非孤儿一律 false。
+        if item.get("source").and_then(Value::as_str) == Some("subscription") {
+            item["deletable"] = json!(orphan);
+        }
         item
     }).collect();
     json!({
@@ -212,6 +218,11 @@ pub async fn pool_remove(state: &ServerState, body: &Bytes) -> Response {
         .and_then(|item| item.get("providerId").and_then(Value::as_str))
         .map(|provider_id| !crate::server::core::subscriptions::ids().contains(provider_id))
         .unwrap_or(false);
+    // 非孤儿的订阅节点是只读镜像：删了也会被下一次同步按「订阅 + 节点名」重新
+    // 建出来，而且绕过了订阅侧的清理流程。直接拒绝并指向「订阅管理」。
+    if target.is_some_and(|item| item.get("source").and_then(Value::as_str) == Some("subscription")) && !orphan {
+        return management_error(400, "该节点来自订阅（名称 / 端口 / 启用跟随订阅与内核），请在「订阅管理」里修改");
+    }
     let result = if orphan {
         proxy_pool::remove_subscription_orphan(id)
     } else {

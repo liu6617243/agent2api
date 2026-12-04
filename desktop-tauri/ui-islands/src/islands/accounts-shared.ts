@@ -2,7 +2,7 @@ import { credentialRefreshMessage } from '../../../ui-shared/plugin-login-refres
 import type { UsageQueryTask, UsageQueryStart } from '../../../ui-shared/usage-query-task'
 import type { AccountListQuery, AccountListPage, AccountListSummary } from '../../../ui-shared/accounts-list'
 import { t } from '../i18n'
-import { type ProxyUsage } from '../../../ui-shared/proxy-usage'
+import { hasProxyUsage, type ProxyUsage } from '../../../ui-shared/proxy-usage'
 import type { BalanceQueryPublic } from './balance-query'
 import type { HiddenAccountProvider } from '../../../ui-shared/plugins'
 import type { ZcodeCaptchaPoolStats } from '../../../ui-shared/zcode-captcha-binding'
@@ -402,7 +402,8 @@ export type AccountsBridge = {
     sorting?: AccountSorting
   } | null | undefined>
   getProxies(): Promise<{ clash?: import('../../../ui-shared/clash-proxy').ClashProxySnapshot } | null | undefined>
-  getProxyPool(): Promise<{ items?: PoolItem[] } | null | undefined>
+  /** `kernelInstalled` 供「没有端口的订阅节点」区分「内核未安装」与「未被使用」 */
+  getProxyPool(): Promise<{ items?: PoolItem[]; kernelInstalled?: boolean } | null | undefined>
   /** 测一条池条目（账号表单里选中池引用时的「测试出口」）：
    *  结果会记进那条代理的「上次测试」，与代理页那颗按钮同一个动作 */
   testProxyPoolItem(id: string): Promise<{
@@ -441,10 +442,69 @@ export type PoolItem = ProxyUsage & {
   port?: number | null
   resolved?: { protocol?: string; host?: string; port?: number | null; label?: string } | null
   resolveError?: string | null
+  /** 孤儿订阅节点：所属订阅已不存在（后端标注），只读镜像的唯一例外 —— 可手动删除 */
+  orphan?: boolean
+}
+
+/**
+ * 订阅节点还没有监听端口 —— lazy listeners 下的**正常状态**，不是解析失败。
+ *
+ * 端口在账号或服务线路引用并保存后由内核分配；无引用或重建尚未完成时没有
+ * 端口。下拉与网络代理页都按引用状态展示，不把这个中间态当成解析失败。
+ */
+export function isPortlessSubscription(item: PoolItem): boolean {
+  return item.source === 'subscription' && (item.port === null || item.port === undefined)
+}
+
+/**
+ * 内核装没装（池列表响应里的 `kernelInstalled`；`null` = 还不知道）。
+ *
+ * 放在这里而不是 `proxy-pool-cache.ts`：那边已经 import 本文件，反过来再
+ * import 它就成了环。写入方只有 `proxy-pool-cache`（它拿到池列表时同步
+ * 一次），读取方是所有拼下拉文案的地方 —— 都不必各自再传参数。
+ */
+let kernelInstalledCache: boolean | null = null
+
+/** 写入内核安装状态（`proxy-pool-cache` 收到池列表时调） */
+export function setKernelInstalled(value: boolean | null): void {
+  kernelInstalledCache = value
+}
+
+/** 内核装没装（`null` = 还没读到池列表，此时不该下「没装」的结论） */
+export function kernelInstalled(): boolean | null {
+  return kernelInstalledCache
+}
+
+/**
+ * 没有监听端口的订阅节点怎么说 —— 按成因分开讲，别一句话糊过去。
+ * 判据顺序就是**用户该先处理哪件事**的顺序：
+ *   · 内核没装 → 内核未安装（全局前提都没有，先下载内核）
+ *   · 所属订阅已删（孤儿）→ 订阅已移除（不会再分配了，只能删条目）
+ *   · 本页禁用中 → 已禁用（端口随禁用一起收掉，启用才会回来）
+ *   · 有账号或服务线路引用、端口还没就位 → 端口准备中
+ *   · 没有任何引用 → 未被使用
+ *
+ * `installed` 传 `null`/`undefined` = 还不知道（池列表没读到），此时
+ * 不把「内核没装」当结论 —— 误报成「未安装」比不说更糟。
+ *
+ * 不论哪一种都**不是**「解析失败」：后端对这类条目也会带一条 resolveError
+ * （「还没有监听端口」），照它画红会让整列看着像出了事故。
+ */
+export function portlessSubscriptionLabel(
+  item: PoolItem,
+  installed: boolean | null = kernelInstalledCache,
+): string {
+  if (installed === false) return t('内核未安装')
+  if (item.orphan) return t('订阅已移除')
+  if (item.enabled === false) return t('已禁用')
+  if (hasProxyUsage(item)) return t('端口准备中')
+  return t('未被使用')
 }
 
 /** 代理统一展示实时解析出的协议地址，供列表与下拉核对。 */
 export function poolItemAddress(item: PoolItem): string {
+  // 没有端口不等于解析失败：按账号与服务线路的引用状态说明原因
+  if (isPortlessSubscription(item)) return portlessSubscriptionLabel(item)
   const proxy = item.resolved || item
   if (proxy.protocol && proxy.host && proxy.port) {
     const host = proxy.host.includes(':') && !proxy.host.startsWith('[') ? `[${proxy.host}]` : proxy.host
@@ -455,7 +515,10 @@ export function poolItemAddress(item: PoolItem): string {
 
 export function poolItemLabel(item: PoolItem): string {
   const name = item.name || item.id
-  const parts = [item.source === 'clash' ? 'EasyClash' : '', item.resolveError ? t('解析失败') : poolItemAddress(item), item.enabled === false ? t('已禁用') : ''].filter(Boolean)
+  // 无端口的订阅节点按引用状态说明（见 portlessSubscriptionLabel），
+  // 后端给它的 resolveError 是「还没有监听端口」，照它画成「解析失败」会误导
+  const address = item.resolveError && !isPortlessSubscription(item) ? t('解析失败') : poolItemAddress(item)
+  const parts = [item.source === 'clash' ? 'EasyClash' : '', address, item.enabled === false && !isPortlessSubscription(item) ? t('已禁用') : ''].filter(Boolean)
   return parts.length ? t('{name}（{parts}）', { name, parts: parts.join(' · ') }) : name
 }
 
