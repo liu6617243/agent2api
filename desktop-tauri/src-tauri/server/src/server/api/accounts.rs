@@ -328,7 +328,20 @@ pub async fn accounts_entry(State(state): State<ServerState>, request: axum::ext
     // 判等，所以 `/api/accounts/` 落到最后的 404 分支，这里必须保留这个区分
     let suffix = full_path.strip_prefix("/api/accounts").unwrap_or("");
     let rest = suffix.strip_prefix('/').map(str::to_string);
-    dispatch(state, method, rest.as_deref(), &full_path, &query, &body).await
+    // 账号写操作会改变「池条目被谁引用」，而订阅节点的监听端口是**按引用**
+    // 懒分配的（lazy listeners，见 `api::proxies::reconcile_listeners`）：
+    // 新增引用要补建端口、删账号 / 改直连要回收端口。这里是唯一漏斗 ——
+    // `dispatch` 里有几十处提前 return，逐点挂钩必漏。
+    //
+    // 只在可能写入的方法上跑：GET 不会改引用。对账自身是「有缺口才动」的
+    // 幂等操作，所以纯查询型的 POST（query / selection / checkin）多调一次
+    // 也只是读一遍池条目，不会白重启内核。
+    let mutating = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
+    let response = dispatch(state.clone(), method, rest.as_deref(), &full_path, &query, &body).await;
+    if mutating {
+        super::proxies::reconcile_listeners(&state);
+    }
+    response
 }
 
 /// `/api/proxies*` 的入口（同样接受任意方法）。

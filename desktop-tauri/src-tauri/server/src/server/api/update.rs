@@ -42,7 +42,9 @@ use serde_json::{json, Value};
 
 use crate::server::config;
 use crate::server::core::proxies::{describe_account_proxy, normalize_account_proxy};
+use crate::server::core::sub_kernel;
 use crate::server::core::update::UpdateError;
+use crate::server::core::proxy_pool;
 use crate::server::errors::{management_error, GatewayError};
 use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
@@ -193,11 +195,24 @@ async fn dispatch(
                     crate::server::core::plugin_host::update::clear_cooldown();
                 }
                 let current = config::update_proxy();
+                // 更新出网线路也是一处「池引用」：换成订阅节点要补建监听端口，
+                // 换走之后旧线路若失去全部引用要回收端口。判据交给对账的缺口
+                // 检测（`reconcile_listeners` 只在真有缺口时才请求内核重建）。
+                let rebuilding = sub_kernel::installed() && super::proxies::reconcile_listeners(state);
+                let referenced = proxy_pool::usage::referenced_pool_ids(Some(state.store()));
+                let borrowed = referenced.iter().map(String::as_str).collect();
+                let opening = rebuilding
+                    && current
+                        .as_ref()
+                        .and_then(proxy_pool::usage::pool_reference_id)
+                        .is_some_and(|id| proxy_pool::needs_listener(id, &borrowed));
                 // 落库失败仍返回新值（内存快照已生效，本次运行照走新线路），
                 // saved 字段如实带上，调用方要提醒就用它
                 ok_json(json!({
                     "proxy": describe_account_proxy(current.as_ref()),
                     "saved": saved,
+                    // 前端据它决定要不要盯一会儿端口（`opening` 时轮询列表）
+                    "listener": if opening { "opening" } else { "none" },
                 }))
             }
             Err(error) => {

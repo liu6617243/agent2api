@@ -335,12 +335,18 @@ fn describe_item_with(
     json!({
         "id": text_of(item, "id"),
         "name": text_of(item, "name"),
-        "source": if is_clash(item) { "clash" } else { "manual" },
+        // 原始来源，**不能折叠成 clash/manual 二选一**：订阅节点要能被界面
+        // 认出来（只读镜像、显示所属订阅、按 providerId 过滤）。折叠之后
+        // 订阅条目会显示成「手动」，删除按钮还会亮起来。
+        "source": text_of(item, "source"),
         "enabled": is_enabled(item),
         "sourceEnabled": !matches!(item.get("enabled"), Some(Value::Bool(false))),
         "localDisabled": matches!(item.get("localDisabled"), Some(Value::Bool(true))),
         "deletable": is_deletable_with(item, snapshot),
         "listenerUid": text_of(item, "listenerUid"),
+        // subscription 的引用信息（前端标注节点属于哪条订阅 + 同步时定位条目）
+        "providerId": text_of(item, "providerId"),
+        "node": text_of(item, "node"),
         "protocol": text_of(item, "protocol"),
         "host": text_of(item, "host"),
         "port": item.get("port").cloned().unwrap_or(Value::Null),
@@ -434,6 +440,12 @@ fn supported_index(items: &[Value], id: &str) -> Result<usize, String> {
 pub struct EnabledChange {
     pub name: String,
     pub enabled: bool,
+    /// manual | clash | subscription
+    ///
+    /// `api::proxies::listener_flow` 据此判断「开关之后要不要动内核」：
+    /// manual 没有本机端口，clash 的端口在 EasyClash 手里，只有订阅节点的
+    /// 地址是本机内核起的监听器。
+    pub source: String,
 }
 
 pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
@@ -441,6 +453,7 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
     let mut items = read_items();
     let index = supported_index(&items, id)?;
     let name = display_name(&items[index], id);
+    let source = text_of(&items[index], "source");
     let clash = is_clash(&items[index]);
     if clash && enabled && matches!(items[index].get("enabled"), Some(Value::Bool(false))) {
         return Err("这条在 EasyClash 里是停用的，请到 EasyClash 里打开它".to_string());
@@ -460,7 +473,7 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
     object.insert("updatedAt".to_string(), Value::from(logging::now_ms()));
     write_items(&items)?;
     logging::log("[Proxies]", &format!("{}代理「{name}」", if enabled { "✅ 启用" } else { "⏸️ 禁用" }));
-    Ok(EnabledChange { name, enabled })
+    Ok(EnabledChange { name, enabled, source })
 }
 
 fn removable_index_with(
@@ -905,6 +918,36 @@ pub fn subscription_entries_with_ports() -> Vec<(String, String, Option<u16>)> {
             Some((provider_id, node, port))
         })
         .collect()
+}
+
+/// 测试目标（`api::proxies::pool_test` 读它）：条目的展示名与订阅节点的定位
+/// 信息（manual / clash 条目的 `provider_id` / `node` 为空串 —— 它们不走内核）。
+pub struct TestTarget {
+    /// 条目展示名（测试结果与日志里标「测的是谁」）
+    pub name: String,
+    /// manual | clash | subscription
+    pub source: String,
+    /// 订阅 id（订阅节点定位内核里的节点用）
+    pub provider_id: String,
+    /// 节点名（同上）
+    pub node: String,
+}
+
+/// 找一条池条目作为测试目标（不存在报错）。
+///
+/// 与 `resolve_for_test` 分开：订阅节点**不能**走地址解析那条链 —— 它的地址
+/// 是本机内核的监听端口，而为「测一条」去开一个专用端口 + 等内核重建，正是
+/// 统一测试口要退役的那套做法（见 `api::proxies::pool_test` 的注释）。
+pub fn test_target(id: &str) -> Result<TestTarget, String> {
+    let Some(item) = find_raw(id) else {
+        return Err(format!("代理「{id}」不存在或已被删除"));
+    };
+    Ok(TestTarget {
+        name: display_name(&item, id),
+        source: text_of(&item, "source"),
+        provider_id: text_of(&item, "providerId"),
+        node: text_of(&item, "node"),
+    })
 }
 
 #[cfg(test)]
