@@ -939,9 +939,7 @@ pub struct TestTarget {
 /// 是本机内核的监听端口，而为「测一条」去开一个专用端口 + 等内核重建，正是
 /// 统一测试口要退役的那套做法（见 `api::proxies::pool_test` 的注释）。
 pub fn test_target(id: &str) -> Result<TestTarget, String> {
-    let Some(item) = find_raw(id) else {
-        return Err(format!("代理「{id}」不存在或已被删除"));
-    };
+    let item = find_raw(id)?;
     Ok(TestTarget {
         name: display_name(&item, id),
         source: text_of(&item, "source"),
