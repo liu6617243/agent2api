@@ -364,7 +364,7 @@ function ProxiesPage() {
   return <>
     <Card render={<section />} className='panel'>
       <CardHeader className='panel-head'>
-        <h2>{t('代理池')}</h2><Badge variant='secondary' shape='tag'>{rows.length}</Badge>
+        <h2>{t('代理列表')}</h2><Badge variant='secondary' shape='tag'>{rows.length}</Badge>
         <span className='panel-sub'>
           {!ready ? t('加载中…')
             : invalidCount > 0 ? t('已启用 {n} 个 · {invalid} 个失效', { n: activeCount, invalid: invalidCount })
