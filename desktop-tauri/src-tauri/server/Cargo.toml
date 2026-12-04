@@ -129,6 +129,10 @@ bytes = "1"
 # CatPaw 适配器的内联图片压缩（providers/catpaw/image_compress.rs）
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 base64 = "0.22"
+# 截图里解出订阅链接（api::subscriptions 的 decode-qr）。rqrr 是纯 Rust 的 QR
+# 解码器，配已有的 image 依赖用（to_luma8 转灰度后 detect_grids + decode），
+# 不新增图片解码栈 —— image 的 jpeg/png/webp 上一个依赖已经带进来了。
+rqrr = "0.11"
 # 本地隐私脱敏：离线校验钱包私钥格式与邮箱顶级域名，不联网、不导出密钥。
 bs58 = { version = "0.5", features = ["check"] }
 data-encoding = "2"
