@@ -1,4 +1,4 @@
-/** 网络代理页：手动 HTTP / SOCKS5 地址、EasyClash 同步端点与订阅节点（内核镜像）。 */
+/** 网络代理页（代理池）：手动 HTTP / SOCKS5 地址、代理客户端同步端点与订阅节点（内核镜像）。 */
 
 import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
@@ -25,6 +25,7 @@ import { COL_CLASS, closeColumnPanel, repaintColumnWidths, setupColumns, visible
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
+import { clashProviderLabel } from '../../../ui-shared/clash-proxy'
 import { shouldShowProxyRetirement } from '../../../ui-shared/proxy-retirement'
 import { ProxyRetirementDialog } from '../../../ui-shared/proxy-retirement-dialog'
 
@@ -67,8 +68,10 @@ function ProxiesPage() {
   const progress = snapshot.batchProgress
   const locked = snapshot.syncing || snapshot.batchBusy || snapshot.testing !== null || snapshot.pending.size > 0
   const columns = visibleColumns()
+  /** 当前探测到的代理客户端名（Clash Verge / EasyClash）：页面上所有念牌子的地方都读它 */
+  const provider = clashProviderLabel(snapshot.data?.clash)
   const query = keyword.trim().toLowerCase()
-  const vendors = vendorOptions(rows, subs)
+  const vendors = vendorOptions(rows, subs, provider)
   const shown = rows.filter(item => (protocol === 'all' || (item.resolved?.protocol || item.protocol) === protocol)
     && vendorHit(item, vendor)
     && (status === 'all' || stateOf(item) === status)
@@ -77,7 +80,16 @@ function ProxiesPage() {
   const allPicked = shownIds.length > 0 && shownIds.every(id => snapshot.selected.has(id))
   const somePicked = shownIds.some(id => snapshot.selected.has(id)) && !allPicked
   const paging = useClientPaging(shown.length, 'proxies')
-  const pageRows = paging.paged ? paging.slice(shown) : shown
+  /**
+   * 命中行的**渲染顺序**：组序（手动 → 代理客户端 → 订阅）→ 组内保持后端给的顺序。
+   * 分组带与分页切片都按它 —— 不先排好，第 2 页可能又冒出一条「手动」的带。
+   */
+  const ordered: ProxyPoolItem[] = []
+  for (const group of proxyGroups(provider)) ordered.push(...shown.filter(item => groupOf(item) === group.key))
+  const pageRows = paging.paged ? paging.slice(ordered) : ordered
+  /** 各组在**整个命中集**里的条数：分组带报的是这一组有多少条，不是这一页有多少条 */
+  const groupCounts = new Map<string, number>()
+  for (const item of shown) groupCounts.set(groupOf(item), (groupCounts.get(groupOf(item)) ?? 0) + 1)
 
   React.useEffect(() => { if (notice > 0) setNoticeOpen(true) }, [notice])
   React.useEffect(() => { void loadSection() }, [])
@@ -128,12 +140,12 @@ function ProxiesPage() {
             </> : null}
             {item.source === 'clash'
               ? clashSynced
-                ? <span className='inline-flex min-w-0 items-center gap-1' title={t('只读：在 EasyClash 里改')}>
+                ? <span className='inline-flex min-w-0 items-center gap-1' title={t('只读：在 {provider} 里改', { provider })}>
                   <LockIcon />
-                  <span className='truncate'>EasyClash</span>
+                  <span className='truncate'>{provider}</span>
                 </span>
                 : <span className='inline-flex min-w-0 items-center gap-1' title={item.resolveError || undefined}>
-                  <span className='truncate'>EasyClash</span>
+                  <span className='truncate'>{provider}</span>
                   <span className='opacity-45' aria-hidden='true'>·</span>
                   <span className='shrink-0 text-destructive'>{t('已失效')}</span>
                 </span>
@@ -215,8 +227,10 @@ function ProxiesPage() {
           title={sourceOff
             ? item.source === 'subscription'
               ? t('所属订阅已停用，本页启用不生效 —— 到「订阅管理」里启用它')
-              : t('这条在 EasyClash 里是停用的，本页启用不生效 —— 到 EasyClash 里打开它')
-            : clashBroken ? t('未检测到对应的 EasyClash 端口；可关闭开关或直接删除清理') : enableHint(item)}
+              : t('这条在 {provider} 里是停用的，本页启用不生效 —— 到 {provider} 里打开它', { provider })
+            : clashBroken
+              ? t('未检测到对应的 {provider} 端口；可关闭开关或直接删除清理', { provider })
+              : enableHint(item, provider)}
           aria-label={t('启用「{name}」', { name: item.name || t('未命名') })}
           onCheckedChange={next => void toggleItem(item, next)} />
       }
@@ -282,7 +296,7 @@ function ProxiesPage() {
           {canRemoveItem(item) ? (
             <Button size='icon-sm' variant='outline'
               className='size-7 rounded-sm hover:border-destructive-bd hover:bg-destructive-soft hover:text-destructive'
-              disabled={locked} title={isReadonlyPoolItem(item) ? readonlyHint(item) : t('删除')} aria-label={t('删除')}
+              disabled={locked} title={isReadonlyPoolItem(item) ? readonlyHint(item, provider) : t('删除')} aria-label={t('删除')}
               onClick={() => setDeleteTarget({ mode: 'single', items: [item], skipped: 0 })}><TrashIcon /></Button>
           ) : null}
           <Button size='sm' variant='outline' className='h-7 gap-1.5 rounded-sm px-2.5' disabled={locked}
@@ -292,28 +306,70 @@ function ProxiesPage() {
     }
   }
 
+  /** 一条数据行：与分组带分开成函数，表体才能按「组序 → 组内序」拼出 blocks */
+  function row(item: ProxyPoolItem): React.ReactNode {
+    return <TableRow key={item.id} data-id={item.id}
+      className={cn(item.enabled === false && 'off', isPicked(item.id) && 'bg-primary-soft')}>
+      {columns.map(column => <TableCell key={column.key} className={`ta-${column.align}`}>{cell(column.key, item)}</TableCell>)}
+    </TableRow>
+  }
+
+  /**
+   * 表体：数据行按来源分组，每组前面插一条分组带（`.tr-group` / `.prov-tag`，
+   * 与模型页共用样式）。
+   *
+   * 分组带是「这一组的读写口径」唯一会被逐组读一行文字的地方 —— 手动可写、
+   * 两族镜像是只读，全靠这行字说清。分页按整份命中列表切，组序在切片之前
+   * 已排好（见 `ordered`），所以页内不会出现重复或错序的带。
+   */
+  function groupRows(): React.ReactNode {
+    const blocks: React.ReactNode[] = []
+    let current = ''
+    for (const item of pageRows) {
+      const key = groupOf(item)
+      if (key !== current) {
+        current = key
+        const group = proxyGroups(provider).find(entry => entry.key === key)
+        blocks.push(
+          <TableRow className='tr-group' key={`group:${key}:${blocks.length}`}>
+            <TableCell colSpan={columns.length}>
+              <span className='prov-tag'>{group?.label ?? key}</span>
+              {t('{n} 个', { n: groupCounts.get(key) ?? 0 })}
+              {group?.note ? <span className='font-normal'>　·　{group.note}</span> : null}
+            </TableCell>
+          </TableRow>,
+        )
+      }
+      blocks.push(row(item))
+    }
+    return <>{blocks}</>
+  }
+
   return <>
     <Card render={<section />} className='panel'>
       <CardHeader className='panel-head'>
-        <h2>{t('代理列表')}</h2><Badge variant='secondary' shape='tag'>{rows.length}</Badge>
+        <h2>{t('代理池')}</h2><Badge variant='secondary' shape='tag'>{rows.length}</Badge>
         <span className='panel-sub'>
           {!ready ? t('加载中…')
             : invalidCount > 0 ? t('已启用 {n} 个 · {invalid} 个失效', { n: activeCount, invalid: invalidCount })
               : t('已启用 {n} 个', { n: activeCount })}
         </span>
+        {/* 来源说明：本表的条目不止手动添加的 —— 订阅与代理客户端的出口自动
+            镜像进来（只读），放在面板头让「源 → 消费」的关系一眼可见 */}
+        <span className='text-[11px] text-subtle'>{t('订阅与 {provider} 的出口自动镜像进来', { provider })}</span>
         <div className='head-actions'>
           {/* 全部实感化，与列设置同一套边框与高度；主操作与工具动作间在宽屏留出轻分隔 */}
           <Button disabled={locked} onClick={() => setModal({ item: null })}><PlusIcon />{t('新增代理')}</Button>
           <Button variant='outline' className='hidden max-[767px]:inline-flex' onClick={() => setFilterOpen(true)}>{t('筛选')}</Button>
           {/* 订阅管理：订阅表的唯一入口（页面上没有第二个面板）。带订阅条数 ——
               0 条时只写按钮名，免得出现「订阅管理（0）」这种读数。
-              「同步 EasyClash」也在这个弹窗里（两者同属「把外面的出口集合整份
+              「同步 {provider}」也在这个弹窗里（两者同属「把外面的出口集合整份
               镜像进池」），工具条上保留一颗快捷入口，弹窗里那颗是正式入口 */}
           <Button variant='outline' disabled={locked} onClick={() => setSubsOpen(true)}>
             {subs.length ? t('订阅管理（{n}）', { n: subs.length }) : t('订阅管理')}
           </Button>
           <Button variant='outline' disabled={locked} onClick={() => void syncClash()}>
-            <SyncIcon spinning={snapshot.syncing} />{snapshot.syncing ? t('同步中…') : t('同步 EasyClash')}
+            <SyncIcon spinning={snapshot.syncing} />{snapshot.syncing ? t('同步中…') : t('同步 {provider}', { provider })}
           </Button>
           <span className='mx-0.5 hidden h-4 w-px bg-border min-[1024px]:block' aria-hidden='true' />
           <Button variant='outline' disabled={locked} onClick={() => setSettingsOpen(true)}>
@@ -383,13 +439,10 @@ function ProxiesPage() {
             {column.key === 'pick' ? <Checkbox checked={allPicked} indeterminate={somePicked} disabled={!shownIds.length || locked}
               aria-label={t('全选当前筛选出的出口')} onCheckedChange={next => setAllPicked(shownIds, next)} /> : column.label}
           </TableHead>)}</TableRow></TableHeader>
-          <TableBody>{pageRows.length ? pageRows.map(item => <TableRow key={item.id} data-id={item.id}
-            className={cn(item.enabled === false && 'off', isPicked(item.id) && 'bg-primary-soft')}>
-            {columns.map(column => <TableCell key={column.key} className={`ta-${column.align}`}>{cell(column.key, item)}</TableCell>)}
-          </TableRow>) : <TableRow><TableCell colSpan={columns.length} className='empty'>
+          <TableBody>{pageRows.length ? groupRows() : <TableRow><TableCell colSpan={columns.length} className='empty'>
             {!ready ? snapshot.error || t('加载中…') : !rows.length ? <div className='flex flex-col items-center gap-3 py-8'>
               <b className='text-sm text-foreground'>{t('还没有保存的代理')}</b>
-              <p className='text-xs text-subtle'>{t('添加手动 HTTP / SOCKS5 地址，或同步 EasyClash 的端点，供账号与服务线路使用。')}</p>
+              <p className='text-xs text-subtle'>{t('添加手动 HTTP / SOCKS5 地址，或同步 {provider} 的端点，供账号与服务线路使用。', { provider })}</p>
               <Button onClick={() => setModal({ item: null })}>{t('添加第一个代理')}</Button>
             </div> : <div className='flex flex-col items-center gap-3 py-5'>
               <span>{t('没有匹配当前筛选的出口')}</span><Button variant='outline' size='sm' onClick={clearFilters}>{t('清空筛选')}</Button>
@@ -445,6 +498,22 @@ function groupOf(item: ProxyPoolItem): string {
 }
 
 /**
+ * 三个来源组（顺序固定：可写的在最上，镜像来的按「配置成本」排在后面）。
+ * `note` 就是这一组的读写口径 —— 分组带是用户唯一会逐组读一行文字的地方，
+ * 所以两组镜像都要说明「名字与端口去来源侧改、启用在本页关」。
+ *
+ * 客户端名走 `provider` 参数（Clash Verge / EasyClash 由后端探测决定），
+ * 不写死 —— 分组带的牌子必须与页头「同步」按钮念的是同一个。
+ */
+function proxyGroups(provider: string): Array<{ key: string; label: string; note: string }> {
+  return [
+    { key: 'manual', label: t('手动'), note: t('本页可编辑、可删除') },
+    { key: 'clash', label: provider, note: t('名字与端口在 {provider} 里改；启用可在本页关闭', { provider }) },
+    { key: 'subscription', label: t('订阅'), note: t('名字与端口跟随订阅与内核；启用可在本页关闭') },
+  ]
+}
+
+/**
  * 提供方是否命中。档位有三种形态：
  *   · `all` —— 不筛；
  *   · 粗档（manual / clash / subscription）—— 按来源组比；
@@ -469,6 +538,7 @@ function vendorHit(item: ProxyPoolItem, vendor: string): boolean {
 function vendorOptions(
   rows: ProxyPoolItem[],
   subs: Array<{ id: string; name?: string }>,
+  provider: string,
 ): Array<{ value: string; label: string; count: number }> {
   const subscription = rows.filter(item => groupOf(item) === 'subscription')
   const named = subs
@@ -482,7 +552,7 @@ function vendorOptions(
   return [
     { value: 'all', label: t('全部提供方'), count: rows.length },
     { value: 'manual', label: t('手动'), count: rows.filter(item => groupOf(item) === 'manual').length },
-    { value: 'clash', label: 'EasyClash', count: rows.filter(item => groupOf(item) === 'clash').length },
+    { value: 'clash', label: provider, count: rows.filter(item => groupOf(item) === 'clash').length },
     { value: 'subscription', label: t('全部订阅'), count: subscription.length },
     ...named,
     ...(orphanCount ? [{ value: ORPHAN_VENDOR, label: t('已移除的订阅'), count: orphanCount }] : []),

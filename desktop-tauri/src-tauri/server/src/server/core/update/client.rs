@@ -36,14 +36,21 @@ pub(crate) fn resolve_egress_candidates() -> Result<Vec<(String, Option<Resolved
         if let Some(proxy) = resolution.resolved() {
             if proxy.port.is_some() {
                 let label = if proxy.label.is_empty() {
-                    "EasyClash 混合端口".to_string()
+                    format!(
+                        "{} 混合端口",
+                        crate::server::core::clash::clash_snapshot().provider_label()
+                    )
                 } else {
                     proxy.label.clone()
                 };
                 candidates.push((label, Some(proxy.clone())));
             }
         } else if let Some(error) = resolution.error() {
-            logging::verbose("[Update]", &format!("EasyClash 出口不可用（{error}），仅用直连"));
+            let provider = crate::server::core::clash::clash_snapshot().provider_label();
+            logging::verbose(
+                "[Update]",
+                &format!("{provider} 出口不可用（{error}），仅用直连"),
+            );
         }
     }
     Ok(candidates)

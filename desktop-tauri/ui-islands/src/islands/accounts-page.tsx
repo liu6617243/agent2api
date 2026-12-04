@@ -194,7 +194,7 @@ function AccountsPage() {
   const groupGripLocked = groupLocked || groups.length < 2
 
   // 代理列的选项（「网络代理」页的池条目）没就绪就补拉（节流 30 秒，失败不缓存）。
-  // Clash 出口那一组已经不在这一页了 —— 出口统一由代理页的「同步 EasyClash」
+  // 代理客户端出口那一组已经不在这一页了 —— 出口统一由代理页的「同步」
   // 导入池，这里只读池（见 accounts-panels 的 ProxyCell）
   React.useEffect(() => { ensureProxyPoolOptions() })
 

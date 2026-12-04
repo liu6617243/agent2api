@@ -1,4 +1,4 @@
-//! 账号出网代理轮询，候选来自手动地址与 EasyClash 端点。
+//! 账号出网代理轮询，候选来自手动地址与代理客户端（Clash Verge / EasyClash）端点。
 //! 游标按账号存于进程内；展示只读取候选，不推进游标。
 
 use std::collections::HashMap;
@@ -104,7 +104,7 @@ fn candidate_ids_from(config: &Value, items: &[Value]) -> Vec<String> {
 /// 轮询候选的条目 id（按配置取，见模块头）。
 ///
 /// `all: true` → 池里**全部启用且就绪**条目（禁用或失联未就绪的条目不参与：
-/// 失联的 EasyClash 代理没有可用端口，硬选中只会每次都解析失败再顺延，
+/// 失联的代理客户端条目没有可用端口，硬选中只会每次都解析失败再顺延，
 /// 且会在代理页被误标成被全部轮询账号引用）。顺序即池的存储顺序（新加的在前）。
 pub fn candidate_ids(config: &Value) -> Vec<String> {
     if !is_all(config) {

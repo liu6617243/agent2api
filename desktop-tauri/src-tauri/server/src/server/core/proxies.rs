@@ -1,4 +1,4 @@
-//! 出网代理：手动配置、EasyClash 端点与代理池引用的归一、解析和展示。
+//! 出网代理：手动配置、代理客户端（Clash Verge / EasyClash）端点与代理池引用的归一、解析和展示。
 //! 旧订阅来源保留记录，但明确解析为不可用。
 //! 真实网络请求由 `core::egress` 负责；账号轮询复用 `core::proxy_rotate`。
 
@@ -199,7 +199,7 @@ pub fn normalize_account_proxy(input: &Value) -> Result<Option<Value>, ProxyConf
     if source == "clash" {
         let listener_uid = clean_string(object.get("listenerUid"), MAX_LABEL_LENGTH);
         if listener_uid.is_empty() {
-            return Err(ProxyConfigError::new("缺少 EasyClash 监听器 uid"));
+            return Err(ProxyConfigError::new("缺少代理客户端监听器 uid"));
         }
         return Ok(Some(json!({ "source": "clash", "listenerUid": listener_uid })));
     }
@@ -547,27 +547,30 @@ pub fn resolve_account_proxy(config: Option<&Value>) -> Option<ProxyResolution> 
     }
 
     let snapshot = crate::server::core::clash::clash_snapshot();
+    // 文案里的客户端名一律取快照的 `provider_label()`（Clash Verge / EasyClash），
+    // 不要写死 —— 同一句报错在两种客户端下都要念对名字。
+    let provider = snapshot.provider_label();
     if !snapshot.available {
         let detail = snapshot.error.as_ref()
             .map(|error| format!("（{error}）"))
             .unwrap_or_default();
-        return Some(ProxyResolution::Failed(format!("EasyClash 配置不可用{detail}")));
+        return Some(ProxyResolution::Failed(format!("{provider} 配置不可用{detail}")));
     }
     let listener_uid = object.get("listenerUid").and_then(Value::as_str).unwrap_or("");
     let (port, label) = if listener_uid == CLASH_MIXED_UID {
         let Some(port) = snapshot.mixed_port else {
-            return Some(ProxyResolution::Failed("EasyClash 未启用混合端口".to_string()));
+            return Some(ProxyResolution::Failed(format!("{provider} 未启用混合端口")));
         };
-        (port, format!("EasyClash 混合端口 {port}"))
+        (port, format!("{provider} 混合端口 {port}"))
     } else {
         let Some(listener) = snapshot.listeners.iter().find(|item| item.uid == listener_uid) else {
             return Some(ProxyResolution::Failed(format!(
-                "EasyClash 中找不到端口映射「{listener_uid}」（可能已在 EasyClash 中删除）"
+                "{provider} 中找不到端口映射「{listener_uid}」（可能已在 {provider} 中删除）"
             )));
         };
         if !listener.enabled {
             return Some(ProxyResolution::Failed(format!(
-                "EasyClash 端口映射「{}」已禁用", listener.name
+                "{provider} 端口映射「{}」已禁用", listener.name
             )));
         }
         (listener.port, format!("{}（:{}）", listener.name, listener.port))

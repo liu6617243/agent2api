@@ -1314,5 +1314,14 @@
   "最先到期的积分批次：{text}作废；该批剩余 {points}；每一批积分独立计时": "Lote de créditos que expira primeiro: expira em {text}; restam {points} nesse lote; cada lote expira de forma independente",
   "止 {time}": "",
   "起 {time}": "",
-  "还没查过余额；查到带到期时间的积分批次后这里会显示距最先到期的时间": "O saldo ainda não foi consultado; após buscar lotes de créditos com data de expiração, isto mostra o tempo até a expiração mais próxima"
+  "还没查过余额；查到带到期时间的积分批次后这里会显示距最先到期的时间": "O saldo ainda não foi consultado; após buscar lotes de créditos com data de expiração, isto mostra o tempo até a expiração mais próxima",
+  "{provider} 出口：": "Saída {provider}: ",
+  "「网络代理」页还没有出口 —— 去那里添加手动地址或同步 {provider} 的端点": "Ainda não há saídas na página Rede e proxy — adicione um endereço manual lá ou sincronize endpoints do {provider}",
+  "当前：{label}（{provider} 直接引用）；可在「网络代理」页同步端点后改选": "Atual: {label} (referência direta ao {provider}); sincronize os endpoints na página Rede e proxy e escolha novamente",
+  "既有 {provider} 直接引用继续可用；也可在「网络代理」页同步端点，再改选「已保存的代理」。": "Referências diretas ao {provider} existentes continuam funcionando; você também pode sincronizar endpoints na página Rede e proxy e mudar para \"Proxies salvos\".",
+  "未检测到 {provider} 配置": "Nenhuma configuração do {provider} detectada",
+  "正在读取 {provider} 配置…": "Lendo a configuração do {provider}…",
+  "请先选择 {provider} 出口": "Escolha uma saída do {provider} primeiro",
+  "读取自 {dir}；端口由 {provider} 管理，这里实时同步": "Lido de {dir}; as portas são gerenciadas pelo {provider} e sincronizadas em tempo real aqui",
+  "（已在 {provider} 中禁用）": " (desativado no {provider})"
 }

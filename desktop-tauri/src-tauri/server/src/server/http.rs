@@ -666,7 +666,7 @@ pub fn panel_router(state: ServerState) -> Router {
             "/api/sidebar-layout",
             get(api::sidebar_layout::get_layout).put(api::sidebar_layout::put_layout),
         )
-        // ── 出网代理（EasyClash 实时读取 + 出口连通性测试 + 代理池）──
+        // ── 出网代理（代理客户端实时读取 + 出口连通性测试 + 代理池）──
         // /api/proxies 与 /api/proxies/pool* 之外（如 /api/proxies/zzz）不注册
         // → 落到全局 404 兜底，与 Node 版「前缀判定不通过 → 全局兜底」一致。
         // pool 各条都是固定路径（id 走 body / query，不用 {id} 段 ——

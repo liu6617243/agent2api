@@ -2,6 +2,7 @@ import * as React from 'react'
 import { PluginLoginOptions } from '../../../ui-shared/plugin-login-form'
 import { draftOfProxy, ProxyForm, readProxyDraft, type ProxyDraft, type ProxyPayload } from './accounts-proxy-form'
 import { t } from '../i18n'
+import { clashProviderLabel } from '../../../ui-shared/clash-proxy'
 
 type AccountProxyContext = {
   read: () => ProxyPayload
@@ -68,7 +69,7 @@ export function accountProxySummary(draft: ProxyDraft): string {
   if (draft.mode === 'none') return t('无代理（直连）')
   if (draft.mode === 'pool') return t('已保存的代理')
   if (draft.mode === 'custom') return draft.host && draft.port ? `${draft.host}:${draft.port}` : t('自定义代理')
-  if (draft.mode === 'clash') return 'EasyClash'
+  if (draft.mode === 'clash') return clashProviderLabel()
   return t('请重新选择代理')
 }
 

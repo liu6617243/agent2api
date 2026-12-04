@@ -3,6 +3,7 @@ import { acceptProxyPool } from './proxy-pool-cache'
 import type { ProxyUsage } from '../../../ui-shared/proxy-usage'
 import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
 import type { ClashProxySnapshot } from '../../../ui-shared/clash-proxy'
+import { clashProviderLabel, rememberClashProvider } from '../../../ui-shared/clash-proxy'
 
 /* ─── 后端形态 ───────────────────────────────── */
 
@@ -231,10 +232,17 @@ export function isWritablePoolItem(item: ProxyPoolItem): boolean {
   return !isReadonlyPoolItem(item) || isOrphanSubscriptionItem(item)
 }
 
-/** 只读条目的统一说明（与后端同口径；岛在词典注入之后才求值） */
-export const CLASH_READONLY_HINT = t(
-  '来自 Clash Verge 同步（名称、端口跟随 Clash），请到 Clash Verge 中修改；启用可在本页关闭',
-)
+/**
+ * 只读条目的统一说明（与后端同口径；岛在词典注入之后才求值）。
+ *
+ * 2026-12-04：后端改成「Clash Verge 优先、EasyClash 兜底」，客户端名不再是常量 ——
+ * 这几条提示改成**按当前快照取客户端名**的函数。写成 `const` 常量的后果是：装着
+ * Verge 的机器上，说明里会写「来自 EasyClash 同步」，跟页头按钮说的名字打架。
+ */
+export function clashReadonlyHint(provider: string): string {
+  return t('来自 {provider} 同步（名称、端口跟随 {provider}），请到 {provider} 中修改；启用可在本页关闭',
+    { provider })
+}
 
 /** 订阅节点的只读说明（与后端 SUBSCRIPTION_READONLY_HINT 同口径；入口是「订阅管理」弹窗） */
 export const SUBSCRIPTION_READONLY_HINT = t(
@@ -246,13 +254,15 @@ export const ORPHAN_SUBSCRIPTION_HINT = t(
   '该节点所属订阅已删除，不会再被同步更新，可手动删除清理',
 )
 
-export function readonlyHint(item: ProxyPoolItem): string {
+export function readonlyHint(item: ProxyPoolItem, provider: string): string {
   if (isOrphanSubscriptionItem(item)) return ORPHAN_SUBSCRIPTION_HINT
-  return isSubscriptionItem(item) ? SUBSCRIPTION_READONLY_HINT : CLASH_READONLY_HINT
+  return isSubscriptionItem(item) ? SUBSCRIPTION_READONLY_HINT : clashReadonlyHint(provider)
 }
 
 /** Clash 条目开着的提示：讲清禁用改的是**哪一侧**（Clash 侧的端口不受影响） */
-const CLASH_ENABLE_HINT = t('禁用后本端不再用它（引用它的账号回退直连）；端口在 Clash Verge 侧，不受影响')
+function clashEnableHint(provider: string): string {
+  return t('禁用后本端不再用它（引用它的账号回退直连）；端口在 {provider} 侧，不受影响', { provider })
+}
 
 /** 订阅节点开着的提示（端口是本机内核起的，禁用会把它关掉） */
 const SUB_ENABLE_HINT = t('禁用后本端不再用它（引用它的账号回退直连），并会关掉它的本地监听端口')
@@ -261,7 +271,9 @@ const SUB_ENABLE_HINT = t('禁用后本端不再用它（引用它的账号回�
 const LOCAL_DISABLED_HINT = t('已在本页禁用（打开开关即恢复）')
 
 /** 来源侧关着的条目（实践中只有 Clash 条目会这样）：本地开关改不动它 */
-const MIRROR_OFF_HINT = t('这条在 Clash Verge 里是停用的，本页启用不生效 —— 到 Clash Verge 里打开它')
+function mirrorOffHint(provider: string): string {
+  return t('这条在 {provider} 里是停用的，本页启用不生效 —— 到 {provider} 里打开它', { provider })
+}
 
 /**
  * 启用列开关的悬浮提示：按「这条现在是什么状态、点在改哪一侧」选一句话。
@@ -271,12 +283,12 @@ const MIRROR_OFF_HINT = t('这条在 Clash Verge 里是停用的，本页启用�
  * 孤儿订阅节点（删了拉倒）。提示不写「已启用」这种同义反复 —— 开关的样子
  * 已经说明状态了。
  */
-export function enableHint(item: ProxyPoolItem): string | undefined {
+export function enableHint(item: ProxyPoolItem, provider: string): string | undefined {
   if (isOrphanSubscriptionItem(item)) return ORPHAN_SUBSCRIPTION_HINT
   if (item.localDisabled === true) return LOCAL_DISABLED_HINT
-  if (isMirrorOffItem(item)) return MIRROR_OFF_HINT
+  if (isMirrorOffItem(item)) return mirrorOffHint(provider)
   if (isSubscriptionItem(item)) return SUB_ENABLE_HINT
-  if (isClashItem(item)) return CLASH_ENABLE_HINT
+  if (isClashItem(item)) return clashEnableHint(provider)
   return undefined
 }
 
@@ -368,6 +380,9 @@ export function accept(payload: ProxyPoolPayload | null | undefined): void {
   const alive = new Set(payload.items.map(item => item.id))
   const selected = new Set([...state.selected].filter(id => alive.has(id)))
   patch({ data: { ...state.data, ...payload }, error: '', selected })
+  // 客户端名记一笔：账号页 / 更新设置那些「只有池条目、没有快照」的地方，
+  // 靠它把「EasyClash 出口」念成实际装着的那个（见 clash-proxy 的 rememberClashProvider）
+  rememberClashProvider(payload.clash ?? state.data?.clash)
   // 内核安装状态一起写进共享缓存：账号页下拉与这一页的地址列都按它区分
   // 「未被使用」与「内核未安装」（见 accounts-shared 的 portlessSubscriptionLabel）
   acceptProxyPool(payload.items, payload.kernelInstalled)
@@ -408,7 +423,7 @@ export async function syncClash(): Promise<void> {
     accept(data)
     if (data.syncError) toast(t('没能同步：{reason}', { reason: data.syncError }), 'err')
     else toast(data.changes
-      ? t('✅ 已同步 EasyClash 出口（{n} 项变更）', { n: data.changes })
+      ? t('✅ 已同步 {provider} 出口（{n} 项变更）', { provider: clashProviderLabel(data.clash), n: data.changes })
       : t('已是最新，没有需要同步的变更'), 'ok')
   } catch (error) {
     toast(t('同步失败：{reason}', { reason: errorMessage(error) }), 'err')
@@ -509,7 +524,7 @@ export async function executeRemoveItem(
   options?: { resetUpdateProxy?: boolean },
 ): Promise<boolean> {
   if (!canRemoveItem(item)) {
-    toast(readonlyHint(item), 'err')
+    toast(readonlyHint(item, clashProviderLabel()), 'err')
     return false
   }
   const bridge = wb().workbuddyDesktop
@@ -552,7 +567,7 @@ export async function removeItem(item: ProxyPoolItem): Promise<void> {
   if (typeof bridge?.removeProxyPoolItem !== 'function') return
   // 只读镜像不放行，孤儿订阅节点例外（后端同样按这个口径路由，见 pool_remove）
   if (!isWritablePoolItem(item)) {
-    toast(readonlyHint(item), 'err')
+    toast(readonlyHint(item, clashProviderLabel()), 'err')
     return
   }
   const used = item.usedBy || []

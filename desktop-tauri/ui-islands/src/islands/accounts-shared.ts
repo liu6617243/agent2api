@@ -3,6 +3,7 @@ import type { UsageQueryTask, UsageQueryStart } from '../../../ui-shared/usage-q
 import type { AccountListQuery, AccountListPage, AccountListSummary } from '../../../ui-shared/accounts-list'
 import { t } from '../i18n'
 import { hasProxyUsage, type ProxyUsage } from '../../../ui-shared/proxy-usage'
+import { clashProviderLabel } from '../../../ui-shared/clash-proxy'
 import type { BalanceQueryPublic } from './balance-query'
 import type { HiddenAccountProvider } from '../../../ui-shared/plugins'
 import type { ZcodeCaptchaPoolStats } from '../../../ui-shared/zcode-captcha-binding'
@@ -518,7 +519,7 @@ export function poolItemLabel(item: PoolItem): string {
   // 无端口的订阅节点按引用状态说明（见 portlessSubscriptionLabel），
   // 后端给它的 resolveError 是「还没有监听端口」，照它画成「解析失败」会误导
   const address = item.resolveError && !isPortlessSubscription(item) ? t('解析失败') : poolItemAddress(item)
-  const parts = [item.source === 'clash' ? 'EasyClash' : '', address, item.enabled === false && !isPortlessSubscription(item) ? t('已禁用') : ''].filter(Boolean)
+  const parts = [item.source === 'clash' ? clashProviderLabel() : '', address, item.enabled === false && !isPortlessSubscription(item) ? t('已禁用') : ''].filter(Boolean)
   return parts.length ? t('{name}（{parts}）', { name, parts: parts.join(' · ') }) : name
 }
 

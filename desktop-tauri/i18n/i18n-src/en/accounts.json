@@ -1307,5 +1307,14 @@
   "最先到期的积分批次：{text}作废；该批剩余 {points}；每一批积分独立计时": "Soonest-expiring credit batch: {text}; {points} left in that batch; each batch expires independently",
   "止 {time}": "",
   "起 {time}": "",
-  "还没查过余额；查到带到期时间的积分批次后这里会显示距最先到期的时间": "Balance not queried yet; once credit batches with expiry times are fetched, this shows the time until the soonest expiry"
+  "还没查过余额；查到带到期时间的积分批次后这里会显示距最先到期的时间": "Balance not queried yet; once credit batches with expiry times are fetched, this shows the time until the soonest expiry",
+  "{provider} 出口：": "{provider} endpoint: ",
+  "「网络代理」页还没有出口 —— 去那里添加手动地址或同步 {provider} 的端点": "No endpoints on the Network proxy page yet — add a manual address there or sync {provider} endpoints",
+  "当前：{label}（{provider} 直接引用）；可在「网络代理」页同步端点后改选": "Current: {label} (direct {provider} reference); sync endpoints on the Network proxy page, then choose again",
+  "既有 {provider} 直接引用继续可用；也可在「网络代理」页同步端点，再改选「已保存的代理」。": "Existing direct {provider} references keep working; you can also sync endpoints on the Network proxy page and switch to \"Saved proxies\".",
+  "未检测到 {provider} 配置": "No {provider} configuration detected",
+  "正在读取 {provider} 配置…": "Reading {provider} configuration…",
+  "请先选择 {provider} 出口": "Choose a {provider} endpoint first",
+  "读取自 {dir}；端口由 {provider} 管理，这里实时同步": "Read from {dir}; ports are managed by {provider} and synced live here",
+  "（已在 {provider} 中禁用）": " (disabled in {provider})"
 }

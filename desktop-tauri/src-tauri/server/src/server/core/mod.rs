@@ -9,7 +9,7 @@
 //!   auth_http.rs         上游请求发送与解包、鉴权错误   （workbuddy-auth.mjs 的 api/unwrap）
 //!   auth.rs              会话、getStatus、鉴权头、刷新（workbuddy-auth.mjs 会话部分）
 //!   login.rs             无头登录与登录任务表          （auth.mjs 登录部分 + server.mjs 任务表）
-//!   clash.rs             EasyClash 配置读取与快照缓存
+//!   clash.rs             代理客户端（Clash Verge / EasyClash）配置读取与快照缓存
 //!   proxies.rs           账号级代理归一/解析/描述       （workbuddy-proxy.mjs 的代理部分）
 //!   egress.rs            出网点（按出口缓存 Client）+ 连通性（workbuddy-proxy.mjs 的 dispatch 部分）
 //!   billing/             积分 / 签到 / 运营活动         （workbuddy-billing.mjs）

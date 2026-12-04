@@ -69,7 +69,7 @@
 //!     auth_http.rs 上游请求发送与解包（管理接口）+ 鉴权错误类型
 //!     login.rs     无头登录与登录任务表
 //!     proxies.rs   账号级出网代理解析（Clash 读取在 clash.rs）
-//!     clash.rs     EasyClash 配置读取与快照缓存
+//!     clash.rs     代理客户端（Clash Verge / EasyClash）配置读取与快照缓存
 //!     egress.rs    出网点（按出口缓存 reqwest Client）+ 出口连通性测试
 //!     billing/     积分 / 签到（checkin.rs） / 运营活动
 //!     models/      模型条目的出口形状（/v1/models 的条目与信封翻译，各家共用）

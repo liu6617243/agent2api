@@ -1,4 +1,4 @@
-//! 代理管理：手动地址 CRUD、EasyClash 端点同步、启停与连通性测试。
+//! 代理管理：手动地址 CRUD、代理客户端（Clash Verge / EasyClash）端点同步、启停与连通性测试。
 //! 写操作返回最新代理列表，测试失败以 `success:false` 返回 200。
 
 use axum::body::Bytes;
@@ -29,7 +29,7 @@ pub async fn list_proxies(state: &ServerState) -> Response {
     ok_json(json!({
         "accounts": accounts,
         "clash": crate::server::core::proxies::clash_proxy_options(),
-        "note": "支持手动 HTTP / SOCKS5 地址与 EasyClash 端点；未配置代理时直连",
+        "note": "支持手动 HTTP / SOCKS5 地址与 Clash Verge / EasyClash 端点；未配置代理时直连",
     }))
 }
 
@@ -283,7 +283,7 @@ pub async fn pool_enable(state: &ServerState, body: &Bytes) -> Response {
 
 /// 开关之后的内核联动，返回响应里的 `listener`（`none` / `closing` / `opening`）。
 ///
-/// 只对订阅节点有事可做：manual 没有本机端口，clash 的端口在 EasyClash 手里
+/// 只对订阅节点有事可做：manual 没有本机端口，clash 的端口在代理客户端手里
 /// （那是别人家的进程，本服务能做的只是「本端别用它」）。
 ///
 /// ── 为什么两个方向都要让内核跟上 ────────────────────────────
@@ -361,7 +361,7 @@ pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
     // 出口解析 + 测试按来源分两条路：
     //   · subscription → 统一测试口（切组到目标节点，从测试口发测试）；
     //   · manual / clash → 原有解析（manual 用它自己的地址；clash 实时读
-    //     EasyClash 配置），与内核无关。
+    //     代理客户端配置），与内核无关。
     // Err 都是一句可读的中文 → 400（条目不存在 / 内核没装 / 节点已不在订阅里）。
     let (result, public) = if target.source == "subscription" {
         let _guard = SUB_TEST_LOCK.lock().await;

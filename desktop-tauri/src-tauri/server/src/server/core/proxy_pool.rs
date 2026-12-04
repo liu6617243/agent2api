@@ -1,4 +1,4 @@
-//! 命名代理池：手动地址、EasyClash 端点、订阅节点镜像按 `{source:'pool', proxyId}` 引用。
+//! 命名代理池：手动地址、代理客户端（Clash Verge / EasyClash）端点、订阅节点镜像按 `{source:'pool', proxyId}` 引用。
 //! 条目与最近一次测试结果存于 kv 的 `proxyPool` 保留键。
 //!
 //! ── 三种来源 ──────────────────────────────────────────────
@@ -443,7 +443,7 @@ pub struct EnabledChange {
     /// manual | clash | subscription
     ///
     /// `api::proxies::listener_flow` 据此判断「开关之后要不要动内核」：
-    /// manual 没有本机端口，clash 的端口在 EasyClash 手里，只有订阅节点的
+    /// manual 没有本机端口，clash 的端口在代理客户端手里，只有订阅节点的
     /// 地址是本机内核起的监听器。
     pub source: String,
 }
@@ -456,7 +456,8 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
     let source = text_of(&items[index], "source");
     let clash = is_clash(&items[index]);
     if clash && enabled && matches!(items[index].get("enabled"), Some(Value::Bool(false))) {
-        return Err("这条在 EasyClash 里是停用的，请到 EasyClash 里打开它".to_string());
+        let provider = crate::server::core::clash::clash_snapshot().provider_label();
+        return Err(format!("这条在 {provider} 里是停用的，请到 {provider} 里打开它"));
     }
     let Some(object) = items[index].as_object_mut() else {
         return Err("代理条目形状异常".to_string());
@@ -515,6 +516,8 @@ pub fn sync_clash(force: bool) -> ClashSyncReport {
         };
     }
     let mut targets = Vec::new();
+    // 在 `snapshot.listeners` 被消费之前取客户端名（`&'static str`，不延长借用）。
+    let provider = snapshot.provider_label();
     if snapshot.mixed_port.is_some() {
         targets.push((
             crate::server::core::clash::CLASH_MIXED_UID.to_string(),
@@ -568,7 +571,7 @@ pub fn sync_clash(force: bool) -> ClashSyncReport {
         if let Err(error) = write_items(&items) {
             return ClashSyncReport { changes: 0, error: Some(error) };
         }
-        logging::log("[Proxies]", &format!("🔄 已同步 EasyClash 出口（{changes} 项变更）"));
+        logging::log("[Proxies]", &format!("🔄 已同步 {provider} 出口（{changes} 项变更）"));
     }
     ClashSyncReport { changes, error: None }
 }
