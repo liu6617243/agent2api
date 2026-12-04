@@ -124,7 +124,7 @@ fn write_hidden(keys: &std::collections::HashSet<String>) -> Result<(), String> 
             rusqlite::params![HIDDEN_KV_KEY, text],
         )
         .map(|_| ())
-        .map_err(|error| format!("保存隐藏节点失败: {error}")),
+        .map_err(|error| format!("保存隐藏节点失败: {error}"))
     })
     .ok_or_else(|| "代理池数据库不可用".to_string())?
 }
