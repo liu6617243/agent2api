@@ -51,6 +51,10 @@ export type ProxyPoolPayload = {
   syncError?: string | null
   /** 内核装没装（见 accounts-shared 的 portlessSubscriptionLabel） */
   kernelInstalled?: boolean
+  /** 本地隐藏的订阅节点数（页头「恢复隐藏」按钮） */
+  hiddenCount?: number
+  /** 恢复隐藏时实际清掉的墓碑数 */
+  restored?: number
   /**
    * 启用 / 禁用响应里的监听器联动（`none` / `closing` / `opening`）：
    * 订阅节点的端口要等内核重建完才落地，页面按它决定要不要盯一会儿列表
@@ -69,6 +73,8 @@ export type ProxyTestResult = {
   /** 结果没能落库时的原因（测试结论仍然有效） */
   saveError?: string
   items?: ProxyPoolItem[]
+  /** 批量测速（`fast`）只回这一条落盘的 lastTest，前端自己合并 */
+  lastTest?: ProxyPoolItem['lastTest']
 }
 
 export type ProxySettings = {
@@ -90,7 +96,13 @@ export type ProxyPoolBridge = {
   updateProxyPoolItem?: (payload: Record<string, unknown>) => Promise<ProxyPoolPayload | null | undefined>
   setProxyPoolItemEnabled?: (payload: { id: string; enabled: boolean }) => Promise<ProxyPoolPayload | null | undefined>
   removeProxyPoolItem?: (id: string, options?: { resetUpdateProxy?: boolean }) => Promise<ProxyPoolPayload | null | undefined>
-  testProxyPoolItem?: (id: string) => Promise<ProxyTestResult | null | undefined>
+  /** 恢复本地隐藏的订阅节点（清墓碑 + 内核重建） */
+  restoreHiddenSubscriptionNodes?: () => Promise<ProxyPoolPayload | null | undefined>
+  /**
+   * `fast` = 批量测速：订阅节点直问内核 delay 接口（不切策略组 → 可并发、
+   * 不回出口 IP），手动 / Clash 节点 5 秒超时且不查 IP。
+   */
+  testProxyPoolItem?: (id: string, fast?: boolean) => Promise<ProxyTestResult | null | undefined>
   syncClashToProxyPool?: () => Promise<ProxyPoolPayload | null | undefined>
   /** 测**未保存**的表单内容（弹窗里的「测试出口」，payload 是 `{proxy}`） */
   testProxy?: (payload: { proxy: unknown }) => Promise<ProxyTestResult | null | undefined>
@@ -156,7 +168,13 @@ export function speedInfo(item: ProxyPoolItem): { text: string; tone: SpeedTone;
   const text = durationText(ms)
   // 阈值照代理客户端节点面板的观感：<0.5s 绿、<1s 黄、≥1s 红
   const tone: SpeedTone = ms < 500 ? 'success' : ms < 1000 ? 'warning' : 'destructive'
-  return { text, tone, title: t('出口 {ip} · {took}', { ip: last.ip || t('未知'), took: text }) }
+  // 批量测速走内核 delay 接口，拿不到出口 IP —— 没有就不显示「出口 未知」，
+  // 单条「测试」仍然带 IP，照旧展示
+  return {
+    text,
+    tone,
+    title: last.ip ? t('出口 {ip} · {took}', { ip: last.ip, took: text }) : text,
+  }
 }
 
 /** 确认框 / 提示里的 HTML 转义（值来自用户输入的名称） */
@@ -250,9 +268,9 @@ export function isOrphanSubscriptionItem(item: ProxyPoolItem): boolean {
   return isSubscriptionItem(item) && item.orphan === true
 }
 
-/** 写操作（删除）是否放行：只读镜像不放，孤儿订阅节点放 */
+/** 写操作（删除 / 本地隐藏）是否放行：Clash 镜像不放，订阅节点可本地隐藏 */
 export function isWritablePoolItem(item: ProxyPoolItem): boolean {
-  return !isReadonlyPoolItem(item) || isOrphanSubscriptionItem(item)
+  return !isClashItem(item)
 }
 
 /**
@@ -272,14 +290,21 @@ export const SUBSCRIPTION_READONLY_HINT = t(
   '该节点来自订阅（名称、端口跟随订阅与内核），请在「订阅管理」里修改；启用可在本页关闭',
 )
 
+/** 订阅节点的删除提示：本地移除、不碰订阅，且不会自己回来 */
+export const SUBSCRIPTION_DELETE_HINT = t(
+  '从本页删除只会移除本地显示（订阅内容与内核配置不变，下次同步也不会恢复）；可用页头「恢复隐藏节点」找回',
+)
+
 /** 孤儿订阅节点的提示（可删除；与其它只读条目的说明区分开） */
 export const ORPHAN_SUBSCRIPTION_HINT = t(
   '该节点所属订阅已删除，不会再被同步更新，可手动删除清理',
 )
 
 export function readonlyHint(item: ProxyPoolItem, provider: string): string {
-  if (isOrphanSubscriptionItem(item)) return ORPHAN_SUBSCRIPTION_HINT
-  return isSubscriptionItem(item) ? SUBSCRIPTION_READONLY_HINT : clashReadonlyHint(provider)
+  // 订阅节点可以删：删的只是本机列表 + 一条墓碑（下次同步不再重建），
+  // 订阅内容与内核配置一概不动，所以提示要讲清「可删、且删了会怎样」
+  if (isSubscriptionItem(item)) return SUBSCRIPTION_DELETE_HINT
+  return clashReadonlyHint(provider)
 }
 
 /** Clash 条目开着的提示：讲清禁用改的是**哪一侧**（Clash 侧的端口不受影响） */
@@ -330,6 +355,8 @@ type PoolState = {
   batchBusy: boolean
   /** 批量测试的进度 `{done, total}`；null = 没在跑 */
   batchProgress: { done: number; total: number } | null
+  /** 本地隐藏的订阅节点数（页头「恢复隐藏」按钮） */
+  hiddenCount: number
   /** 勾选的条目 id（只作用于当前勾选，不随列表刷新自动增减 —— 消失的会被剔除） */
   selected: ReadonlySet<string>
 }
@@ -343,6 +370,7 @@ let state: PoolState = {
   pending: new Set<string>(),
   batchBusy: false,
   batchProgress: null,
+  hiddenCount: 0,
   selected: new Set<string>(),
 }
 
@@ -402,7 +430,12 @@ export function accept(payload: ProxyPoolPayload | null | undefined): void {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.items)) return
   const alive = new Set(payload.items.map(item => item.id))
   const selected = new Set([...state.selected].filter(id => alive.has(id)))
-  patch({ data: { ...state.data, ...payload }, error: '', selected })
+  patch({
+    data: { ...state.data, ...payload },
+    error: '',
+    selected,
+    hiddenCount: payload.hiddenCount ?? state.hiddenCount,
+  })
   // 客户端名记一笔：账号页 / 更新设置那些「只有池条目、没有快照」的地方，
   // 靠它把「EasyClash 出口」念成实际装着的那个（见 clash-proxy 的 rememberClashProvider）
   rememberClashProvider(payload.clash ?? state.data?.clash)
@@ -452,6 +485,25 @@ export async function syncClash(): Promise<void> {
     toast(t('同步失败：{reason}', { reason: errorMessage(error) }), 'err')
   } finally {
     patch({ syncing: false })
+  }
+}
+
+/** 恢复本地隐藏的订阅节点：只清本机墓碑，内核重建后节点会重新出现在池里 */
+export async function restoreHidden(): Promise<void> {
+  const bridge = wb().workbuddyDesktop
+  if (typeof bridge?.restoreHiddenSubscriptionNodes !== 'function') {
+    toast(t('当前环境不支持恢复隐藏节点（桥接方法缺失）'), 'err')
+    return
+  }
+  try {
+    const data = await bridge.restoreHiddenSubscriptionNodes()
+    if (!data || !Array.isArray(data.items)) throw new Error(t('代理列表响应异常'))
+    accept(data)
+    toast(t('已恢复 {n} 个隐藏节点（内核同步完成后会重新出现）', {
+      n: data.restored ?? 0,
+    }), 'ok')
+  } catch (error) {
+    toast(t('恢复失败：{reason}', { reason: errorMessage(error) }), 'err')
   }
 }
 
@@ -562,6 +614,8 @@ export async function executeRemoveItem(
       toast(t('已删除「{name}」；更新出网线路已切回默认线路，但写入磁盘失败', { name: itemName(item) }), 'err')
     } else if (data?.updateProxyReset) {
       toast(t('已删除「{name}」，更新出网线路已恢复为默认线路', { name: itemName(item) }))
+    } else if (isSubscriptionItem(item)) {
+      toast(t('已从本地列表移除「{name}」（不影响订阅；页头可恢复）', { name: itemName(item) }))
     } else {
       toast(t('已删除「{name}」', { name: itemName(item) }))
     }
@@ -620,8 +674,36 @@ export async function removeItem(item: ProxyPoolItem): Promise<void> {
 /* ─── 批量 ───────────────────────────────────── */
 
 /**
+ * 批量测速的并发度。
+ *
+ * 内核 delay 接口本身能同时跑几十条（Clash Verge 就是一次性全发），限到 8
+ * 只为别把控制器和同一出口挤成一团；比串行快一个数量级已经足够。
+ */
+const TEST_CONCURRENCY = 8
+
+/**
+ * 把一条测试结果合进本地条目。
+ *
+ * 并发批量**不能**走 `accept({ items })`：那条路会用响应里的整份 items 覆盖
+ * 本地列表，而并发返回是无序的 —— 后回来的旧快照会把先回来的新结果盖掉
+ * （表现就是"测完还有一片未测"）。这里只替换这一条的 `lastTest`。
+ */
+function mergeLastTest(id: string, lastTest: ProxyTestResult['lastTest']): void {
+  if (!lastTest) return
+  const current = state.data
+  if (!current?.items?.length) return
+  let hit = false
+  const next = current.items.map(item => {
+    if (item.id !== id) return item
+    hit = true
+    return { ...item, lastTest }
+  })
+  if (hit) patch({ data: { ...current, items: next } })
+}
+
+/**
  * 跑一批测试并汇总。传入的目标已被调用方定好（勾选集 / 当前可见集），
- * 这里只管串行跑完 + 进度 + 汇总，两个入口共用同一条语义。
+ * 这里只管**并发**跑完 + 进度 + 汇总，两个入口共用同一条语义。
  */
 async function runBatchTest(targets: ProxyPoolItem[], summaryKey: 'batch' | 'all'): Promise<void> {
   const bridge = wb().workbuddyDesktop
@@ -631,26 +713,40 @@ async function runBatchTest(targets: ProxyPoolItem[], summaryKey: 'batch' | 'all
   }
   if (state.batchBusy || state.testing) return
   if (!targets.length) return
-  patch({ batchBusy: true, batchProgress: { done: 0, total: targets.length } })
+  const total = targets.length
+  patch({ batchBusy: true, batchProgress: { done: 0, total } })
+  let done = 0
   let ok = 0
   let failed = 0
   let saveError = ''
-  for (const [index, item] of targets.entries()) {
-    patch({ testing: item.id, batchProgress: { done: index, total: targets.length } })
-    try {
-      const data = await bridge.testProxyPoolItem(item.id)
-      if (data?.items) accept({ items: data.items })
-      if (data?.success) ok += 1
-      else failed += 1
-      if (data?.saveError && !saveError) saveError = data.saveError
-    } catch {
-      failed += 1
+  const queue = [...targets]
+  // 固定几条 worker 从队列里取：并发度恒定、进度单调，也不会一次把几百条
+  // 请求堆到内核上
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const item = queue.shift()
+      if (!item) return
+      try {
+        const data = await bridge.testProxyPoolItem?.(item.id, true)
+        if (data?.success) ok += 1
+        else failed += 1
+        if (data?.saveError && !saveError) saveError = data.saveError
+        // 单条「测试」仍会回整份 items（它本来就要刷端口/状态），批量只合 lastTest
+        if (data?.lastTest) mergeLastTest(item.id, data.lastTest)
+        else if (data?.items) accept({ items: data.items })
+      } catch {
+        failed += 1
+      } finally {
+        done += 1
+        patch({ batchProgress: { done, total } })
+      }
     }
   }
+  await Promise.all(Array.from({ length: Math.min(TEST_CONCURRENCY, total) }, worker))
   patch({ testing: null, batchBusy: false, batchProgress: null })
   const summary = failed
-    ? t('批量测试完成：{ok} 个可用、{failed} 个失败（共 {total} 个）', { ok, failed, total: targets.length })
-    : t('批量测试完成：{ok} 个可用（共 {total} 个）', { ok, total: targets.length })
+    ? t('批量测试完成：{ok} 个可用、{failed} 个失败（共 {total} 个）', { ok, failed, total })
+    : t('批量测试完成：{ok} 个可用（共 {total} 个）', { ok, total })
   toast(summaryKey === 'all' ? `⚡ ${summary}` : (failed ? summary : `✅ ${summary}`), failed ? 'err' : 'ok')
   if (saveError) toast(t('部分测试结果没能记下：{reason}', { reason: saveError }), 'err')
 }
@@ -662,7 +758,7 @@ export async function batchTest(): Promise<void> {
 
 /**
  * 一键测速：测传入的整批（页面把当前筛选出的可见条目传进来）。
- * 与批量测试共用串行 + 进度 + 汇总，区别只在目标集合与汇总前缀。
+ * 与批量测试共用并发 + 进度 + 汇总，区别只在目标集合与汇总前缀。
  */
 export async function testAll(ids: readonly string[]): Promise<void> {
   const byId = new Map(items().map(item => [item.id, item]))
@@ -679,7 +775,7 @@ export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: num
   const deletable = picked.filter(canRemoveItem)
   const skipped = picked.length - deletable.length
   if (!deletable.length) {
-    if (skipped) toast(t('选中的 {n} 条都是同步来的只读条目（Clash / 订阅），不能删除', { n: skipped }), 'err')
+    if (skipped) toast(t('选中的 {n} 条来自 Clash 同步，不能删除（请到客户端里删）', { n: skipped }), 'err')
     return null
   }
   return { deletable, skipped }

@@ -9,8 +9,9 @@
 //!   subscription  **订阅节点镜像**（内核拉到订阅后同步进来，见 `core::sub_kernel`）：
 //!                 条目存 `{providerId, node, port}`，地址是内核起的本地监听器
 //!                 （http://127.0.0.1:端口），端口注册表持久在内核目录里、重启不漂移。
-//!                 与 clash 同为**只读镜像** —— 名称 / 端口跟随订阅与内核，本地不可改
-//!                 不可删（要改去「订阅管理」操作，下一次同步会镜像回来）。
+//!                 与 clash 同为**只读镜像** —— 名称 / 端口跟随订阅与内核，本地不可改。
+//!                 但可以从本页**本地隐藏**（删除本地条目 + 墓碑，下次同步不再重建）；
+//!                 订阅内容与内核配置一概不动，页头可一键恢复（见 `HIDDEN_KV_KEY`）。
 //!
 //! ── `localDisabled`：镜像条目的本地开关（启用列不再只读）────────
 //! 名称与端口必须跟随来源侧，但**「这条本端用不用」是用户自己的事**：某条节点
@@ -35,6 +36,13 @@ pub mod usage;
 mod import;
 
 pub const KV_KEY: &str = "proxyPool";
+/// 本地隐藏的订阅节点墓碑键（`<订阅id>::<节点名>`）。
+///
+/// 删除订阅镜像条目后必须留一个「下次别再同步回来」的记号：内核同步按
+/// `providerId + node` upsert，没记号的话用户删完下一次同步就原样重建。
+/// 与池条目分开存 —— 墓碑是「本机愿不愿意显示」，不是池条目的一个字段，
+/// 这样订阅侧和内核配置一概不动，真正做到「只删本地」。
+pub const HIDDEN_KV_KEY: &str = "proxyPoolHidden";
 
 const CLASH_READONLY_HINT: &str = "该代理来自客户端同步，请到客户端中修改名称或端口；本页可启停和测试";
 const CLASH_SYNCING_REMOVE_HINT: &str = "该代理正在与客户端同步，不能删除（请到客户端里删；也可在本页关闭启用）";
@@ -75,6 +83,110 @@ fn read_items() -> Vec<Value> {
     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
     .and_then(|value| value.get("items").and_then(Value::as_array).cloned())
     .unwrap_or_default()
+}
+
+/// 墓碑键，形态与内核端口注册表的 `node_key` 一致（同订阅同节点必同键）。
+fn hidden_key(provider_id: &str, node: &str) -> String {
+    format!("{provider_id}::{node}")
+}
+
+fn read_hidden() -> std::collections::HashSet<String> {
+    let Some(db) = DB.get().and_then(Option::as_ref) else {
+        return std::collections::HashSet::new();
+    };
+    db.with(|conn| {
+        conn.query_row("SELECT value FROM kv WHERE key = ?1", [HIDDEN_KV_KEY], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()
+    })
+    .flatten()
+    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    .and_then(|value| value.get("keys").and_then(Value::as_array).cloned())
+    .map(|keys| {
+        keys.into_iter()
+            .filter_map(|value| value.as_str().map(str::to_string))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn write_hidden(keys: &std::collections::HashSet<String>) -> Result<(), String> {
+    let db = database()?;
+    let mut sorted: Vec<&String> = keys.iter().collect();
+    sorted.sort();
+    let text = serde_json::to_string(&json!({ "keys": sorted }))
+        .map_err(|error| format!("编码隐藏节点失败: {error}"))?;
+    db.with(|conn| {
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![HIDDEN_KV_KEY, text],
+        )
+        .map(|_| ())
+        .map_err(|error| format!("保存隐藏节点失败: {error}")),
+    })
+    .ok_or_else(|| "代理池数据库不可用".to_string())?
+}
+
+/// 本地隐藏节点数（页头「恢复隐藏」按钮用）。
+pub fn hidden_count() -> usize {
+    read_hidden().len()
+}
+
+/// 从本页移除一条订阅镜像：**不动订阅内容与内核配置**。
+///
+/// 先写墓碑再删条目：反过来万一中途失败，条目没了而墓碑没落下，下一次同步
+/// 就会把节点原样重建（用户看到「删了又回来」）。墓碑多留一条而条目还在，
+/// 最多是这条不显示，不会丢数据。
+pub fn hide_subscription(id: &str) -> Result<String, String> {
+    let _guard = mutation_lock();
+    let mut items = read_items();
+    let Some(index) = items
+        .iter()
+        .position(|item| item.get("id").and_then(Value::as_str) == Some(id))
+    else {
+        return Err(format!("代理「{id}」不存在"));
+    };
+    if !is_subscription(&items[index]) {
+        return Err("只有订阅节点能在这里本地隐藏".to_string());
+    }
+    let provider_id = items[index]
+        .get("providerId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let node = items[index]
+        .get("node")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if provider_id.is_empty() || node.is_empty() {
+        return Err("这条订阅节点缺少归属信息，不能本地隐藏".to_string());
+    }
+    let mut hidden = read_hidden();
+    hidden.insert(hidden_key(&provider_id, &node));
+    write_hidden(&hidden)?;
+    let removed = items.remove(index);
+    write_items(&items)?;
+    let name = text_of(&removed, "name");
+    logging::log(
+        "[Proxies]",
+        &format!("🗑️ 本地隐藏订阅节点「{name}」（订阅内容与内核配置未改动）"),
+    );
+    Ok(name)
+}
+
+/// 清空墓碑，让隐藏过的订阅节点在下次内核同步时回到池里。
+pub fn restore_hidden_subscriptions() -> Result<usize, String> {
+    let _guard = mutation_lock();
+    let count = read_hidden().len();
+    if count == 0 {
+        return Ok(0);
+    }
+    write_hidden(&std::collections::HashSet::new())?;
+    logging::log("[Proxies]", &format!("♻️ 已恢复 {count} 个本地隐藏的订阅节点"));
+    Ok(count)
 }
 
 fn is_manual(item: &Value) -> bool {
@@ -583,22 +695,28 @@ pub struct TestOutcome {
     pub error: Option<String>,
 }
 
-pub fn record_test(id: &str, result: &TestOutcome) -> Result<(), String> {
+/// 写入一次测试结果，**返回刚落盘的 `lastTest`**。
+///
+/// 回传落盘值是为了并发测速：批量时前端逐条收到结果，只能把 `lastTest`
+/// 合进本地条目（整份 `items` 覆盖会让后到的旧快照把新结果盖掉），而 `at`
+/// 必须与后端存的一致，否则「最近检测」与「连接速度」会指向两次测试。
+pub fn record_test(id: &str, result: &TestOutcome) -> Result<Value, String> {
     let _guard = mutation_lock();
     let mut items = read_items();
     let index = supported_index(&items, id)?;
     let Some(object) = items[index].as_object_mut() else {
         return Err("代理条目形状异常".to_string());
     };
-    object.insert("lastTest".to_string(), json!({
+    let stamp = json!({
         "success": result.success,
         "ip": result.ip,
         "durationMs": result.duration_ms,
         "at": logging::now_ms(),
         "error": result.error,
-    }));
+    });
+    object.insert("lastTest".to_string(), stamp.clone());
     write_items(&items)?;
-    Ok(())
+    Ok(stamp)
 }
 
 // ─── 订阅节点镜像（内核拉到订阅后同步进来）────────────────────
@@ -656,8 +774,16 @@ pub fn sync_subscription_nodes(
     let mut items = read_items();
     let mut changes = 0usize;
 
+    // 本地隐藏（墓碑）的节点当「不在本次清单里」处理：不重建、并在下面③的
+    // 清理里把残留条目摘掉。墓碑只影响本机代理池，订阅与内核配置一概不变。
+    let hidden = read_hidden();
+    let effective: Vec<&SubscriptionNodeTarget> = targets
+        .iter()
+        .filter(|target| !hidden.contains(&hidden_key(&target.provider_id, &target.node)))
+        .collect();
+
     // ① 目标集合逐条 upsert（沿用已有条目的 id / createdAt / lastTest）
-    for target in targets {
+    for target in &effective {
         let name = if target.sub_name.is_empty() {
             target.node.clone()
         } else {
@@ -717,11 +843,11 @@ pub fn sync_subscription_nodes(
     // 等不到同名节点来更新它，从此挂在池里（实测「剩余流量：X GB」这类节点
     // 每更新一次沉淀一条）。判据取交集而非并集：只有「providerId 还活着」
     // 时才进 ③，providerId 整个消失的走 ②。
-    let live_providers: std::collections::HashSet<&str> = targets
+    let live_providers: std::collections::HashSet<&str> = effective
         .iter()
         .map(|target| target.provider_id.as_str())
         .collect();
-    let live_nodes: std::collections::HashSet<(&str, &str)> = targets
+    let live_nodes: std::collections::HashSet<(&str, &str)> = effective
         .iter()
         .map(|target| (target.provider_id.as_str(), target.node.as_str()))
         .collect();

@@ -78,6 +78,9 @@ const IP_ECHO_URL: &str = "https://api.ipify.org?format=json";
 const DEFAULT_TEST_URL: &str = "https://www.google.com/";
 /// 连通性测试默认超时
 const DEFAULT_TEST_TIMEOUT_MS: u64 = 15_000;
+/// 批量测速的单条超时（并发跑，等一条死节点 15 秒没有意义；5 秒还没通
+/// 就是不通 —— 与 Clash Verge 的默认 5 秒一致）
+const FAST_TEST_TIMEOUT_MS: u64 = 5_000;
 /// 出口 IP 查询的超时上限（即便测试超时给得更大，也不要在这里耗太久）
 const IP_LOOKUP_MAX_MS: u64 = 6_000;
 
@@ -529,6 +532,26 @@ pub async fn test_connectivity(
     timeout_ms: u64,
     target_url: Option<&str>,
 ) -> ConnectivityResult {
+    probe(proxy, timeout_ms, target_url, true).await
+}
+
+/// 快速测速：连通性 + 耗时，**不查出口 IP**（批量测速用）。
+///
+/// 省掉的不只是 ipify 那一跳，还有它 6 秒的上限 —— 批量测几十条时那点
+/// 附加信息换不来一倍的等待。超时也更短（见 [`FAST_TEST_TIMEOUT_MS`]）：
+/// 批量场景里一条死节点卡 15 秒，用户看到的就是「一键测速卡住不动」。
+pub async fn test_proxy_fast(proxy: Option<&ResolvedProxy>) -> ConnectivityResult {
+    let url = crate::server::core::proxy_settings::test_url();
+    probe(proxy, FAST_TEST_TIMEOUT_MS, url.as_deref(), false).await
+}
+
+/// 测试实现（`with_ip = false` 时跳过出口 IP 查询）。
+async fn probe(
+    proxy: Option<&ResolvedProxy>,
+    timeout_ms: u64,
+    target_url: Option<&str>,
+    with_ip: bool,
+) -> ConnectivityResult {
     let started = logging::now_ms();
     let url = target_url.unwrap_or(DEFAULT_TEST_URL);
     let transport = match proxy.map(crate::server::core::proxies::chain::endpoint).transpose() {
@@ -551,7 +574,7 @@ pub async fn test_connectivity(
             let duration_ms = logging::now_ms() - started;
             drop(response);
             let success = status.is_success();
-            let ip = if success {
+            let ip = if success && with_ip {
                 read_exit_ip(&client, proxy, timeout_ms.min(IP_LOOKUP_MAX_MS)).await
             } else {
                 String::new()

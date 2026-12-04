@@ -1340,6 +1340,115 @@ pub fn test_port() -> Option<u16> {
     read_state().get("testPort").and_then(json_u16)
 }
 
+/// 内核直测的读数。
+///
+/// `error` 有值 = **测过了但不通**（内核给了 504 / 没有 delay 字段），
+/// 与 [`delay_test_node`] 外层 `Err`（内核没装、停着、节点不在订阅里这类
+/// 「压根没测成」）区分开：前端要按前者记「超时」，后者是环境问题不该写进
+/// 节点历史。
+pub struct DelayProbe {
+    pub delay_ms: Option<i64>,
+    pub error: Option<String>,
+}
+
+/// 直接问内核「这条节点的延迟是多少」（mihomo `GET /proxies/{name}/delay`）。
+///
+/// ── 与 [`select_test_node`] 的分工 ──────────────────────────
+/// `select_test_node` 切的是**策略组的当前指向**——内核全局状态，所以必须
+/// 串行（见 `api::proxies::SUB_TEST_LOCK`）。这个函数一个字节都不改全局
+/// 状态，内核自己为每条节点起独立探测，**天然可并发**；Clash Verge 的批量
+/// 测速快就是因为走这条。代价是接口只回 `{"delay": N}`，**拿不到出口 IP**
+/// ——批量测速因此不显示 IP，单条「测试」（走 `select_test_node` + 测试口）
+/// 仍然带 IP。
+///
+/// `target_url` 与网关的测试目标同源（`proxy_settings::test_url` 优先），
+/// 免得出现「测速走 google、真业务走别的站」的口径差。
+pub async fn delay_test_node(
+    provider_id: &str,
+    node: &str,
+    timeout_ms: u64,
+    target_url: &str,
+) -> Result<DelayProbe, String> {
+    if !crate::server::core::sub_kernel::installed() {
+        return Err("代理内核未安装（先在「订阅管理」下载内核）".to_string());
+    }
+    if crate::server::core::sub_kernel::is_manually_halted() {
+        return Err("内核已手动关闭 —— 点内核状态条的「启动内核」后再测试".to_string());
+    }
+    if !read_provider_nodes(provider_id).iter().any(|name| name == node) {
+        return Err(
+            "该节点已不在订阅里（订阅更新后节点被移除，等下一次同步或重新订阅）".to_string(),
+        );
+    }
+    let state = read_state();
+    let controller_port = state
+        .get("controllerPort")
+        .and_then(json_u16)
+        .ok_or_else(|| "内核还没跑起来（先启动内核再测速）".to_string())?;
+    let secret = state
+        .get("secret")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if secret.is_empty() || !controller_alive_port(controller_port) {
+        return Err(
+            "内核控制器没在监听（内核可能停着或卡在拉取订阅）；稍后重试".to_string(),
+        );
+    }
+    let alias = node_alias(provider_id, node);
+    let timeout_text = timeout_ms.to_string();
+    let response = controller_client()
+        // 别名是 `wbn_` + 十六进制，直接拼路径安全，不用再编码
+        .get(format!(
+            "http://127.0.0.1:{controller_port}/proxies/{alias}/delay"
+        ))
+        // url / timeout 交给 reqwest 编码（测试网址可能带查询串）
+        .query(&[("url", target_url), ("timeout", timeout_text.as_str())])
+        .header("Authorization", format!("Bearer {secret}"))
+        // 比内核侧的超时再宽一点：让内核先给出 504，而不是这边先断
+        .timeout(Duration::from_millis(timeout_ms.saturating_add(3_000)))
+        .send()
+        .await
+        .map_err(|error| format!("控制器请求失败: {error}"))?;
+    let status = response.status().as_u16();
+    if status == 504 {
+        return Ok(DelayProbe {
+            delay_ms: None,
+            error: Some(format!("测速超时（{} 秒内没通）", (timeout_ms as f64 / 1000.0).round() as i64)),
+        });
+    }
+    if status == 404 {
+        return Err("内核里没有这个节点（配置可能还是旧版，重启内核后重试）".to_string());
+    }
+    if !response.status().is_success() {
+        return Ok(DelayProbe {
+            delay_ms: None,
+            error: Some(format!("内核返回 HTTP {status}")),
+        });
+    }
+    let value = response
+        .json::<Value>()
+        .await
+        .map_err(|error| format!("内核响应解析失败: {error}"))?;
+    match value.get("delay").and_then(Value::as_i64) {
+        // 0 / 负数没有意义（内核异常时见过 0），当不通报
+        Some(delay) if delay > 0 => Ok(DelayProbe {
+            delay_ms: Some(delay),
+            error: None,
+        }),
+        _ => Ok(DelayProbe {
+            delay_ms: None,
+            error: Some(
+                value
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("内核没有给出延迟读数")
+                    .to_string(),
+            ),
+        }),
+    }
+}
+
 /// 把统一测试口的策略组切到目标节点，返回测试口端口号。
 ///
 /// ── 为什么测试不走节点专用端口 ─────────────────────────────

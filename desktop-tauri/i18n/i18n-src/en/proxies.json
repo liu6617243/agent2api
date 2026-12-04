@@ -433,5 +433,13 @@
   "测速当前筛选出的全部节点（含未勾选）": "Speed-test all currently filtered nodes (including unchecked)",
   "测速中 {done}/{total}": "Testing {done}/{total}",
   "一键测速": "Quick speed test",
-  "超时": "Timeout"
+  "超时": "Timeout",
+  "当前环境不支持恢复隐藏节点（桥接方法缺失）": "This environment does not support restoring hidden nodes (bridge method missing)",
+  "已恢复 {n} 个隐藏节点（内核同步完成后会重新出现）": "Restored {n} hidden node(s) (they will reappear after the kernel sync finishes)",
+  "恢复失败：{reason}": "Restore failed: {reason}",
+  "从本页删除只会移除本地显示（订阅内容与内核配置不变，下次同步也不会恢复）；可用页头「恢复隐藏节点」找回": "Deleting here only removes the local entry (subscription content and kernel config stay unchanged, and it will not return on the next sync). Use \"Restore hidden nodes\" in the panel header to get it back.",
+  "已从本地列表移除「{name}」（不影响订阅；页头可恢复）": "Removed \"{name}\" from the local list (the subscription is untouched; restore it from the panel header)",
+  "选中的 {n} 条来自 Clash 同步，不能删除（请到客户端里删）": "{n} selected entries are synced from Clash and cannot be deleted here (delete them in the Clash client)",
+  "恢复用本页删除的订阅节点（不影响订阅内容）": "Restore subscription nodes removed from this page (subscription content is untouched)",
+  "恢复隐藏节点（{n}）": "Restore hidden ({n})"
 }

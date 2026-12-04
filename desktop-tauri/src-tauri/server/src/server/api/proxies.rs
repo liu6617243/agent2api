@@ -133,17 +133,18 @@ fn pool_payload(state: &ServerState) -> Value {
         item["usedBy"] = json!(used);
         item["usedByServices"] = json!(services);
         item["orphan"] = json!(orphan);
-        // 订阅节点是只读镜像（名称 / 端口 / 启用跟随订阅与内核），唯一例外是
-        // 孤儿 —— core 层不认识订阅存储，`deletable` 那边只能按 clash 口径算，
-        // 所以「订阅条目能不能删」在这里覆盖：非孤儿一律 false。
+        // 订阅节点可以「本地隐藏」：删的是本机池条目 + 墓碑，订阅与内核配置
+        // 一概不动（见 core::proxy_pool::hide_subscription）。Clash 镜像的
+        // 名称与端口都在客户端侧，仍然只能关启用、不能删。
         if item.get("source").and_then(Value::as_str) == Some("subscription") {
-            item["deletable"] = json!(orphan);
+            item["deletable"] = json!(true);
         }
         item
     }).collect();
     json!({
         "items": items,
         "clash": crate::server::core::proxies::clash_proxy_options(),
+        "hiddenCount": json!(proxy_pool::hidden_count()),
         // 内核装没装：订阅节点没有端口时，界面要能区分「内核没装」与
         // 「端口还没分配 / 没被引用」，否则只能说一句含糊的「解析失败」。
         "kernelInstalled": crate::server::core::sub_kernel::installed(),
@@ -218,12 +219,14 @@ pub async fn pool_remove(state: &ServerState, body: &Bytes) -> Response {
         .and_then(|item| item.get("providerId").and_then(Value::as_str))
         .map(|provider_id| !crate::server::core::subscriptions::ids().contains(provider_id))
         .unwrap_or(false);
-    // 非孤儿的订阅节点是只读镜像：删了也会被下一次同步按「订阅 + 节点名」重新
-    // 建出来，而且绕过了订阅侧的清理流程。直接拒绝并指向「订阅管理」。
-    if target.is_some_and(|item| item.get("source").and_then(Value::as_str) == Some("subscription")) && !orphan {
-        return management_error(400, "该节点来自订阅（名称 / 端口 / 启用跟随订阅与内核），请在「订阅管理」里修改");
-    }
-    let result = if orphan {
+    // 订阅节点 = 本地隐藏：删本机池条目并留下墓碑（下次同步不再重建），
+    // 订阅内容与内核配置一概不动。孤儿节点走原来那条清理路径（它不会
+    // 再被同步，留墓碑也没意义）。Clash 镜像仍然只能关启用、不能删。
+    let subscription = target
+        .is_some_and(|item| item.get("source").and_then(Value::as_str) == Some("subscription"));
+    let result = if subscription && !orphan {
+        proxy_pool::hide_subscription(id)
+    } else if orphan {
         proxy_pool::remove_subscription_orphan(id)
     } else {
         proxy_pool::remove(id)
@@ -253,6 +256,24 @@ pub async fn pool_remove(state: &ServerState, body: &Bytes) -> Response {
             ok_json(data)
         }
         Err(message) => management_error(if exists { 400 } else { 404 }, message),
+    }
+}
+
+/// 恢复本地隐藏的订阅节点：清墓碑 + 请求一次内核重建（重建完成时会把
+/// 节点重新镜像进池）。内核没装时也不报错——墓碑已清，下次同步自然回来。
+pub async fn pool_restore_hidden(state: &ServerState) -> Response {
+    match proxy_pool::restore_hidden_subscriptions() {
+        Ok(restored) => {
+            if restored > 0 {
+                crate::server::core::sub_kernel::request_restart(
+                    crate::server::core::subscriptions::enabled_provider_inputs(),
+                );
+            }
+            let mut data = pool_payload(state);
+            data["restored"] = json!(restored);
+            ok_json(data)
+        }
+        Err(message) => management_error(400, message),
     }
 }
 
@@ -348,6 +369,10 @@ fn listener_flow(state: &ServerState, id: &str, change: &proxy_pool::EnabledChan
 /// 与将来并发化的可能性。锁只在订阅分支内拿，manual / clash 不碰内核、不排队。
 static SUB_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 批量测速（`fast`）的单条超时：与 `egress::test_proxy_fast`、
+/// `runtime::delay_test_node` 的口径保持一致（Clash Verge 默认也是 5 秒）。
+const FAST_TEST_TIMEOUT_MS: u64 = 5_000;
+
 pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
     let payload = match parse_body(body) {
         Ok(value) => value,
@@ -358,6 +383,12 @@ pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
         Ok(target) => target,
         Err(message) => return management_error(400, message),
     };
+    // 批量测速走快路：订阅节点直问内核 delay 接口（不切策略组 → 可并发、
+    // 拿不到出口 IP），manual / clash 走 5 秒不查 IP 的探测。响应只回这一条
+    // 的 lastTest，前端自己合并（并发时整份 items 会互相覆盖）。
+    if payload.get("fast").and_then(Value::as_bool).unwrap_or(false) {
+        return fast_test(id, &target).await;
+    }
     // 出口解析 + 测试按来源分两条路：
     //   · subscription → 统一测试口（切组到目标节点，从测试口发测试）；
     //   · manual / clash → 原有解析（manual 用它自己的地址；clash 实时读
@@ -403,6 +434,84 @@ pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
     data["proxy"] = public;
     if let Some(error) = write_error { data["saveError"] = json!(error); }
     data["items"] = pool_payload(state)["items"].clone();
+    ok_json(data)
+}
+
+/// 批量测速的单条执行（body 里 `fast: true`）。
+///
+/// 与单条「测试」的差别，逐条对着用户能感知的点：
+///   · 订阅节点**不切策略组**（改问内核 `/proxies/{alias}/delay`）→ 可并发，
+///     这是 Clash Verge 一键测速快的原因；
+///   · 超时 5 秒（不是 15 秒）→ 一条死节点不拖住整批；
+///   · 不查出口 IP（内核 delay 接口本来就不回，manual / clash 也跳过查询）
+///     → 用这点信息换「几十条一起跑」。
+///
+/// 响应只带这一条的 `lastTest`：批量时前端并发逐条合并，若像单条那样回整份
+/// `items`，后返回的旧快照会把先返回的新结果盖掉。
+async fn fast_test(id: &str, target: &proxy_pool::TestTarget) -> Response {
+    let started = logging::now_ms();
+    let outcome = if target.source == "subscription" {
+        let configured = proxy_settings::test_url();
+        let target_url = configured
+            .as_deref()
+            .unwrap_or(proxy_settings::DEFAULT_TEST_URL);
+        match sub_kernel::runtime::delay_test_node(
+            &target.provider_id,
+            &target.node,
+            FAST_TEST_TIMEOUT_MS,
+            target_url,
+        )
+        .await
+        {
+            Ok(probe) => proxy_pool::TestOutcome {
+                success: probe.delay_ms.is_some(),
+                ip: String::new(),
+                duration_ms: probe.delay_ms.unwrap_or_else(|| logging::now_ms() - started),
+                error: probe.error,
+            },
+            // 内核没装 / 手动停着 / 节点不在订阅里 —— 压根没测成，不写历史
+            Err(message) => return management_error(400, message),
+        }
+    } else {
+        let proxy = match proxy_pool::resolve_for_test(id) {
+            Ok(proxy) => proxy,
+            Err(message) => return management_error(400, message),
+        };
+        let result = egress::test_proxy_fast(Some(&proxy)).await;
+        proxy_pool::TestOutcome {
+            success: result.success,
+            ip: result.ip,
+            duration_ms: result.duration_ms,
+            error: result.error,
+        }
+    };
+    let (last_test, write_error) = match proxy_pool::record_test(id, &outcome) {
+        Ok(value) => (value, None),
+        Err(message) => (Value::Null, Some(message)),
+    };
+    logging::log_with_level(
+        "[Proxies]",
+        &format!(
+            "代理测速（{}·批量）: {}",
+            target.name,
+            if outcome.success {
+                format!("✅ {}ms", outcome.duration_ms)
+            } else {
+                format!("❌ {}", outcome.error.clone().unwrap_or_default())
+            },
+        ),
+        if outcome.success { "info" } else { "error" },
+    );
+    let mut data = json!({
+        "id": id,
+        "success": outcome.success,
+        "durationMs": outcome.duration_ms,
+        "error": outcome.error,
+        "lastTest": last_test,
+    });
+    if let Some(error) = write_error {
+        data["saveError"] = json!(error);
+    }
     ok_json(data)
 }
 

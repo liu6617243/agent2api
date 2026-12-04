@@ -678,6 +678,7 @@ pub fn panel_router(state: ServerState) -> Router {
         .route("/api/proxies/pool/update", any(api::accounts::proxies_entry))
         .route("/api/proxies/pool/enable", any(api::accounts::proxies_entry))
         .route("/api/proxies/pool/remove", any(api::accounts::proxies_entry))
+        .route("/api/proxies/pool/restore-hidden", any(api::accounts::proxies_entry))
         .route("/api/proxies/pool/test", any(api::accounts::proxies_entry))
         .route("/api/proxies/pool/sync-clash", any(api::accounts::proxies_entry))
         .route("/api/proxies/settings", any(api::accounts::proxies_entry))

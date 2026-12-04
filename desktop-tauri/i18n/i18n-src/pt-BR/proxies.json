@@ -422,5 +422,13 @@
   "测速当前筛选出的全部节点（含未勾选）": "Testar velocidade de todos os nós filtrados (incluindo não selecionados)",
   "测速中 {done}/{total}": "Testando {done}/{total}",
   "一键测速": "Teste rápido",
-  "超时": "Tempo esgotado"
+  "超时": "Tempo esgotado",
+  "当前环境不支持恢复隐藏节点（桥接方法缺失）": "Este ambiente não suporta restaurar nós ocultos (método de ponte ausente)",
+  "已恢复 {n} 个隐藏节点（内核同步完成后会重新出现）": "{n} nó(s) oculto(s) restaurado(s) ( reaparecerão após a sincronização do kernel)",
+  "恢复失败：{reason}": "Falha na restauração: {reason}",
+  "从本页删除只会移除本地显示（订阅内容与内核配置不变，下次同步也不会恢复）；可用页头「恢复隐藏节点」找回": "Excluir aqui remove apenas a exibição local (o conteúdo da assinatura e a configuração do kernel não mudam, e não voltará na próxima sincronização). Use \"Restaurar ocultos\" no cabeçalho para recuperar.",
+  "已从本地列表移除「{name}」（不影响订阅；页头可恢复）": "\"{name}\" removido da lista local (a assinatura não foi alterada; restaure pelo cabeçalho)",
+  "选中的 {n} 条来自 Clash 同步，不能删除（请到客户端里删）": "{n} itens selecionados vêm da sincronização com o Clash e não podem ser excluídos aqui (exclua no cliente)",
+  "恢复用本页删除的订阅节点（不影响订阅内容）": "Restaurar nós da assinatura removidos nesta página (o conteúdo da assinatura não muda)",
+  "恢复隐藏节点（{n}）": "Restaurar ocultos ({n})"
 }

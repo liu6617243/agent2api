@@ -536,7 +536,14 @@ const BRIDGE_JS: &str = r#"
       id: String(id || ''),
       ...(options && options.resetUpdateProxy === true ? { resetUpdateProxy: true } : {}),
     }),
-    testProxyPoolItem: id => call('POST', '/api/proxies/pool/test', { id: String(id || '') }),
+    // 恢复本地隐藏的订阅节点（只清墓碑 + 重建内核，不动订阅内容）
+    restoreHiddenSubscriptionNodes: () => call('POST', '/api/proxies/pool/restore-hidden', {}),
+    // 第二个参数 fast = 批量测速：订阅节点改问内核 delay 接口（不切策略组，可并发，
+    // 不回出口 IP），手动 / Clash 节点用 5 秒超时且不查 IP
+    testProxyPoolItem: (id, fast) => call('POST', '/api/proxies/pool/test', {
+      id: String(id || ''),
+      ...(fast ? { fast: true } : {}),
+    }),
     syncClashToProxyPool: () => call('POST', '/api/proxies/pool/sync-clash', {}),
     // ── 代理设置（「网络代理」页的设置弹窗：测试目标网址）──
     // 与 web_shim.rs 的同名方法成对存在（教训同上）。契约见 `api::proxies`

@@ -13,7 +13,7 @@ import { isPortlessSubscription, poolItemAddress } from './accounts-shared'
 import {
   batchTest, canRemoveItem, clearSelection, durationText, enableHint, executeBatchRemove,
   executeRemoveItem, formatTime, getSnapshot, isOrphanSubscriptionItem, isPicked,
-  isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, readonlyHint, setAllPicked,
+  isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, readonlyHint, restoreHidden, setAllPicked,
   speedInfo, subscribe, syncClash, testAll, testItem, toggleItem, togglePick, wb, type ProxyPoolItem,
 } from './proxies-state'
 import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarget } from './proxies-dialogs'
@@ -388,8 +388,16 @@ function ProxiesPage() {
             <SyncIcon spinning={snapshot.syncing} />{snapshot.syncing ? t('同步中…') : t('同步 {provider}', { provider })}
           </Button>
           <span className='mx-0.5 hidden h-4 w-px bg-border min-[1024px]:block' aria-hidden='true' />
+          {/* 本地隐藏的订阅节点只在本机墓碑里，列表看不到；有墓碑时给一个
+              明确的找回入口，避免「删了就再也找不到」 */}
+          {snapshot.hiddenCount ? <Button variant='outline' disabled={locked}
+            title={t('恢复用本页删除的订阅节点（不影响订阅内容）')}
+            onClick={() => void restoreHidden()}>
+            <RestoreIcon />{t('恢复隐藏节点（{n}）', { n: snapshot.hiddenCount })}
+          </Button> : null}
+          <span className='mx-0.5 hidden h-4 w-px bg-border min-[1024px]:block' aria-hidden='true' />
           {/* 一键测速：不用先勾选、也不用逐行点「测试」——把当前筛选出的条目一次测完。
-              与「批量测试」共用串行 + 进度 + 汇总，进度直接显示在按钮上。 */}
+              与「批量测试」共用并发 + 进度 + 汇总，进度直接显示在按钮上。 */}
           <Button variant='outline' disabled={locked || !shownIds.length} title={t('测速当前筛选出的全部节点（含未勾选）')}
             onClick={() => void testAll(shownIds)}>
             <PlayIcon />{progress ? t('测速中 {done}/{total}', { done: progress.done, total: progress.total }) : t('一键测速')}
@@ -659,6 +667,13 @@ function EditIcon() {
   return <svg viewBox='0 0 24 24' className='size-[15px]' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
     <path d='M4.5 19.5h3l9-9a2.1 2.1 0 0 0-3-3l-9 9v3Z' />
     <path d='m14.5 6.5 3 3' />
+  </svg>
+}
+
+function RestoreIcon() {
+  return <svg viewBox='0 0 24 24' className='size-3.5' fill='none' stroke='currentColor' strokeWidth='1.7' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
+    <path d='M4 11a8 8 0 1 1 2.3 6.7' />
+    <path d='M4 5v6h6' />
   </svg>
 }
 
