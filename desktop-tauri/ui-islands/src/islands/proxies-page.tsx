@@ -4,8 +4,8 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge, Button, Card, CardHeader, Checkbox, InputGroup, InputGroupAddon,
-  InputGroupInput, ResponsiveSheet, SegmentedControl, Select, SelectContent,
+  Badge, Button, Card, CardHeader, Checkbox,
+  ResponsiveSheet, SearchInput, SegmentedControl, Select, SelectContent,
   SelectItem, SelectTrigger, SelectValue, Spinner, StatusDot, Switch, Table, TableBody, TableCell,
   TableHead, TableHeader, TableRow, cn,
 } from '@ui'
@@ -399,11 +399,13 @@ function ProxiesPage() {
         inlineClassName='flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-3'
         bodyClassName='proxy-filter-body'
         actions={<Button variant='ghost' size='sm' onClick={clearFilters}>{t('清空')}</Button>}>
-        <InputGroup className='w-[clamp(150px,22vw,240px)]'>
-          <InputGroupInput type='search' value={keyword} aria-label={t('搜索代理')} placeholder={t('搜索名称 / 地址 / 端口')}
-            onChange={event => setKeyword(event.currentTarget.value)} />
-          <InputGroupAddon align='inline-start' aria-hidden='true'><SearchIcon /></InputGroupAddon>
-        </InputGroup>
+        <SearchInput
+          className='w-[clamp(150px,22vw,240px)]'
+          value={keyword}
+          aria-label={t('搜索代理')}
+          placeholder={t('搜索名称 / 地址 / 端口')}
+          onValueChange={setKeyword}
+        />
         {/* 提供方下拉排在协议之前：它比协议更「粗」，先认哪家再看什么协议。
             SelectValue 显式给当前档的文案 —— 组件库的 Select 不靠 value 反查
             展示文本（见 AGENTS 的 SelectValue 约定） */}

@@ -196,6 +196,37 @@ hit "$MS/core/memory/mod.rs"        "pub mod inject;"
 hit "$MS/api/chat.rs"               "inject::inject_chat"
 hit "$MS/core/memory/config.rs"     "inject.profileTokens"
 
+# ── 主包 · 订阅与内置内核（清单 §120，上游 3.3.0-beta.6 删掉后装回）──────
+# 整套模块不在 `git diff <旧tag> <新tag>` 里（上游树里没有），漏重放不会编译失败，
+# 只会运行时静默缺功能。文件在 + 挂载点也在才算重放完成。
+echo
+echo "── 主包 · 订阅与内置内核（§120，上游删掉后装回）────────────"
+hit "$MS/core/mod.rs"               "pub mod sub_kernel;"
+hit "$MS/api/mod.rs"                "pub mod subscriptions;"
+hit "$MS/http.rs"                   "/api/subscriptions"
+hit "$MS/core/proxy_pool.rs"        "find_subscription_node"
+hit "$MS/core/proxy_pool.rs"        "sync_subscription_nodes"
+# 停机锚点实际在桌面壳的 lifecycle/stopping.rs，不是 server/shutdown.rs（2026-12-04 核过）
+hit "desktop-tauri/src-tauri/src/backend/lifecycle/stopping.rs" "crate::server::core::sub_kernel::shutdown();"
+hit "desktop-tauri/ui-islands/src/islands/proxies-page.tsx" "isPortlessSubscription"
+
+# ── 主包 · 代理池版式 + 双客户端探测（清单 §121）─────────────────────
+# 上游 `9d2b0b38` 把 CLASH_APP_ID 从 Verge 换成 EasyClash；本地改回 Verge 优先、
+# EasyClash 兜底，并把客户端名从写死改成 provider_label()。E0063 闸门也要在仓库里，
+# 否则新增字段后测试构造漏写只有 CI 抓得到（§121 CI 首轮三平台全红就是这么来的）。
+echo
+echo "── 主包 · 代理池版式 + 双客户端探测（§121）──────────────────"
+hit "$MS/core/clash.rs"             "VERGE_APP_ID"
+hit "$MS/core/clash.rs"             "EASYCLASH_APP_ID"
+hit "$MS/core/clash.rs"             "read_active_config"
+hit "$MS/core/clash.rs"             "provider_label"
+hit "$MS/core/proxies.rs"           "provider_label()"
+hit "$MS/core/update/client.rs"     "provider_label()"
+hit "desktop-tauri/ui-shared/clash-proxy.ts" "rememberClashProvider"
+hit "desktop-tauri/ui-islands/src/islands/proxies-page.tsx" "proxyGroups"
+hit "desktop-tauri/ui-islands/src/islands/proxies-state.ts" "rememberClashProvider"
+hit "scripts/precheck-rust.mjs"     "E0063"
+
 echo
 printf '通过 %d 项，缺失 %d 项\n' "$ok" "$miss"
 [ "$miss" -eq 0 ] || { echo "→ 有锚点缺失：重放未完成，或上游已吸收该改动（见清单 §0 第 3 步）"; exit 1; }

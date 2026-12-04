@@ -20,10 +20,6 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
   onRefresh(): void
 }) {
   const [now, setNow] = React.useState(() => Date.now())
-  React.useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [])
 
   const customized = Boolean(workspace?.customized)
   const queue = workspace?.queue
@@ -35,6 +31,16 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
   // 后端 plan_route 仍把禁用账号算进 blocked（转发判据与请求回放共用那份数据），
   // 这里只在展示层滤掉：AI 助手的「查询路由队列」仍能看到完整跳过原因。
   const blocked = (queue?.blocked || []).filter(entry => entry.state !== 'disabled')
+  // 只在有「未来恢复时刻」时每秒刷新时钟；无到期条目时不空转，切到后台也暂停省电。
+  const hasFutureReset = available.some(entry => Boolean(entry.resetAt && entry.resetAt > now))
+    || blocked.some(entry => Boolean(entry.resetAt && entry.resetAt > now))
+  React.useEffect(() => {
+    if (!hasFutureReset) return
+    const timer = window.setInterval(() => {
+      if (!document.hidden) setNow(Date.now())
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [hasFutureReset])
   const next = available[0]
   const badge = preview ? { dot: 'warning' as const, text: t('草稿预演') } : dirty
     ? { dot: 'warning' as const, text: t('按已保存配置') }

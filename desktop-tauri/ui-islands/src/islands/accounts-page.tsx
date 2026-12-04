@@ -5,7 +5,7 @@ import { mountOnPage } from '../island-lazy'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { t } from '../i18n'
-import { Button, Checkbox, Input, ResponsiveSheet, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
+import { Button, Checkbox, ResponsiveSheet, SearchInput, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { TableFooter, useClientPaging } from './table-shell'
 import { useAccountsList } from './accounts-list-hook'
@@ -18,7 +18,7 @@ import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
 import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableMinWidth } from './accounts-columns'
 import {
   allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
-  ensureProxyPoolOptions, failedUsageAccountIds, filterActive, getStore, groupSortRules, groupView,
+  ensureProxyPoolOptions, failedUsageAccountIds, filterActive, findAccount, getStore, groupSortRules, groupView,
   hiddenAccounts, installAccountsApi, normalizeProviderFilter, openBatchDialog, providerSummaryList,
   queryAllUsage, queryFailedUsage, querySelectedUsage, cancelAllUsage, refreshList, reorderQueue,
   seats, segmentCounts, setAllGroupsCollapsed, setAllPicked, setProviderFilter, setSearchFilter,
@@ -127,7 +127,7 @@ function AccountsPage() {
   const shown = React.useMemo(() => filteredGroups.flatMap(group => group.accounts), [filteredGroups])
   const seatMap = React.useMemo(() => seats(), [snapshotData, store.sorting])
   const columns = visibleColumns()
-  /** 默认每页 50 条；选择全部时按滚动窗口分批读取，不一次展开全部账号。 */
+  /** 默认每页 50 条；选择全部时按滚动窗口每批 50 条分批读取，不一次展开全部账号。 */
   const [remoteTotal, setRemoteTotal] = React.useState(shown.length)
   const paging = useClientPaging(snapshotData?.indexOnly ? remoteTotal : shown.length, 'accounts', { defaultSize: 50 })
   const filterSignature = JSON.stringify(store.filter)
@@ -138,7 +138,7 @@ function AccountsPage() {
     enabled: store.filter.enabled, limit: store.filter.limit,
     collapsed: [...store.collapsed], groupTotalFiltered: store.groupTotalFiltered,
     offset: paging.paged && !filterChanged ? (paging.page - 1) * Number(paging.size) : 0,
-    pageSize: paging.paged ? Number(paging.size) : 100,
+    pageSize: paging.paged ? Number(paging.size) : 50,
   }
   const listView = { snapshot: snapshotData, groups: allGroups, counts: localCounts, sorting: store.sorting }
   const accountList = useAccountsList(listQuery, !paging.paged, listRevision, listView, balanceRevision)
@@ -160,10 +160,10 @@ function AccountsPage() {
   const anyUsageInflight = store.usageBusy || store.usageInflight.size > 0
   const selectedUsageIds = React.useMemo(
     () => [...store.selected].filter(id => {
-      const account = all.find(item => item.id === id)
+      const account = findAccount(id)
       return Boolean(account && supportsUsage(account) && account.available !== false)
     }),
-    [store.selected, all],
+    [store.selected, all, listRevision],
   )
   const counts = (accountList.data?.counts as Record<string, number> | undefined) || localCounts
   const groups = React.useMemo(() => {
@@ -435,9 +435,13 @@ function AccountsPage() {
               （accounts-domain 的 matchesFilter），命中的行留在它自己的组里 */}
           <div className='group'>
             <span className='label'>{t('搜索')}</span>
-            <Input className='acct-search' type='search' value={store.filter.q}
-              placeholder={t('账号名 / 邮箱 / 备注')} aria-label={t('搜索账号')}
-              onChange={event => setSearchFilter(event.currentTarget.value)} />
+            <SearchInput
+              className='acct-search w-[clamp(150px,22vw,220px)]'
+              value={store.filter.q}
+              placeholder={t('账号名 / 邮箱 / 备注')}
+              aria-label={t('搜索账号')}
+              onValueChange={setSearchFilter}
+            />
           </div>
           <div className='divider' />
 

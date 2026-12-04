@@ -63,7 +63,9 @@ const scanRoots = [
 const CLOCK_RE = /\b(?:now_ms\s*\(\s*\)|SystemTime::now\s*\(\s*\)|Instant::now\s*\(\s*\))/
 
 // 时间单位词：出现在被断言对象的标识符里，就说明这个数字是时长/时刻。
-const UNIT_RE = /(?:secs|sec\b|ms\b|_at\b|duration|elapsed|expire|ttl|wait|millis)/i
+// ⚠ `ms` 必须有词首边界（`^` 或 `_`）—— 否则 `items.len()` 结尾的 "ms" 会被当成
+//   毫秒单位，把「数组长度 == 1」误报成 flaky（2026-12-04 beta.3 合并实测）。
+const UNIT_RE = /(?:secs|sec\b|(?:^|_)ms\b|_at\b|duration|elapsed|expire|ttl|wait|millis)/i
 
 // 含数字字面量的断言形态：
 //   assert_eq!(Some(90), x)   assert_eq!(90, x)
