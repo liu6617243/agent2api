@@ -11,7 +11,7 @@ import { Empty, Panel, Section, num, stamp, timeText, useLoad } from './memory-s
  * 原来的来源区是一行一条：名字 / 路径 / 开关 / 移除。它能回答「我配了几条」，
  * 回答不了用户真正在问的三个问题：
  *
- *   1. 这台机器上**有哪些 Agent 的历史**？（→ 13 个内置来源，找到了几个）
+ *   1. 这台机器上**有哪些 Agent 的历史**？（→ 12 个内置来源，找到了几个）
  *   2. 每个来源里**到底有多少东西、上次读到哪**？（→ 体量 + 水位）
  *   3. 我现在**该做哪个动作**？（→ 导入该来源 / 改路径 / 忽略）
  *
@@ -39,7 +39,7 @@ const KIND_TEXT: Record<string, string> = {
   sqlite: 'SQLite 会话库 · 权威源',
   jsonl: 'JSONL 会话日志 · 准实时',
   md: 'Markdown 笔记目录',
-  trae: 'Trae 加密会话库（内置 SQLCipher 解密）',
+  trae: 'Trae 加密会话库（SQLCipher，暂不支持导入）',
   antigravity: 'Antigravity 会话日志',
   dsh: 'JSONL 会话日志（zstd 压缩）',
 }
@@ -641,7 +641,7 @@ function Import(): React.ReactElement {
       </Section>
 
       {/* ── 添加自定义来源 ────────────────────────────────────────
-          内置 13 家覆盖不到的路径（一个笔记目录、某个自己写的导出目录）。
+          内置 12 家覆盖不到的路径（一个笔记目录、某个自己写的导出目录）。
           折叠在标题行右侧的按钮里：它是低频动作，常驻一行会把来源网格往下推。
           添加完成后卡片**直接出现在上面的网格里**（后端返回整份清册），
           所以这里不需要另起一份「自定义来源列表」—— 两份列表会让用户
@@ -649,7 +649,7 @@ function Import(): React.ReactElement {
       {addOpen ? (
         <Section
           title={t('添加自定义来源')}
-          hint={t('内置 13 家之外的历史数据，可以自己指一个目录或文件；添加后出现在上面的来源网格里。')}
+          hint={t('内置 12 家之外的历史数据，可以自己指一个目录或文件；添加后出现在上面的来源网格里。')}
         >
           <CustomSources onAdded={() => { setAddOpen(false); registry.reload() }} />
         </Section>

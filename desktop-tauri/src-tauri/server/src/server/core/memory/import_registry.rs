@@ -115,25 +115,23 @@ pub const BUILTINS: &[Builtin] = &[
         paths: &["~/.qoder/projects"],
         about: "Qoder 国际版的工程会话记录。",
     },
-    Builtin {
-        id: "trae",
-        name: "Trae 系会话（Trae / CN / SOLO）",
-        kind: "trae",
-        paths: &[
-            "~/AppData/Roaming/Trae",
-            "~/AppData/Roaming/Trae CN",
-            "~/AppData/Roaming/Trae Solo",
-        ],
-        about: "Trae 家族的加密会话库。这是 SQLCipher 加密的会话主库，本机不装运行时读不了；\
-                想要可导入的 Trae 记忆，用下面的「Trae 原生记忆目录」。",
-    },
-    // ── 为什么 Trae 要拆成两条来源 ──────────────────────────────
-    // 上面那条 `trae` 指向的是 AppData/Roaming 下的**加密会话库**（SQLCipher，
-    // 231 MB），导入链路根本读不了 —— 它只用来在页面上报体量、提示「要 SQLCipher」。
-    // 而 Trae 真正可读、可导的记忆在 `~/.trae-cn/memory/`：纯 Markdown，按项目
-    // 分目录、一个会话日一个 `topics.md`，外加 `project_memory.md` 与 `user_profile.md`。
-    // 早先只挂了加密库那一条，用户点「导入该来源」自然「没有任何变化」：扫的就是一个
-    // 解不开的库。这里补一条 `kind: md` 的来源，把可读的记忆接进导入链路。
+    // ── 为什么现在只剩「Trae 原生记忆」这一条 ────────────────────
+    // 原来还有一条 `id: "trae"`，指向 `AppData/Roaming/Trae*` 的**加密会话库**
+    // （SQLCipher，本机实测主库 231 MB）。它的作用是「在页面上报体量、提示这个
+    // 源存在但读不了」。
+    //
+    // 2026-12-04 用户裁决：**删掉**。理由站得住 —— 一张永远导不进去的卡片不是
+    // 信息，是噪音：它在网格里占一格、显示一个 800 MB 级别的数字，用户看到
+    // 的第一反应必然是「这么多记录为什么不能导」，而答案（密钥由 Trae 的原生
+    // 模块在进程内派生，得逆向）对用户没有任何可操作性。
+    //
+    // 加密库的密钥是实测否掉的：`ai_agent.dll` 里那个 64 位十六进制常量，
+    // 当密码 / 当原始密钥各配 3 种迭代次数 × 3 种页大小 × 3 种 IV 都解不开首页。
+    //
+    // ⚠ 条目的删除**不影响** `heal_unsupported_sources_once()`：那个自愈函数
+    // 需要的是「这几条路径要移出 import.sources」，现在改为在函数内部硬编码，
+    // 不再从 BUILTINS 里筛 kind —— 否则删了条目，老用户配置里被误写成 jsonl
+    // 的那条就永远清不掉了。
     Builtin {
         id: "trae-memory",
         name: "Trae 原生记忆（~/.trae-cn/memory）",
@@ -250,8 +248,8 @@ fn measure(dir: &Path, filter: fn(&Path) -> bool) -> (usize, u64) {
 /// 只求体量：目录里所有文件的总字节数（不筛扩展名）。
 ///
 /// 加密库（Trae 系）与 Antigravity 这类来源在不解密的前提下数不出「条」，
-/// 但**体量**仍然是有意义的信息 —— 用户能据此判断「这个源值不值得为它去配
-/// SQLCipher 运行时」。所以这里单独一个函数，而不是给 `measure` 传个空过滤器
+/// 但**体量**仍然是有意义的信息 —— 用户能据此判断「这个源值不值得为它去解」。
+/// 所以这里单独一个函数，而不是给 `measure` 传个空过滤器
 /// （那样字节数也会被过滤掉，量出来恒为 0）。
 fn sum_bytes(dir: &Path) -> u64 {
     fn recurse(dir: &Path, depth: usize, bytes: &mut u64) {
@@ -411,10 +409,23 @@ fn probe(entry: &Builtin) -> Probed {
             (count, size, table)
         }
         "trae" => {
-            // 加密库本轮只报体量，不尝试解密 —— 解密要先有密钥与 SQLCipher 运行时，
-            // 那是独立一件事。页面上要说清「已找到但还不能读」，不能假装能导。
+            // 加密库只报体量，不尝试解密。
+            //
+            // 拦路的**不是**「缺 SQLCipher 运行时」—— `rusqlite` 的
+            // `bundled-sqlcipher` 特性可以把 SQLCipher 编进二进制，本机不需要装
+            // 任何东西。真正卡住的是**密钥**：它不在环境变量、不在任何配置文件里，
+            // 是 Trae 的原生模块（`resources/app/modules/ai-agent/ai_agent.dll`，
+            // Rust 实现，带 `PRAGMA key` / `kdf_iter` / `cipher_page_size`）
+            // 在进程内派生出来的。
+            //
+            // 2026-12-04 实测：库头不是 `SQLite format 3\0`（真加密）；DLL 里那个
+            // 64 位十六进制常量当密码/当原始密钥、配 3 种迭代次数 × 3 种页大小 ×
+            // 3 种 IV 都解不开首页。要读它得先逆向出密钥派生逻辑，属于独立一件事。
+            //
+            // 页面上必须说清「已找到但还不能读」，不能假装能导，也不要把原因
+            // 写成「缺运行时」—— 那会让人以为装个软件就能导。
             let size = sum_bytes(&path);
-            (0, size, "加密会话库，需要 SQLCipher 运行时".to_string())
+            (0, size, "加密会话库，需要密钥才能读（暂未接入）".to_string())
         }
         "antigravity" => {
             // Antigravity 的会话是加密的 bin 文件，同样数不出「条」；只报体量。
@@ -505,14 +516,21 @@ fn heal_unsupported_sources_once() {
         // 既拖慢又一条都导不出来 —— 这是用户实际踩到的那条。其它加密/专有来源
         // （antigravity 的 .bin、sqlite 的单文件）扫 0 条但不会产生垃圾，为免误删
         // 用户已启用的条目，这里不动它们。
-        let unsupported: Vec<&str> = BUILTINS
-            .iter()
-            .filter(|entry| entry.kind == "trae")
-            .flat_map(|entry| entry.paths.iter().copied())
-            .collect();
-        if unsupported.is_empty() {
-            return;
-        }
+        //
+        // ── 为什么在这里硬编码，而不是从 BUILTINS 里筛 kind == "trae" ──
+        // 因为那个内置来源在 2026-12-04 已经被删掉了（用户裁决：永远导不进去的
+        // 卡片只是噪音）。如果继续从 BUILTINS 筛，筛出来永远是空集 → 这个自愈
+        // 函数直接 `return`，老用户配置里那条「加密库被当成 jsonl 目录」的脏
+        // 记录就**永远清不掉**，而它每次点「导入全部来源」都会拖慢一轮扫描。
+        //
+        // 教训：**清理逻辑不能依赖被清理对象的定义还活着**。要删一个东西时，
+        // 先找「靠它的存在才生效的代码」，把需要的常量抄过来。
+        const LEGACY_TRAE_ENCRYPTED: &[&str] = &[
+            "~/AppData/Roaming/Trae",
+            "~/AppData/Roaming/Trae CN",
+            "~/AppData/Roaming/Trae Solo",
+        ];
+        let unsupported: Vec<&str> = LEGACY_TRAE_ENCRYPTED.to_vec();
         let changed = super::import::update_sources(|sources, ignored| {
             let (keep, dropped): (Vec<String>, Vec<String>) = sources.iter().cloned().partition(|item| {
                 let head = item.split('|').next().unwrap_or_default();
@@ -537,12 +555,12 @@ fn heal_unsupported_sources_once() {
     });
 }
 
-/// 页面用的完整清册：13 个内置来源 + 自定义来源。
+/// 页面用的完整清册：12 个内置来源 + 自定义来源。
 ///
 /// ── 为什么自定义来源也要并进来 ──────────────────────────────
 /// 用户手填的路径（`D:/notes`）在清册里没有 id，但它确实是一个来源。分成两张
-/// 卡片会让页面出现「内置 4/13 已找到」+「自定义 1 个」两套口径，用户得自己
-/// 拼。并进来统一编号，标题才能诚实地说「4/13 个已找到」。
+/// 卡片会让页面出现「内置 4/12 已找到」+「自定义 1 个」两套口径，用户得自己
+/// 拼。并进来统一编号，标题才能诚实地说「4/12 个已找到」。
 pub fn view() -> Value {
     heal_unsupported_sources_once();
     let mut rows: Vec<Value> = Vec::new();
@@ -958,7 +976,7 @@ mod tests {
                 "jsonl" | "md" | "sqlite" | "sqlcipher" | "trae" | "antigravity" | "dsh"
             ));
         }
-        assert_eq!(BUILTINS.len(), 13, "内置来源数变了，页面网格与文案（12 家 / 13 家）要一起改");
+        assert_eq!(BUILTINS.len(), 12, "内置来源数变了，页面网格与文案（11 家 / 12 家）要一起改");
     }
 
     #[test]
