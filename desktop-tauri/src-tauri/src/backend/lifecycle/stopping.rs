@@ -36,6 +36,13 @@ pub(super) async fn coordinate(backend: Backend, guard: JobGuard) {
             // bootstrap能在关闭之后才安装定时器；等原闭包退场后只在这里补一次同步收尾。
             crate::server::core::auto_checkin::stop_global();
             crate::server::core::providers::claude_subscription::shutdown();
+            // 代理内核（mihomo sidecar）：它是独立子进程，父进程退出不会自动
+            // 带走（Windows 上尤其如此），留着会占住监听端口与 controller 端口，
+            // 下次启动还得靠 `runtime::cleanup_stale_kernel` 兜底。正常退出就该
+            // 在这里杀干净 —— 与 auto_checkin 同一位置：bootstrap 可能在关闭
+            // 之后才把内核拉起来，所以收尾必须放在这个「bootstrap 已退场」的
+            // 分支里，早于它执行会漏掉那次迟到的拉起。
+            crate::server::core::sub_kernel::shutdown();
             lock(&backend).lifecycle.hooks_complete = true;
         }
         if startup_done && bootstrap_done && cleanup_claimed && cleanup_done {

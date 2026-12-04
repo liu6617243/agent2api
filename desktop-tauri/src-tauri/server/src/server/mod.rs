@@ -412,8 +412,39 @@ impl ServerState {
         core::proxy_pool::install(db.clone());
         core::task_plugins::install(db.clone());
         core::proxy_settings::install(db.clone());
+        // 订阅存储（「订阅管理」维护的订阅链接）：同一个 `Db`（与 proxyPool
+        // 同一形态）。位置只要求早于任何一次 `/api/subscriptions*` 请求 ——
+        // 但下面的孤儿节点清理与自动拉起都会读它，所以必须排在它们之前。
+        core::subscriptions::install(db.clone());
         // 先装云同步设置；自动同步须等账号迁移完成后启动，不能上传半份启动状态。
         core::cloud_sync::install(db.clone());
+        // 订阅内核（mihomo sidecar）的命令 worker：单条队列串行消费内核操作
+        // （下载 / 重建配置 / 重启 / 停止），见 `core::sub_kernel` 的模块头。
+        // 起 worker 之前它会先把老布局的 `mihomo.exe` 搬进 `versions/<版本>/`
+        // 并清掉半截下载包 —— 必须赶在自动拉起内核之前，否则内核一跑起来，
+        // 运行中的 exe 就 rename 不动了（见 `spawn_worker` 的注释）。
+        core::sub_kernel::spawn_worker();
+        // 启动时清一次孤儿订阅节点：正常路径下内核同步会摘掉它们，但内核未安装 /
+        // 手动关闭期间删掉的订阅没有人来收（旧版本还可能因为缺这一步留下历史
+        // 遗留）。清理放在内核启动之前 —— 它不依赖内核，读到什么就按什么清。
+        // 读订阅失败时 `live_ids` 返回 Err，这里整段跳过（宁可留着也不误删）。
+        match core::subscriptions::live_ids() {
+            Ok(live) => match core::proxy_pool::prune_orphan_subscription_items(&live) {
+                Ok(changes) if changes > 0 => logging::console_line(
+                    "[Subscription]",
+                    &format!("已清理 {changes} 个不属于任何订阅的节点"),
+                ),
+                Ok(_) => {}
+                Err(error) => logging::console_line(
+                    "[Subscription]",
+                    &format!("清理孤儿订阅节点失败: {error}"),
+                ),
+            },
+            Err(error) => logging::console_line(
+                "[Subscription]",
+                &format!("跳过孤儿节点清理（{error}）"),
+            ),
+        }
         // 模型清单的持久化缓存：把**同一个 `Db`** 传进去（与配置 / 日志库 /
         // 账号库同一形态）。各家的远程清单在进程重启后由它读回，不再回落到
         // 内置清单（见 `core::providers::catalog_cache` 的模块头）。
@@ -496,6 +527,29 @@ impl ServerState {
         // 的其余部分（日志、模型目录、健康检查、配置页）不依赖账号，让它们继续
         // 可用比整体拒绝启动更有用 —— 用户能在界面上看到那条 ❌ 日志并处理磁盘问题。
         let store = AccountStore::with_db(db.clone());
+        // 账号存储句柄给订阅内核（lazy listeners：内核 runtime 读「哪些订阅节点
+        // 需要监听器」决定给谁开 —— 账号引用 ∪ 被「测试」钉住的节点，见
+        // `sub_kernel::runtime::listener_node_keys`）。AccountStore 是轻量 Arc
+        // 句柄，clone 与 ServerState 里那份同实例。
+        core::sub_kernel::install_store(Some(store.clone()));
+        // 内核已安装且有启用的订阅 → 自动拉起（清理上次运行遗留的进程后
+        // 重建配置）。**未安装时不自动下载**：二进制 ~20-40MB，下载必须有
+        // 用户的手势（界面上的「下载内核」按钮），启动时静默拉网不合适。
+        //
+        // 位置说明：老版本把这段放在 `store` 创建**之前**，于是自动拉起派发的
+        // 那个任务可能在 `install_store` 之前就跑到「分配监听器」那一步，此时
+        // 账号引用集合按空处理 —— 账号引用的节点一个都不开，用户看到的是
+        // 「内核起来了但账号走不通」。挪到 `install_store` 之后即可消除该竞态。
+        if core::subscriptions::should_autostart() {
+            let providers = core::subscriptions::enabled_provider_inputs();
+            crate::spawn_task(async move {
+                core::sub_kernel::request_restart(providers);
+            });
+            logging::console_line(
+                "[Subscription]",
+                "检测到已安装的代理内核与启用的订阅，后台自动拉起",
+            );
+        }
         // 插件家的登录回调要把账号落库，而那条链路拿不到 ServerState（它是
         // trait 方法，签名里只有一个插件不用的 &AccountStore）。装一个进程级
         // 句柄，见 `account_store::plugin_accounts::shared`。
