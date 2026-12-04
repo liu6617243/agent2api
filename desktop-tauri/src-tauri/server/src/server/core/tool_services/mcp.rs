@@ -474,6 +474,7 @@ mod body_limit_tests {
             state,
             source: RequestSource::default(),
             owner: String::new(),
+            agent: None,
         };
         (context, directory)
     }

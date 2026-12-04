@@ -383,7 +383,10 @@ function scanLiterals(files, types, enumBodies = new Map()) {
       // 返回类型 / 类型标注后面紧跟的 `{` 是函数体，不是结构体字面量。
       // `-> &AccountStore {` 这种中间带 `&` / 空格 / 泛型的返回类型，尾巴正则
       // 匹配不上（`$` 前面是 `>`），只认「本行里有 `->`」。
-      if (/(->|=|:)\s*$/.test(before)) continue
+      // ⚠ 这里**不能**把 `=` 算进来：`let ctx = McpRequestContext {` 是赋值构造，
+      //   前面以 `=` 结尾恰恰是最常见的字面量形态。2026-12-04 beta.3 的
+      //   `agent` 字段漏写就是被这条误拦，CI E0063 才报出来（本机预检全绿）。
+      if (/->\s*$/.test(before) || /:\s*$/.test(before)) continue
       if (mask.slice(mask.lastIndexOf('\n', hit.index) + 1, hit.index).includes('->')) continue
       // `impl Drop for LoginProfile {` / `impl<T> Trait for Foo<T> {`：
       // `for` 后面的类型是**被实现的对象**，紧跟的 `{` 是 impl 块，不是字面量。
@@ -393,11 +396,16 @@ function scanLiterals(files, types, enumBodies = new Map()) {
       // 改看**整行**：这一行里有 `impl`、有 `for`、且行内没有 `=` / `(` 之类
       // 说明它是在求值。
       const lineStart = mask.lastIndexOf('\n', hit.index) + 1
-      const lineHead = mask.slice(lineStart, hit.index)
+      // 截到 `{` 位置（hit 匹配的是 `Type {`，index 落在类型名开头）——截到
+      // hit.index 会把类型名切掉，只留下 `    let `，解构判据永远匹配不上。
+      const braceAt = hit.index + hit[0].length - 1
+      const lineHead = mask.slice(lineStart, braceAt)
       if (/\bimpl\b/.test(lineHead) && /\bfor\b/.test(lineHead)) continue
       // 解构模式 `let ImageExecution { operation, .. } = x;` —— 只取需要的字段，
-      // 天然不需要写全。判据：本行以 `let`（可带 `mut`）开头。
-      if (/^\s*let\b/.test(lineHead)) continue
+      // 天然不需要写全。判据：`let` 后面紧跟类型名和 `{`，中间没有 `=`。
+      // ⚠ 不能只看「本行以 let 开头」：`let ctx = McpRequestContext {` 是赋值构造，
+      //   同样以 let 开头，但这里必须查字段（2026-12-04 beta.3 的 E0063 漏报根因）。
+      if (/^\s*let\s+(?:mut\s+)?[A-Za-z_]\w*\s*$/.test(lineHead)) continue
       // 跨行写法：上一行以 `let X` 结尾，本行只有类型名。往上看一行。
       {
         const prevStart = mask.lastIndexOf('\n', lineStart - 1) + 1
@@ -409,7 +417,7 @@ function scanLiterals(files, types, enumBodies = new Map()) {
       if (owner) key = `${owner[1]}::${name}`
       const decl = types.get(key)
       if (!decl) continue
-      const open = hit.index + hit[0].length - 1
+      const open = braceAt
       if (decl.opens.has(open)) continue
       const close = matchBrace(mask, open)
       if (close === -1) continue
