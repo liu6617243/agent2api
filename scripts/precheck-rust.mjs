@@ -351,6 +351,18 @@ function scanDefinitions(files) {
 
 function scanLiterals(files, types, enumBodies = new Map()) {
   const problems = []
+  // ── 反向检查：定义有、字面量漏写（E0063）─────────────────────────
+  // 2026-12-04 踩过：`ClashSnapshot` 新增 `provider` 字段，`clash.rs` 里三处
+  // 构造都补了，但 `proxy_pool.rs` 测试模块里那个辅助函数漏了 —— 本机没有
+  // cargo，只能等 CI 报 `error[E0063]: missing field \`provider\`` 才知道。
+  //
+  // 为什么要单独做一遍：原来的检查只看「字面量写了定义里没有的字段」（E0560），
+  // 方向恰好相反。**新增字段**时最容易漏的恰恰是这两个方向里的另一个。
+  //
+  // 判据（宁漏不误）：字面量里出现 `..`（FRU 写法 `Foo { a, ..base }`）就跳过 ——
+  // 那本来就不需要写完所有字段。只在「类型只有一份定义」时才报，同名多定义
+  // （不同模块 / 函数内局部 struct）合并字段后无法判断缺的是哪个，直接放过。
+  const missing = []
   for (const file of files) {
     const src = readFileSync(file, 'utf8')
     const mask = maskCode(src)
@@ -368,8 +380,30 @@ function scanLiterals(files, types, enumBodies = new Map()) {
       const before = mask.slice(Math.max(0, hit.index - 60), hit.index)
       // 定义点本身、`impl X`、`for X` 之类都不是字面量
       if (/\b(struct|enum|impl|trait|union|type|dyn)\s*$/.test(before)) continue
-      // 返回类型 / 类型标注后面紧跟的 `{` 是函数体，不是结构体字面量
+      // 返回类型 / 类型标注后面紧跟的 `{` 是函数体，不是结构体字面量。
+      // `-> &AccountStore {` 这种中间带 `&` / 空格 / 泛型的返回类型，尾巴正则
+      // 匹配不上（`$` 前面是 `>`），只认「本行里有 `->`」。
       if (/(->|=|:)\s*$/.test(before)) continue
+      if (mask.slice(mask.lastIndexOf('\n', hit.index) + 1, hit.index).includes('->')) continue
+      // `impl Drop for LoginProfile {` / `impl<T> Trait for Foo<T> {`：
+      // `for` 后面的类型是**被实现的对象**，紧跟的 `{` 是 impl 块，不是字面量。
+      //
+      // 判据不能只看 `before` 的尾巴 —— 那只有 60 字符窗口，`for LoginProfile`
+      // 这种长名字会被截成 `for L`，尾巴正则永远匹配不上（2026-12-04 踩过）。
+      // 改看**整行**：这一行里有 `impl`、有 `for`、且行内没有 `=` / `(` 之类
+      // 说明它是在求值。
+      const lineStart = mask.lastIndexOf('\n', hit.index) + 1
+      const lineHead = mask.slice(lineStart, hit.index)
+      if (/\bimpl\b/.test(lineHead) && /\bfor\b/.test(lineHead)) continue
+      // 解构模式 `let ImageExecution { operation, .. } = x;` —— 只取需要的字段，
+      // 天然不需要写全。判据：本行以 `let`（可带 `mut`）开头。
+      if (/^\s*let\b/.test(lineHead)) continue
+      // 跨行写法：上一行以 `let X` 结尾，本行只有类型名。往上看一行。
+      {
+        const prevStart = mask.lastIndexOf('\n', lineStart - 1) + 1
+        const prevLine = mask.slice(prevStart, lineStart)
+        if (/^\s*let\b/.test(prevLine) && !/[;=]\s*$/.test(prevLine)) continue
+      }
       let key = name
       const owner = /([A-Za-z_]\w*)\s*::\s*$/.exec(before)
       if (owner) key = `${owner[1]}::${name}`
@@ -379,12 +413,19 @@ function scanLiterals(files, types, enumBodies = new Map()) {
       if (decl.opens.has(open)) continue
       const close = matchBrace(mask, open)
       if (close === -1) continue
+      const seenFields = new Set()
+      let hasRest = false
       for (const part of splitTopLevel(mask, open + 1, close)) {
         const text = part.text
-        if (/^\s*\.\./.test(text)) break
-        const ident = /^\s*([A-Za-z_]\w*)\s*:/.exec(text)
+        if (/^\s*\.\./.test(text)) { hasRest = true; break }
+        // 字段简写 `Foo { status, text }` 没有冒号 —— 上面那条 E0560 检查靠
+        // `/^\s*(\w+)\s*:/` 只认 `name: value` 形式是对的（简写写不出「未定义
+        // 字段」这种错，编译器会自己报未解析的变量），但**漏写检查**必须把
+        // 简写也算作「写了这个字段」，否则整仓 700 多处全是假错（2026-12-04）。
+        const ident = /^\s*([A-Za-z_]\w*)\s*(?::|$)/.exec(text)
         if (!ident) continue
-        if (!decl.fields.has(ident[1])) {
+        seenFields.add(ident[1])
+        if (/^\s*[A-Za-z_]\w*\s*:/.test(text) && !decl.fields.has(ident[1])) {
           problems.push({
             type: key,
             field: ident[1],
@@ -394,9 +435,23 @@ function scanLiterals(files, types, enumBodies = new Map()) {
           })
         }
       }
+      // 反向：定义里有、这里没写、且没有 `..` → E0063。
+      // `decl.opens.has(open)` 已在上面挡掉定义点本身；这里再挡同名多定义。
+      if (!hasRest && decl.files.size === 1) {
+        const absent = [...decl.fields].filter(field => !seenFields.has(field))
+        if (absent.length) {
+          missing.push({
+            type: key,
+            fields: absent,
+            definedIn: [...decl.files][0],
+            usedAt: file,
+            line: lineOf(hit.index),
+          })
+        }
+      }
     }
   }
-  return problems
+  return { problems, missing }
 }
 
 /// 检查「内联 mod 块（`mod tests { ... }`）里用 `super::X::`，但 X 是**文件模块的兄弟**」这类路径错误。
@@ -890,7 +945,7 @@ if (!files.length) {
   process.exit(1)
 }
 const { types, enumBodies } = scanDefinitions(files)
-const problems = scanLiterals(files, types, enumBodies)
+const { problems, missing } = scanLiterals(files, types, enumBodies)
 const pathProblems = scanModPaths(files)
 const byteProblems = scanByteStrings(files)
 const delimiterProblems = scanDelimiters(files)
@@ -900,6 +955,7 @@ const rel = file => path.relative(root, file).split(path.sep).join('/')
 
 if (
   !problems.length &&
+  !missing.length &&
   !pathProblems.length &&
   !byteProblems.length &&
   !delimiterProblems.length &&
@@ -907,7 +963,7 @@ if (
   !discardProblems.length
 ) {
   console.log(
-    `precheck:rust OK — ${files.length} 个文件 / ${types.size} 个类型定义，结构体字面量字段、mod 路径、括号平衡、重复函数、块尾 match 都没问题。`,
+    `precheck:rust OK — ${files.length} 个文件 / ${types.size} 个类型定义，结构体字面量字段（多写与漏写）、mod 路径、括号平衡、重复函数、块尾 match 都没问题。`,
   )
   process.exit(0)
 }
@@ -974,6 +1030,22 @@ if (discardProblems.length) {
 if (problems.length) {
   console.error(`\nprecheck:rust 失败：${problems.length} 处字面量字段与结构体定义不一致。`)
   console.error('这会在 CI 里以 E0560 编译失败 —— 先把结构体定义补上，或删掉字面量里的多余字段。')
+}
+for (const item of missing) {
+  console.error(
+    `✗ ${rel(item.usedAt)}:${item.line} — ${item.type} 漏写字段 ${item.fields.map(f => '`' + f + '`').join('、')}` +
+      `（定义：${rel(item.definedIn)}）`,
+  )
+}
+if (missing.length) {
+  console.error(`\nprecheck:rust 失败：${missing.length} 处字面量漏写结构体字段。`)
+  console.error(
+    '这会在 CI 里以 E0063（missing field in initializer）编译失败 —— ' +
+      '给结构体加字段之后，所有**不用 `..` 的**构造点都得跟着补。',
+  )
+  console.error(
+    '本机没有 cargo，这一类错以前只能等 CI 报；注意 `#[cfg(test)]` 里的辅助构造函数同样要补。',
+  )
 }
 if (pathProblems.length) {
   console.error(`\nprecheck:rust 失败：${pathProblems.length} 处 mod 路径解析不了。`)

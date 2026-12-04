@@ -959,6 +959,9 @@ mod tests {
     fn clash_snapshot(available: bool, mixed_port: Option<u16>, listeners: Vec<ClashListener>) -> ClashSnapshot {
         ClashSnapshot {
             available,
+            // 测试快照固定按 EasyClash 喂（这些用例验的是端口/uid 语义，
+            // 与客户端是谁无关）；文案断言因此念「EasyClash」。
+            provider: available.then_some(crate::server::core::clash::ClashProvider::EasyClash),
             dir: available.then(|| "/tmp/easyclash".to_string()),
             mixed_port,
             socks_port: None,
