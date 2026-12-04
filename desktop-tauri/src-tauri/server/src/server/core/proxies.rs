@@ -182,7 +182,19 @@ pub fn normalize_account_proxy(input: &Value) -> Result<Option<Value>, ProxyConf
     }
 
     if source == "subscription" {
-        return Err(ProxyConfigError::new(crate::server::core::proxy_pool::RETIRED_HINT));
+        // 订阅节点：账号只存节点定位信息 `{providerId, node}`，不存端口 ——
+        // 端口是内核分配的本机监听端口，由 `proxy_pool::resolve_item` 在解析时
+        // 从池条目里取（池条目由内核同步维护），这里只做形状校验。
+        let provider_id = clean_string(object.get("providerId"), MAX_LABEL_LENGTH);
+        let node = clean_string(object.get("node"), MAX_LABEL_LENGTH);
+        if provider_id.is_empty() || node.is_empty() {
+            return Err(ProxyConfigError::new("缺少订阅节点信息（providerId / node）"));
+        }
+        return Ok(Some(json!({
+            "source": "subscription",
+            "providerId": provider_id,
+            "node": node,
+        })));
     }
     if source == "clash" {
         let listener_uid = clean_string(object.get("listenerUid"), MAX_LABEL_LENGTH);
@@ -517,12 +529,21 @@ pub fn resolve_account_proxy(config: Option<&Value>) -> Option<ProxyResolution> 
             },
         }));
     }
+    if source == "subscription" {
+        // 账号直接引用订阅节点（不经代理池）：按 `{providerId, node}` 到池里找
+        // 镜像条目，端口由内核分配。条目不存在时报「未分配」而不是「来源不支持」。
+        let provider_id = object.get("providerId").and_then(Value::as_str).unwrap_or("");
+        let node = object.get("node").and_then(Value::as_str).unwrap_or("");
+        let Some(item) = crate::server::core::proxy_pool::find_subscription_node(provider_id, node)
+        else {
+            return Some(ProxyResolution::Failed(format!(
+                "订阅节点「{node}」尚未同步到代理池（请到「网络代理」页同步，或检查订阅是否仍包含该节点）"
+            )));
+        };
+        return crate::server::core::proxy_pool::resolve_item(&item);
+    }
     if source != "clash" {
-        return Some(ProxyResolution::Failed(if source == "subscription" {
-            crate::server::core::proxy_pool::RETIRED_HINT.to_string()
-        } else {
-            format!("不支持的代理来源: {source}")
-        }));
+        return Some(ProxyResolution::Failed(format!("不支持的代理来源: {source}")));
     }
 
     let snapshot = crate::server::core::clash::clash_snapshot();

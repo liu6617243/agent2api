@@ -175,6 +175,9 @@ pub mod protocol;
 // 连接内补齐 `previous_response_id`，见该文件模块头
 pub mod responses_ws;
 pub mod proxies;
+// 订阅与代理内核（`/api/subscriptions*`）：机场订阅 → 内核本地监听器，
+// 见该文件模块头的接口契约
+pub mod subscriptions;
 pub mod qoder_umid;
 pub mod queue_api;
 // 会话图片压缩设置（GET/PUT /api/image-compress）：开关 + 长边 / 质量 / 阈值三项，

@@ -69,6 +69,24 @@ pub const KEY_DEBUG_DIR: &str = "debugDir";
 /// `resolve_account_proxy`），这里只存取。
 pub const KEY_UPDATE_PROXY: &str = "updateProxy";
 
+/// 代理内核的存放目录（config.json 键，缺省 = `{config_dir}/proxy-kernel`）。
+///
+/// 与 `KEY_LOG_DIR` 同形（存原始字符串，读时要求绝对路径），区别是**它有一个
+/// 活着的写入口**（内核下载弹窗里选目录）—— 内核是 20~40MB 的二进制加 provider
+/// 缓存，没必要占系统盘，允许放到别的盘上。
+pub const KEY_KERNEL_DIR: &str = "kernelDir";
+
+/// 代理内核的下载出网线路（config.json 键，缺省 = 默认链）。
+///
+/// 与 `KEY_UPDATE_PROXY` 同一形状、同一解析路径，但是**另一个键**：下载内核与
+/// 软件更新各走各的线路，互不覆盖。下载内核常常需要与更新不同的出口（内核对
+/// GitHub Release 的连通性要求更高）。
+///
+/// ⚠️ 与更新那条的口径差异：更新选中的出口失效时会**静默回落**（更新不是关键
+/// 路径），但内核下载必须**直接报错** —— 用户在这个弹窗里专门选了一条线路，
+/// 悄悄改走直连会把「下载失败：连不上 GitHub」这条信息引向错误的方向。
+pub const KEY_KERNEL_PROXY: &str = "kernelProxy";
+
 /// 「关注 beta 版更新」开关（config.json 键，缺省关）。
 ///
 /// 与 `updateStable` 共同筛选 Release，当前安装版本不改变关注范围。

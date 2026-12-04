@@ -151,6 +151,9 @@ pub mod routing;
 pub(crate) mod routing_groups;
 pub mod routing_order;
 pub mod routing_scope;
+pub mod sub_kernel;
+#[path = "subscriptions.rs"]
+pub mod subscriptions;
 pub(crate) mod runtime_capacity;
 pub mod sanitize;
 pub mod scheduled_tasks;

@@ -290,6 +290,17 @@ pub struct RuntimeConfig {
     update_proxy: Option<Value>,
     /// 正式版与 beta 的关注策略；与当前安装版本无关。
     update_channels: UpdateChannels,
+    /// 代理内核的存放目录（`kernelDir`：None = 用默认 `{config_dir}/proxy-kernel`）。
+    ///
+    /// 与 `log_dir` 同形（存原始字符串，解析时要求绝对路径），区别是**它有一个
+    /// 活着的写入口**（内核下载弹窗选目录）—— 数据目录那几个键的写入口随迁移
+    /// 一起退役了，这个键则要长期可改（内核可以放到别的盘上）。
+    kernel_dir: Option<String>,
+    /// 代理内核的下载出网线路（`kernelProxy`：None = 默认链）。
+    ///
+    /// 与 `update_proxy` 同一形状、同一解析路径，只是**另一个键**：下载内核与
+    /// 软件更新各走各的线路，互不覆盖（理由见 `KEY_KERNEL_PROXY` 的说明）。
+    kernel_proxy: Option<Value>,
     /// 磁盘上那份 JSON 对象（含未知字段），写盘时的全量底稿
     raw: Map<String, Value>,
 }
@@ -708,6 +719,13 @@ fn build(raw: Map<String, Value>) -> RuntimeConfig {
             .filter(|value| !value.is_null())
             .cloned(),
         update_channels: UpdateChannels::from_raw(&raw),
+        // 内核存放目录：空串 / 相对路径在**读**的时候才判（见 `kernel_dir`）
+        kernel_dir: string_field(&raw, KEY_KERNEL_DIR),
+        // 内核下载线路：null / 缺省都不进字段（None = 默认链）
+        kernel_proxy: raw
+            .get(KEY_KERNEL_PROXY)
+            .filter(|value| !value.is_null())
+            .cloned(),
         raw,
     }
 }
@@ -2298,6 +2316,79 @@ pub fn set_update_proxy(proxy: Option<Value>) -> bool {
                 // 配置里不留没意义的空值（读侧也按缺省 = 直连处理）
                 config.raw.remove(KEY_UPDATE_PROXY);
                 config.update_proxy = None;
+            }
+        }
+    })
+}
+
+// ─── 代理内核：存放目录与下载线路（kernelDir / kernelProxy）──────
+
+/// 内核存放目录的**原始配置值**（未设置 / 空串给 None）。
+///
+/// 解析（要求绝对路径、否则回落默认目录）在 `core::sub_kernel::kernel_dir`：
+/// 那里才是「内核目录到底在哪」的唯一答案，本函数只把用户填的东西原样交出去
+/// —— 两处各解析一遍就会有两套口径。
+pub fn kernel_dir_raw() -> Option<String> {
+    if let Ok(guard) = CONFIG.read() {
+        if let Some(config) = guard.as_ref() {
+            return config.kernel_dir.clone();
+        }
+    }
+    None
+}
+
+/// 写入内核存放目录（None = 恢复默认目录，连键一起删）。
+///
+/// 值由调用方先判（`api::subscriptions` 要求绝对路径）—— 与
+/// `set_update_proxy` 同一取向：写侧拦「明显写错」，读侧再兜一次底
+/// （手改库写进相对路径时回落默认目录，而不是让内核装到某个相对路径上）。
+pub fn set_kernel_dir(dir: Option<String>) -> bool {
+    update(move |config| {
+        let cleaned = dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string);
+        match cleaned {
+            Some(value) => {
+                config.raw.insert(KEY_KERNEL_DIR.to_string(), Value::String(value.clone()));
+                config.kernel_dir = Some(value);
+            }
+            None => {
+                config.raw.remove(KEY_KERNEL_DIR);
+                config.kernel_dir = None;
+            }
+        }
+    })
+}
+
+/// 只取内核下载线路的轻量读取（**不克隆整份 raw**，与 `update_proxy` 同形）。
+/// 未初始化时给 None（默认链）。
+pub fn kernel_proxy() -> Option<Value> {
+    if let Ok(guard) = CONFIG.read() {
+        if let Some(config) = guard.as_ref() {
+            return config.kernel_proxy.clone();
+        }
+    }
+    None
+}
+
+/// 写入内核下载线路（None = 默认链：直连失败借 Clash 混合端口重试一次）。
+///
+/// 值由调用方先归一（`api::subscriptions` 走 `normalize_account_proxy`）。
+/// 解析失败（选中的出口后来被删 / 被禁）**由下载侧直接报错**，不像更新那样
+/// 悄悄回落 —— 用户在这个弹窗里专门选了一条线路，静默改走直连会让
+/// 「下载失败：无法连接 GitHub」这条信息把人引向错误的方向。
+pub fn set_kernel_proxy(proxy: Option<Value>) -> bool {
+    update(move |config| {
+        match proxy.clone() {
+            Some(value) => {
+                config.raw.insert(KEY_KERNEL_PROXY.to_string(), value);
+                config.kernel_proxy = proxy.clone();
+            }
+            None => {
+                config.raw.remove(KEY_KERNEL_PROXY);
+                config.kernel_proxy = None;
             }
         }
     })
