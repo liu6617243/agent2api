@@ -221,11 +221,18 @@ pub async fn pool_remove(state: &ServerState, body: &Bytes) -> Response {
         .unwrap_or(false);
     // 订阅节点 = 本地隐藏：删本机池条目并留下墓碑（下次同步不再重建），
     // 订阅内容与内核配置一概不动。孤儿节点走原来那条清理路径（它不会
-    // 再被同步，留墓碑也没意义）。Clash 镜像仍然只能关启用、不能删。
+    // 再被同步，留墓碑也没意义）。
+    //
+    // Clash 镜像同样走「本地隐藏」（2026-12-05）：删的只是本机列表里的显示，
+    // 客户端里的监听器、名称、端口都不动，墓碑按 listenerUid 落盘防重建。
     let subscription = target
         .is_some_and(|item| item.get("source").and_then(Value::as_str) == Some("subscription"));
+    let clash = target
+        .is_some_and(|item| item.get("source").and_then(Value::as_str) == Some("clash"));
     let result = if subscription && !orphan {
         proxy_pool::hide_subscription(id)
+    } else if clash {
+        proxy_pool::hide_clash(id)
     } else if orphan {
         proxy_pool::remove_subscription_orphan(id)
     } else {
@@ -262,12 +269,15 @@ pub async fn pool_remove(state: &ServerState, body: &Bytes) -> Response {
 /// 恢复本地隐藏的订阅节点：清墓碑 + 请求一次内核重建（重建完成时会把
 /// 节点重新镜像进池）。内核没装时也不报错——墓碑已清，下次同步自然回来。
 pub async fn pool_restore_hidden(state: &ServerState) -> Response {
-    match proxy_pool::restore_hidden_subscriptions() {
+    match proxy_pool::restore_hidden_items() {
         Ok(restored) => {
             if restored > 0 {
+                // 订阅节点靠内核重启重新镜像
                 crate::server::core::sub_kernel::request_restart(
                     crate::server::core::subscriptions::enabled_provider_inputs(),
                 );
+                // Clash 条目靠再同步一次回来（墓碑刚清，用 force 取最新快照）
+                let _ = proxy_pool::sync_clash(true);
             }
             let mut data = pool_payload(state);
             data["restored"] = json!(restored);

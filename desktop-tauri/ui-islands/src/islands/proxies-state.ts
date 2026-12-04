@@ -188,8 +188,15 @@ export function itemName(item: ProxyPoolItem | null | undefined): string {
   return String(item?.name || item?.id || '')
 }
 
+/**
+ * 能不能从本页移除。
+ *
+ * 2026-12-05 起三种来源都能移除：manual 真删，Clash / 订阅只删本地显示
+ * （后端写墓碑，同步不再重建）。所以直接看后端给的 `deletable`；
+ * 字段缺失时也不再用来源当闸门（后端才是唯一裁判，前端不该自作主张禁用）。
+ */
 export function canRemoveItem(item: ProxyPoolItem): boolean {
-  return typeof item.deletable === 'boolean' ? item.deletable : item.source !== 'clash'
+  return typeof item.deletable === 'boolean' ? item.deletable : true
 }
 
 /* ─── 三种来源的只读语义 ─────────────────────── */
@@ -281,7 +288,7 @@ export function isWritablePoolItem(item: ProxyPoolItem): boolean {
  * Verge 的机器上，说明里会写「来自 EasyClash 同步」，跟页头按钮说的名字打架。
  */
 export function clashReadonlyHint(provider: string): string {
-  return t('来自 {provider} 同步（名称、端口跟随 {provider}），请到 {provider} 中修改；启用可在本页关闭',
+  return t('来自 {provider} 同步（名称、端口跟随 {provider}），请到 {provider} 中修改；本页可启停、测试，也能从本地列表移除',
     { provider })
 }
 
@@ -355,6 +362,13 @@ type PoolState = {
   batchBusy: boolean
   /** 批量测试的进度 `{done, total}`；null = 没在跑 */
   batchProgress: { done: number; total: number } | null
+  /**
+   * 在跑的批量操作种类：`test` = 测试（一键 / 批量），`remove` = 删除。
+   *
+   * 两种操作共用 `batchBusy` / `batchProgress`（互斥执行），但按钮文案要分开 ——
+   * 没有这个字段时，「批量删除」跑到一半会让「一键测速」按钮显示「测速中 3/12」。
+   */
+  batchKind: 'test' | 'remove' | null
   /** 本地隐藏的订阅节点数（页头「恢复隐藏」按钮） */
   hiddenCount: number
   /** 勾选的条目 id（只作用于当前勾选，不随列表刷新自动增减 —— 消失的会被剔除） */
@@ -370,6 +384,7 @@ let state: PoolState = {
   pending: new Set<string>(),
   batchBusy: false,
   batchProgress: null,
+  batchKind: null,
   hiddenCount: 0,
   selected: new Set<string>(),
 }
@@ -499,9 +514,9 @@ export async function restoreHidden(): Promise<void> {
     const data = await bridge.restoreHiddenSubscriptionNodes()
     if (!data || !Array.isArray(data.items)) throw new Error(t('代理列表响应异常'))
     accept(data)
-    toast(t('已恢复 {n} 个隐藏节点（内核同步完成后会重新出现）', {
-      n: data.restored ?? 0,
-    }), 'ok')
+      toast(t('已恢复 {n} 个隐藏节点（同步完成后会重新出现）', {
+        n: data.restored ?? 0,
+      }), 'ok')
   } catch (error) {
     toast(t('恢复失败：{reason}', { reason: errorMessage(error) }), 'err')
   }
@@ -714,7 +729,7 @@ async function runBatchTest(targets: ProxyPoolItem[], summaryKey: 'batch' | 'all
   if (state.batchBusy || state.testing) return
   if (!targets.length) return
   const total = targets.length
-  patch({ batchBusy: true, batchProgress: { done: 0, total } })
+  patch({ batchBusy: true, batchProgress: { done: 0, total }, batchKind: 'test' })
   let done = 0
   let ok = 0
   let failed = 0
@@ -743,7 +758,7 @@ async function runBatchTest(targets: ProxyPoolItem[], summaryKey: 'batch' | 'all
     }
   }
   await Promise.all(Array.from({ length: Math.min(TEST_CONCURRENCY, total) }, worker))
-  patch({ testing: null, batchBusy: false, batchProgress: null })
+  patch({ testing: null, batchBusy: false, batchProgress: null, batchKind: null })
   const summary = failed
     ? t('批量测试完成：{ok} 个可用、{failed} 个失败（共 {total} 个）', { ok, failed, total })
     : t('批量测试完成：{ok} 个可用（共 {total} 个）', { ok, total })
@@ -765,13 +780,18 @@ export async function testAll(ids: readonly string[]): Promise<void> {
   await runBatchTest(ids.map(id => byId.get(id)).filter((item): item is ProxyPoolItem => Boolean(item)), 'all')
 }
 
-export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: number } | null {
+/**
+ * 按**给定条目**准备批量删除：过滤出可删的（Clash 同步的跳过），返回跳过数。
+ *
+ * 抽出来是为了让「批量删除（勾选）」与「清理失败节点（不勾选）」共用同一条
+ * 删除链路 —— 判据在视图侧（`stateOf`），这里只负责可删性与互斥。
+ */
+export function prepareRemoveItems(picked: ProxyPoolItem[]): { deletable: ProxyPoolItem[]; skipped: number } | null {
   const bridge = wb().workbuddyDesktop
   if (typeof bridge?.removeProxyPoolItem !== 'function') return null
   // 与批量测试互斥（一条在测时删它，测试结果回来会报「条目不存在」）；
   // 行内启停 / 单条测试同理 —— 视图侧按钮也按同一组条件禁用
   if (state.batchBusy || state.testing) return null
-  const picked = items().filter(item => state.selected.has(item.id))
   const deletable = picked.filter(canRemoveItem)
   const skipped = picked.length - deletable.length
   if (!deletable.length) {
@@ -779,6 +799,10 @@ export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: num
     return null
   }
   return { deletable, skipped }
+}
+
+export function prepareBatchRemove(): { deletable: ProxyPoolItem[]; skipped: number } | null {
+  return prepareRemoveItems(items().filter(item => state.selected.has(item.id)))
 }
 
 export async function executeBatchRemove(
@@ -789,7 +813,7 @@ export async function executeBatchRemove(
   const bridge = wb().workbuddyDesktop
   if (typeof bridge?.removeProxyPoolItem !== 'function') return
   if (state.batchBusy || state.testing || !deletable.length) return
-  patch({ batchBusy: true, batchProgress: { done: 0, total: deletable.length } })
+  patch({ batchBusy: true, batchProgress: { done: 0, total: deletable.length }, batchKind: 'remove' })
   let done = 0
   let failed = 0
   let firstError = ''
@@ -810,7 +834,7 @@ export async function executeBatchRemove(
       if (!firstError) firstError = errorMessage(error)
     }
   }
-  patch({ batchBusy: false, batchProgress: null })
+  patch({ batchBusy: false, batchProgress: null, batchKind: null })
   const parts = [t('已删除 {n} 个代理', { n: done })]
   if (updateProxyReset) parts.push(t('更新出网线路已恢复为默认线路'))
   if (skipped) parts.push(t('跳过 {n} 个（同步只读条目）', { n: skipped }))

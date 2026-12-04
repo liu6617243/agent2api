@@ -44,8 +44,14 @@ pub const KV_KEY: &str = "proxyPool";
 /// 这样订阅侧和内核配置一概不动，真正做到「只删本地」。
 pub const HIDDEN_KV_KEY: &str = "proxyPoolHidden";
 
-const CLASH_READONLY_HINT: &str = "该代理来自客户端同步，请到客户端中修改名称或端口；本页可启停和测试";
-const CLASH_SYNCING_REMOVE_HINT: &str = "该代理正在与客户端同步，不能删除（请到客户端里删；也可在本页关闭启用）";
+/// Clash 镜像的墓碑键（与订阅分开存，键形态不同不必硬塞进同一张表）。
+///
+/// 2026-12-05 起 Clash 条目也能从本机池里删掉：删的同样只是**本地显示**，
+/// `{服务端}` 里的监听器、名称、端口一律不动；下次同步按 `listenerUid` 命中
+/// 墓碑就不再重建。
+pub const CLASH_HIDDEN_KV_KEY: &str = "proxyPoolHiddenClash";
+
+const CLASH_READONLY_HINT: &str = "该代理来自客户端同步，请到客户端中修改名称或端口；本页可启停、测试、从本地列表移除";
 const SUBSCRIPTION_READONLY_HINT: &str = "该代理来自订阅节点镜像，请到「订阅管理」操作；本页可启停和测试";
 const SUBSCRIPTION_SYNCING_REMOVE_HINT: &str = "该代理正在与订阅同步，不能删除（请在「订阅管理」里删订阅或节点；也可在本页关闭启用）";
 
@@ -90,12 +96,13 @@ fn hidden_key(provider_id: &str, node: &str) -> String {
     format!("{provider_id}::{node}")
 }
 
-fn read_hidden() -> std::collections::HashSet<String> {
+/// 读一张墓碑表。订阅与 Clash 两张表形态相同（`{"keys":[...]}`），只是键名不同。
+fn read_hidden_keys(key: &str) -> std::collections::HashSet<String> {
     let Some(db) = DB.get().and_then(Option::as_ref) else {
         return std::collections::HashSet::new();
     };
     db.with(|conn| {
-        conn.query_row("SELECT value FROM kv WHERE key = ?1", [HIDDEN_KV_KEY], |row| {
+        conn.query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
             row.get::<_, String>(0)
         })
         .ok()
@@ -111,27 +118,47 @@ fn read_hidden() -> std::collections::HashSet<String> {
     .unwrap_or_default()
 }
 
-fn write_hidden(keys: &std::collections::HashSet<String>) -> Result<(), String> {
+fn write_hidden_keys(
+    key: &str,
+    keys: &std::collections::HashSet<String>,
+    label: &str,
+) -> Result<(), String> {
     let db = database()?;
     let mut sorted: Vec<&String> = keys.iter().collect();
     sorted.sort();
     let text = serde_json::to_string(&json!({ "keys": sorted }))
-        .map_err(|error| format!("编码隐藏节点失败: {error}"))?;
+        .map_err(|error| format!("编码{label}失败: {error}"))?;
     db.with(|conn| {
         conn.execute(
             "INSERT INTO kv (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![HIDDEN_KV_KEY, text],
+            rusqlite::params![key, text],
         )
         .map(|_| ())
-        .map_err(|error| format!("保存隐藏节点失败: {error}"))
+        .map_err(|error| format!("保存{label}失败: {error}"))
     })
     .ok_or_else(|| "代理池数据库不可用".to_string())?
 }
 
-/// 本地隐藏节点数（页头「恢复隐藏」按钮用）。
+fn read_hidden() -> std::collections::HashSet<String> {
+    read_hidden_keys(HIDDEN_KV_KEY)
+}
+
+fn write_hidden(keys: &std::collections::HashSet<String>) -> Result<(), String> {
+    write_hidden_keys(HIDDEN_KV_KEY, keys, "隐藏节点")
+}
+
+fn read_hidden_clash() -> std::collections::HashSet<String> {
+    read_hidden_keys(CLASH_HIDDEN_KV_KEY)
+}
+
+fn write_hidden_clash(keys: &std::collections::HashSet<String>) -> Result<(), String> {
+    write_hidden_keys(CLASH_HIDDEN_KV_KEY, keys, "隐藏的客户端条目")
+}
+
+/// 本地隐藏节点数（页头「恢复隐藏」按钮用；订阅与 Clash 都算）。
 pub fn hidden_count() -> usize {
-    read_hidden().len()
+    read_hidden().len() + read_hidden_clash().len()
 }
 
 /// 从本页移除一条订阅镜像：**不动订阅内容与内核配置**。
@@ -177,15 +204,71 @@ pub fn hide_subscription(id: &str) -> Result<String, String> {
     Ok(name)
 }
 
-/// 清空墓碑，让隐藏过的订阅节点在下次内核同步时回到池里。
-pub fn restore_hidden_subscriptions() -> Result<usize, String> {
+/// 从本页移除一条 Clash 镜像：**不动客户端里的监听器**。
+///
+/// 与 `hide_subscription` 同一套「只删本地」语义：先写墓碑（按 `listenerUid`）
+/// 再删条目，下次同步命中墓碑就不再重建。客户端侧的名称、端口、启用状态一概不动。
+///
+/// 客户端里**已经不存在**这个 listener 的残留条目（`contains_listener` 为假）直接
+/// 物理删除 —— 它不会再被同步，留墓碑只会让「恢复隐藏」永远挂着一个点了也不出现
+/// 的读数。客户端没开时无法判断，一律保守写墓碑（见下方分支说明）。
+pub fn hide_clash(id: &str) -> Result<String, String> {
+    let snapshot = crate::server::core::clash::clash_snapshot_with(true);
     let _guard = mutation_lock();
-    let count = read_hidden().len();
+    let mut items = read_items();
+    let Some(index) = items
+        .iter()
+        .position(|item| item.get("id").and_then(Value::as_str) == Some(id))
+    else {
+        return Err(format!("代理「{id}」不存在"));
+    };
+    if !is_clash(&items[index]) {
+        return Err("这条不是客户端同步来的条目".to_string());
+    }
+    let uid = text_of(&items[index], "listenerUid");
+    // 三种情形：
+    //   · 客户端开着、listener 还在  → 必须写墓碑，否则下次同步立刻重建；
+    //   · 客户端开着、listener 已经没了 → 不会再被同步，直接物理删（留墓碑只会
+    //     让「恢复隐藏」挂一个永远点不出来的读数）；
+    //   · 客户端没开（快照不可用）→ **无法判断**，保守写墓碑：宁可多重启一次，
+    //     也不能让用户看到「删了又回来」。
+    let should_tombstone = if snapshot.available {
+        snapshot.contains_listener(&uid)
+    } else {
+        true
+    };
+    if should_tombstone && !uid.is_empty() {
+        let mut hidden = read_hidden_clash();
+        hidden.insert(uid);
+        write_hidden_clash(&hidden)?;
+    }
+    let removed = items.remove(index);
+    write_items(&items)?;
+    let name = text_of(&removed, "name");
+    logging::log(
+        "[Proxies]",
+        &format!("🗑️ 从本地列表移除客户端条目「{name}」（客户端监听器未改动）"),
+    );
+    Ok(name)
+}
+
+/// 清空两张墓碑表，让隐藏过的条目重新回到池里。
+///
+/// 订阅节点靠内核重启重新镜像，Clash 条目靠调用方再同步一次（见 api 层）。
+pub fn restore_hidden_items() -> Result<usize, String> {
+    let _guard = mutation_lock();
+    let subscriptions = read_hidden().len();
+    let clash = read_hidden_clash().len();
+    let count = subscriptions + clash;
     if count == 0 {
         return Ok(0);
     }
     write_hidden(&std::collections::HashSet::new())?;
-    logging::log("[Proxies]", &format!("♻️ 已恢复 {count} 个本地隐藏的订阅节点"));
+    write_hidden_clash(&std::collections::HashSet::new())?;
+    logging::log(
+        "[Proxies]",
+        &format!("♻️ 已恢复 {subscriptions} 个本地隐藏的订阅节点、{clash} 个客户端同步条目"),
+    );
     Ok(count)
 }
 
@@ -425,16 +508,14 @@ fn resolve_entry(
     }
 }
 
-fn is_deletable_with(
-    item: &Value,
-    snapshot: &crate::server::core::clash::ClashSnapshot,
-) -> bool {
-    !is_clash(item) || !snapshot.contains_listener(&text_of(item, "listenerUid"))
-}
-
+/// 组装给前端的条目形状。
+///
+/// `_snapshot` 保留在签名里：以前用它判断「客户端里还在不在」来决定能否删除，
+/// 2026-12-05 起三种来源都能从本机列表移除（manual 真删，Clash / 订阅写墓碑），
+/// 判定不再需要快照 —— 留参数是为了不动所有调用处，也方便将来按来源加限制。
 fn describe_item_with(
     item: &Value,
-    snapshot: &crate::server::core::clash::ClashSnapshot,
+    _snapshot: &crate::server::core::clash::ClashSnapshot,
 ) -> Value {
     let (resolved, resolve_error) = match resolve_item(item) {
         Some(ProxyResolution::Resolved(proxy)) => (
@@ -454,7 +535,9 @@ fn describe_item_with(
         "enabled": is_enabled(item),
         "sourceEnabled": !matches!(item.get("enabled"), Some(Value::Bool(false))),
         "localDisabled": matches!(item.get("localDisabled"), Some(Value::Bool(true))),
-        "deletable": is_deletable_with(item, snapshot),
+        // 三种来源都能从本页移除：manual 真删；Clash / 订阅只删本地显示
+        //（写墓碑，下次同步不再重建）。能不能删不再取决于来源。
+        "deletable": true,
         "listenerUid": text_of(item, "listenerUid"),
         // subscription 的引用信息（前端标注节点属于哪条订阅 + 同步时定位条目）
         "providerId": text_of(item, "providerId"),
@@ -589,23 +672,13 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
     Ok(EnabledChange { name, enabled, source })
 }
 
-fn removable_index_with(
-    items: &[Value],
-    id: &str,
-    snapshot: &crate::server::core::clash::ClashSnapshot,
-) -> Result<usize, String> {
-    let index = supported_index(items, id)?;
-    if is_clash(&items[index]) && !is_deletable_with(&items[index], snapshot) {
-        return Err(CLASH_SYNCING_REMOVE_HINT.to_string());
-    }
-    Ok(index)
-}
-
 pub fn remove(id: &str) -> Result<String, String> {
-    let snapshot = crate::server::core::clash::clash_snapshot_with(true);
     let _guard = mutation_lock();
     let mut items = read_items();
-    let index = removable_index_with(&items, id, &snapshot)?;
+    // 走到这里的只有 manual 条目与孤儿订阅节点：Clash 与正常订阅节点在
+    // `api::proxies::pool_remove` 就分流到 `hide_clash` / `hide_subscription`
+    //（只删本地显示 + 墓碑），不会落到物理删除。
+    let index = supported_index(&items, id)?;
     let removed = items.remove(index);
     write_items(&items)?;
     let name = text_of(&removed, "name");
@@ -627,10 +700,31 @@ pub fn sync_clash(force: bool) -> ClashSyncReport {
                 crate::server::core::clash::CLASH_UNAVAILABLE.to_string())),
         };
     }
-    let mut targets = Vec::new();
     // 在 `snapshot.listeners` 被消费之前取客户端名（`&'static str`，不延长借用）。
     let provider = snapshot.provider_label();
-    if snapshot.mixed_port.is_some() {
+    let mixed = snapshot.mixed_port.is_some();
+    // 本次客户端清单的 uid 集合：既用来清理「客户端里已没有」的孤儿墓碑，
+    // 也用来判断哪些条目该跳过。
+    let mut client_uids = std::collections::HashSet::new();
+    if mixed {
+        client_uids.insert(crate::server::core::clash::CLASH_MIXED_UID.to_string());
+    }
+    for listener in &snapshot.listeners {
+        client_uids.insert(listener.uid.clone());
+    }
+    let _guard = mutation_lock();
+    // 客户端里已经不存在的条目，墓碑没有意义（恢复也回不来）：顺手清掉，
+    // 免得「恢复隐藏节点（n）」的读数永远挂着一个点不出来的数字。
+    let mut hidden = read_hidden_clash();
+    let hidden_before = hidden.len();
+    hidden.retain(|uid| client_uids.contains(uid));
+    if hidden.len() != hidden_before {
+        if let Err(error) = write_hidden_clash(&hidden) {
+            return ClashSyncReport { changes: 0, error: Some(error) };
+        }
+    }
+    let mut targets = Vec::new();
+    if mixed && !hidden.contains(crate::server::core::clash::CLASH_MIXED_UID) {
         targets.push((
             crate::server::core::clash::CLASH_MIXED_UID.to_string(),
             crate::server::core::clash::CLASH_MIXED_NAME.to_string(),
@@ -638,9 +732,12 @@ pub fn sync_clash(force: bool) -> ClashSyncReport {
         ));
     }
     for listener in snapshot.listeners {
+        // 本机隐藏过的条目当作「不在本次清单」：不重建，后面的对账也会 retain 掉。
+        if hidden.contains(&listener.uid) {
+            continue;
+        }
         targets.push((listener.uid, listener.name, listener.enabled));
     }
-    let _guard = mutation_lock();
     let mut items = read_items();
     let mut changes = 0;
     let now = logging::now_ms();
@@ -1120,8 +1217,13 @@ mod tests {
         })
     }
 
+    /// 2026-12-05 起「能不能删」与来源无关：三种来源都能从本页移除
+    ///（manual 真删；Clash / 订阅写墓碑，只删本地显示）。
+    ///
+    /// 这里锁住这个口径 —— 旧口径是「Clash 条目还在客户端同步中就不可删」，
+    /// 而用户要的是「本机列表能清干净」，不该让来源挡住删除。
     #[test]
-    fn removable_index_allows_detached_clash_and_blocks_live_sync() {
+    fn deletable_covers_all_sources() {
         let items = vec![
             manual_item("px_manual"),
             clash_item("px_mixed", CLASH_MIXED_UID, true),
@@ -1129,12 +1231,20 @@ mod tests {
             clash_item("px_node_gone", "node-gone", true),
         ];
 
+        // 客户端没开（快照不可用）时也一律可删：此时无法判断 listener 还在不在，
+        // `hide_clash` 会保守地写墓碑，避免「删了下次同步又回来」。
         let unavailable = clash_snapshot(false, None, Vec::new());
-        assert_eq!(removable_index_with(&items, "px_manual", &unavailable), Ok(0));
-        assert_eq!(removable_index_with(&items, "px_mixed", &unavailable), Ok(1));
-        assert_eq!(removable_index_with(&items, "px_node_off", &unavailable), Ok(2));
-        assert_eq!(describe_item_with(&items[1], &unavailable)["deletable"], json!(true));
+        assert_eq!(supported_index(&items, "px_manual"), Ok(0));
+        assert_eq!(supported_index(&items, "px_mixed"), Ok(1));
+        for item in &items {
+            assert_eq!(describe_item_with(item, &unavailable)["deletable"], json!(true));
+        }
+        assert_eq!(
+            supported_index(&items, "px_missing"),
+            Err("代理「px_missing」不存在".to_string())
+        );
 
+        // 客户端开着、listener 确实还在的条目，同样可删（只删本地显示）。
         let available_no_mixed = clash_snapshot(
             true,
             None,
@@ -1147,20 +1257,9 @@ mod tests {
                 enabled: false,
             }],
         );
-        assert_eq!(removable_index_with(&items, "px_mixed", &available_no_mixed), Ok(1));
-        assert_eq!(removable_index_with(&items, "px_node_gone", &available_no_mixed), Ok(3));
-        assert_eq!(
-            removable_index_with(&items, "px_node_off", &available_no_mixed),
-            Err(CLASH_SYNCING_REMOVE_HINT.to_string())
-        );
-        assert_eq!(describe_item_with(&items[1], &available_no_mixed)["deletable"], json!(true));
-        assert_eq!(describe_item_with(&items[2], &available_no_mixed)["deletable"], json!(false));
+        assert_eq!(describe_item_with(&items[2], &available_no_mixed)["deletable"], json!(true));
 
         let available_with_mixed = clash_snapshot(true, Some(7890), Vec::new());
-        assert_eq!(
-            removable_index_with(&items, "px_mixed", &available_with_mixed),
-            Err(CLASH_SYNCING_REMOVE_HINT.to_string())
-        );
-        assert_eq!(describe_item_with(&items[1], &available_with_mixed)["deletable"], json!(false));
+        assert_eq!(describe_item_with(&items[1], &available_with_mixed)["deletable"], json!(true));
     }
 }

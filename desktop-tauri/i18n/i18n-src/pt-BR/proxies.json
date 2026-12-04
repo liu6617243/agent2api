@@ -430,5 +430,17 @@
   "已从本地列表移除「{name}」（不影响订阅；页头可恢复）": "\"{name}\" removido da lista local (a assinatura não foi alterada; restaure pelo cabeçalho)",
   "选中的 {n} 条来自 Clash 同步，不能删除（请到客户端里删）": "{n} itens selecionados vêm da sincronização com o Clash e não podem ser excluídos aqui (exclua no cliente)",
   "恢复用本页删除的订阅节点（不影响订阅内容）": "Restaurar nós da assinatura removidos nesta página (o conteúdo da assinatura não muda)",
-  "恢复隐藏节点（{n}）": "Restaurar ocultos ({n})"
+  "恢复隐藏节点（{n}）": "Restaurar ocultos ({n})",
+  "清理失败节点": "Limpar nós com falha",
+  "确定清理这 {n} 个失败节点？": "Excluir estes {n} nós com falha?",
+  "判据与筛选档「失败」一致：最近一次检测超时 / 连接失败，或地址解析不出来（未检测的节点不算失败，不会被清理）。": "Mesmo critério do filtro \"Falha\": o último teste expirou / falhou ao conectar, ou o endereço não pode ser resolvido (nós não testados não contam como falha e não serão limpos).",
+  "这些失败节点都来自 Clash 同步，不能在这里删除（请到客户端里删）": "Todos estes nós com falha vêm da sincronização com o Clash e não podem ser excluídos aqui (exclua no cliente do Clash)",
+  "删除最近一次检测失败的节点（超时 / 连接失败 / 地址解析失败），不用逐个勾选": "Excluir os nós cujo último teste falhou (timeout / falha de conexão / falha de resolução de endereço) sem selecioná-los um a um",
+  "清理失败节点（{n}）": "Limpar nós com falha ({n})",
+  "清理中 {done}/{total}": "Limpando {done}/{total}",
+  "来自 {provider} 同步（名称、端口跟随 {provider}），请到 {provider} 中修改；本页可启停、测试，也能从本地列表移除": "Sincronizado do {provider} (nome e porta seguem o {provider}); edite no {provider}. Aqui você pode ativar/desativar, testar e remover da lista local.",
+  "其中 {n} 条来自 {provider} 同步：只从本地列表移除，{provider} 里的监听器、名称与端口都不受影响（下次同步也不会重建）。": "{n} deles vêm da sincronização com o {provider}: serão removidos apenas da lista local — listeners, nomes e portas no {provider} não são alterados (e não serão recriados na próxima sincronização).",
+  "从本地列表移除（不影响 {provider} 客户端）": "Remover da lista local (o cliente {provider} não é afetado)",
+  "已恢复 {n} 个隐藏节点（同步完成后会重新出现）": "{n} nó(s) oculto(s) restaurado(s) (reaparecerão após a próxima sincronização)",
+  "恢复用本页删除的订阅节点与客户端同步条目（不改订阅内容与客户端配置）": "Restaurar nós de assinatura e itens sincronizados do cliente removidos nesta página (o conteúdo da assinatura e a configuração do cliente não mudam)"
 }

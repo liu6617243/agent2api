@@ -19,10 +19,11 @@ import {
   Switch,
 } from '@ui'
 import {
-  durationText, errorMessage, itemName, loadSettings, saveItem, saveSettings, toast, wb,
+  durationText, errorMessage, isClashItem, itemName, loadSettings, saveItem, saveSettings, toast, wb,
   type ProxyPoolItem,
 } from './proxies-state'
 import { t } from '../i18n'
+import { clashProviderLabel } from '../../../ui-shared/clash-proxy'
 import { openExternal } from './update-shared'
 import { ProxySponsorCards } from '../../../ui-shared/proxy-sponsor-cards'
 import { ProxyBatchEditor, type ProxyBatchHandle } from '../../../ui-shared/proxy-batch-editor'
@@ -339,6 +340,8 @@ export type ProxyDeleteTarget = {
   mode: 'single' | 'batch'
   items: ProxyPoolItem[]
   skipped: number
+  /** 批量来源：`failed` = 页头「清理失败节点」（不是用户勾选，文案要说清楚删的是什么） */
+  reason?: 'failed'
 }
 
 export function ProxyDeleteDialog({
@@ -358,6 +361,9 @@ export function ProxyDeleteDialog({
   const usedProxyCount = target.items.filter(item => (item.usedBy || []).length > 0).length
   const services = [...new Set(target.items.flatMap(item => proxyServiceLabels(item, t)))]
   const hasUpdateService = target.items.some(item => (item.usedByServices || []).includes('update'))
+  /** 本次删除里有多少条来自客户端同步（只删本地显示，要单独讲清楚） */
+  const clashCount = target.items.filter(isClashItem).length
+  const clashProvider = clashProviderLabel()
   const previewNames = target.items.slice(0, 8).map(itemName).join(t('、'))
   const namesSummary = target.items.length > 8
     ? t('{names} 等 {n} 条', { names: previewNames, n: target.items.length })
@@ -382,15 +388,23 @@ export function ProxyDeleteDialog({
     }}>
       <DialogContent className='max-w-[480px]'>
         <DialogHeader>
-          <DialogTitle>{isSingle ? t('删除代理') : t('批量删除代理')}</DialogTitle>
+          <DialogTitle>{isSingle ? t('删除代理') : target.reason === 'failed' ? t('清理失败节点') : t('批量删除代理')}</DialogTitle>
         </DialogHeader>
         <DialogBody className='gap-3 text-[13px] leading-relaxed'>
           {single ? (
             <p>{t('确定删除「{name}」？', { name: itemName(single) })}</p>
           ) : (
             <>
-              <p>{t('确定删除选中的 {n} 个代理？', { n: target.items.length })}</p>
+              <p>{target.reason === 'failed'
+                ? t('确定清理这 {n} 个失败节点？', { n: target.items.length })
+                : t('确定删除选中的 {n} 个代理？', { n: target.items.length })}</p>
+              {target.reason === 'failed' ? <p className='text-xs text-subtle'>
+                {t('判据与筛选档「失败」一致：最近一次检测超时 / 连接失败，或地址解析不出来（未检测的节点不算失败，不会被清理）。')}
+              </p> : null}
               {namesSummary ? <p className='text-xs text-subtle break-words'>{namesSummary}</p> : null}
+              {clashCount > 0 ? <p className='text-xs text-subtle'>
+                {t('其中 {n} 条来自 {provider} 同步：只从本地列表移除，{provider} 里的监听器、名称与端口都不受影响（下次同步也不会重建）。', { n: clashCount, provider: clashProvider })}
+              </p> : null}
             </>
           )}
           {single && usedAccounts.length > 0 ? (

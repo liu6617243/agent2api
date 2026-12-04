@@ -12,8 +12,9 @@ import {
 import { isPortlessSubscription, poolItemAddress } from './accounts-shared'
 import {
   batchTest, canRemoveItem, clearSelection, durationText, enableHint, executeBatchRemove,
-  executeRemoveItem, formatTime, getSnapshot, isOrphanSubscriptionItem, isPicked,
-  isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, readonlyHint, restoreHidden, setAllPicked,
+  executeRemoveItem, formatTime, getSnapshot, isClashItem, isOrphanSubscriptionItem, isPicked,
+  isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, prepareRemoveItems, readonlyHint,
+  restoreHidden, setAllPicked,
   speedInfo, subscribe, syncClash, testAll, testItem, toggleItem, togglePick, wb, type ProxyPoolItem,
 } from './proxies-state'
 import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarget } from './proxies-dialogs'
@@ -63,6 +64,14 @@ function ProxiesPage() {
   const rows = items()
   const activeCount = rows.filter(item => item.enabled !== false && (isPortlessSubscription(item) || !item.resolveError)).length
   const invalidCount = rows.filter(item => item.enabled !== false && !isPortlessSubscription(item) && Boolean(item.resolveError)).length
+  /**
+   * 「清理失败节点」的目标集合：**与筛选档「失败」同一个判据**（`stateOf`），
+   * 按钮上的读数因此必然等于分段控件上「失败 n」那个数字 —— 两个数字必须同源，
+   * 否则用户会看到「按钮说 12、筛选说 13」。
+   */
+  const failedRows = rows.filter(item => stateOf(item) === 'fail')
+  /** 其中真正能删的：Clash 同步来的镜像名称/端口跟着客户端走，只能去客户端删 */
+  const failedRemovable = failedRows.filter(canRemoveItem)
   const ready = snapshot.data !== null
   const selectedCount = snapshot.selected.size
   const progress = snapshot.batchProgress
@@ -312,7 +321,13 @@ function ProxiesPage() {
           {canRemoveItem(item) ? (
             <Button size='icon-sm' variant='outline'
               className='size-7 rounded-sm hover:border-destructive-bd hover:bg-destructive-soft hover:text-destructive'
-              disabled={locked} title={isReadonlyPoolItem(item) ? readonlyHint(item, provider) : t('删除')} aria-label={t('删除')}
+              disabled={locked}
+              title={canRemoveItem(item)
+                ? isClashItem(item)
+                  ? t('从本地列表移除（不影响 {provider} 客户端）', { provider })
+                  : t('删除')
+                : readonlyHint(item, provider)}
+              aria-label={t('删除')}
               onClick={() => setDeleteTarget({ mode: 'single', items: [item], skipped: 0 })}><TrashIcon /></Button>
           ) : null}
           <Button size='sm' variant='outline' className='h-7 gap-1.5 rounded-sm px-2.5' disabled={locked}
@@ -391,7 +406,7 @@ function ProxiesPage() {
           {/* 本地隐藏的订阅节点只在本机墓碑里，列表看不到；有墓碑时给一个
               明确的找回入口，避免「删了就再也找不到」 */}
           {snapshot.hiddenCount ? <Button variant='outline' disabled={locked}
-            title={t('恢复用本页删除的订阅节点（不影响订阅内容）')}
+            title={t('恢复用本页删除的订阅节点与客户端同步条目（不改订阅内容与客户端配置）')}
             onClick={() => void restoreHidden()}>
             <RestoreIcon />{t('恢复隐藏节点（{n}）', { n: snapshot.hiddenCount })}
           </Button> : null}
@@ -400,7 +415,7 @@ function ProxiesPage() {
               与「批量测试」共用并发 + 进度 + 汇总，进度直接显示在按钮上。 */}
           <Button variant='outline' disabled={locked || !shownIds.length} title={t('测速当前筛选出的全部节点（含未勾选）')}
             onClick={() => void testAll(shownIds)}>
-            <PlayIcon />{progress ? t('测速中 {done}/{total}', { done: progress.done, total: progress.total }) : t('一键测速')}
+            <PlayIcon />{snapshot.batchKind === 'test' && progress ? t('测速中 {done}/{total}', { done: progress.done, total: progress.total }) : t('一键测速')}
           </Button>
           <Button variant='outline' disabled={locked} onClick={() => setSettingsOpen(true)}>
             <SlidersIcon />{t('测试设置')}
@@ -418,7 +433,7 @@ function ProxiesPage() {
       {selectedCount ? <div className='batch-bar active'>
         <span className='batch-count'>{t('已选')} <b>{selectedCount}</b> {t('个')}</span>
         <div className='batch-actions'>
-          <Button variant='outline' disabled={locked} onClick={() => void batchTest()}>{progress ? t('测试中 {done}/{total}', { done: progress.done, total: progress.total }) : t('批量测试')}</Button>
+          <Button variant='outline' disabled={locked} onClick={() => void batchTest()}>{snapshot.batchKind === 'test' && progress ? t('测试中 {done}/{total}', { done: progress.done, total: progress.total }) : t('批量测试')}</Button>
           <Button variant='destructive' disabled={locked} onClick={() => {
             const prepared = prepareBatchRemove()
             if (prepared) setDeleteTarget({ mode: 'batch', items: prepared.deletable, skipped: prepared.skipped })
@@ -462,7 +477,23 @@ function ProxiesPage() {
           <SelectTrigger className='w-[120px]' aria-label={t('按协议筛选')}><SelectValue>{protocol === 'all' ? t('全部协议') : protocol.toUpperCase()}</SelectValue></SelectTrigger>
           <SelectContent><SelectItem value='all'>{t('全部协议')}</SelectItem><SelectItem value='http'>HTTP</SelectItem><SelectItem value='socks5'>SOCKS5</SelectItem></SelectContent>
         </Select>
-        <SegmentedControl className='ml-auto' options={statusOptions(rows)} value={status} onValueChange={setStatus} aria-label={t('按状态筛选')} />
+        {/* 清理失败节点：紧挨「失败 n」这一档 —— 看到多少条失败，顺手就能清掉，
+            不用回表里逐个勾选。判据与分段控件同源（都用 `stateOf`），读数必然一致。
+            三种来源都能清（Clash / 订阅只删本地显示，写墓碑防重建）。
+            有失败才出现。 */}
+        <div className='ml-auto flex flex-wrap items-center gap-2'>
+          {failedRows.length ? <Button variant='outline' size='sm' disabled={locked || !failedRemovable.length}
+            title={t('删除最近一次检测失败的节点（超时 / 连接失败 / 地址解析失败），不用逐个勾选')}
+            onClick={() => {
+              const plan = prepareRemoveItems(failedRows)
+              if (plan) setDeleteTarget({ mode: 'batch', items: plan.deletable, skipped: plan.skipped, reason: 'failed' })
+            }}>
+            <TrashIcon />{snapshot.batchKind === 'remove' && progress
+              ? t('清理中 {done}/{total}', { done: progress.done, total: progress.total })
+              : t('清理失败节点（{n}）', { n: failedRows.length })}
+          </Button> : null}
+          <SegmentedControl options={statusOptions(rows)} value={status} onValueChange={setStatus} aria-label={t('按状态筛选')} />
+        </div>
       </ResponsiveSheet>}
       <div className='models-table-wrap'>
         <Table container={false} className='models-table proxies-table'>
