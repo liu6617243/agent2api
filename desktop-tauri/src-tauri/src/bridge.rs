@@ -505,6 +505,42 @@ const BRIDGE_JS: &str = r#"
     getProxySettings: () => call('GET', '/api/proxies/settings'),
     saveProxySettings: payload => call('POST', '/api/proxies/settings', payload || {}),
 
+    // ── 订阅与内置内核（「网络代理」页的订阅区块 / 内核状态条）──
+    // 与 `server/src/web_shim.rs` 的同名方法成对存在（教训同上：只加一边时，
+    // 另一形态下的页面会报「桥接方法缺失」）。契约见 `api::subscriptions`
+    // 的模块头：
+    //   · getSubscriptions     列表 `{items, kernel}`；item 带 nodeCount，
+    //                          kernel 是内核状态（下载进度 / 运行状态）
+    //   · add/save/remove      写操作都返回同一份列表 + kernel（就地替换）；
+    //                          后端投一条内核命令（异步），节点数与运行状态
+    //                          由轮询 kernel 看结果
+    //   · refreshSubscription  强制拉取一条订阅的内容（节点变了自动重启内核）
+    //   · getKernelStatus      单独读内核状态（下载进度的轮询走它）
+    //   · downloadKernel       开始下载内核（后台任务，downloading →
+    //                          done/error/canceled）；参数是弹窗的两个选择
+    //                          `{proxy, dir}`（都可省；dir 空串 = 恢复默认），
+    //                          后端**先落配置再下载**
+    //   · cancelKernelDownload 停止下载（不在下载中时回 `{canceled:false}`，
+    //                          不假装停成功了）
+    //   · restartKernel        手动启动 / 重启内核（重建配置）
+    //   · stopKernel           手动关闭内核（只停进程；订阅与端口注册表保留）
+    //   · removeKernel         删除已下载的内核（订阅与账号引用保留，节点端口
+    //                          被回收成「未分配」）
+    //   · decodeQrImage        从图片解二维码 `{imageBase64}` → `{url}`
+    getSubscriptions: () => call('GET', '/api/subscriptions'),
+    addSubscription: payload => call('POST', '/api/subscriptions/add', payload || {}),
+    saveSubscription: payload => call('POST', '/api/subscriptions/save', payload || {}),
+    refreshSubscription: id => call('POST', '/api/subscriptions/refresh', { id: String(id || '') }),
+    removeSubscription: id => call('POST', '/api/subscriptions/remove', { id: String(id || '') }),
+    decodeQrImage: payload => call('POST', '/api/subscriptions/decode-qr', payload || {}),
+    getKernelStatus: () => call('GET', '/api/subscriptions/kernel'),
+    downloadKernel: payload => call('POST', '/api/subscriptions/kernel/download', payload || {}),
+    importKernel: payload => call('POST', '/api/subscriptions/kernel/import', payload || {}),
+    cancelKernelDownload: () => call('POST', '/api/subscriptions/kernel/download/cancel', {}),
+    restartKernel: () => call('POST', '/api/subscriptions/kernel/restart', {}),
+    stopKernel: () => call('POST', '/api/subscriptions/kernel/stop', {}),
+    removeKernel: () => call('POST', '/api/subscriptions/kernel/remove', {}),
+
     // 桌面壳的文件夹选择框：参数名与命令签名一致（camelCase ← Rust 的 snake_case）
     pickFolder: defaultDir => invoke('pick_folder', { defaultDir: defaultDir == null ? null : String(defaultDir) }),
     pickAgentConfigFile: defaultPath => invoke('pick_agent_config_file', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
