@@ -610,6 +610,43 @@ export async function stopKernel(): Promise<void> {
 }
 
 /**
+ * 比较两个内核版本号（`v1.19.32` 这种形态）。
+ *
+ * 逐段按数字比，**不做字符串比较** —— `v1.19.9` 的字符串序大于 `v1.19.32`，
+ * 但版本上更旧。段数不等时短的补 0（`v1.20` == `v1.20.0`）。
+ * 返回 1（a 更新）/ -1（a 更旧）/ 0（相同）。
+ */
+export function compareKernelVersion(a: string, b: string): number {
+  const segments = (value: string): number[] => (value.replace(/^v/i, '').match(/\d+/g) || []).map(Number)
+  const left = segments(a)
+  const right = segments(b)
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0)
+    if (diff !== 0) return diff > 0 ? 1 : -1
+  }
+  return 0
+}
+
+/**
+ * 内核能不能更新到本程序钉的版本 —— 返回目标版本号，不需要更新时返回 null。
+ *
+ * 判据是**磁盘上实际生效的版本**（`installedVersion`）比钉的版本旧。
+ * 内核是「按需手动下载」的，升级 pin 不会动已经装好的那份：不提示的话，
+ * 老用户会一直跑旧内核，状态栏写着旧版本号而程序里钉的是新的（2026-12-05
+ * 升 v1.19.34 时确认过这条路径：`current` 指针只认它自己写的版本）。
+ *
+ * 手动导入了**更新**内核时不该提示「更新」（那会变成降级），所以只在
+ * `compareKernelVersion(installed, pinned) < 0` 时返回。
+ */
+export function kernelUpdateTarget(): string | null {
+  const status = kernel()
+  if (!status?.installed) return null
+  const current = status.installedVersion || status.version
+  if (!current || !status.version) return null
+  return compareKernelVersion(current, status.version) < 0 ? status.version : null
+}
+
+/**
  * 删除已下载的内核（界面上的「删除内核」）。
  *
  * ── 这是破坏性动作，但**不删订阅** ─────────────────────────
@@ -625,24 +662,32 @@ export async function stopKernel(): Promise<void> {
  * 删之前的样子。这里轮询到 `installed` 真的落成 false 再收手，然后刷代理池
  * —— 池里那一批订阅节点要跟着丢掉监听端口（只刷内核状态的话，地址列
  * 会停在旧端口上，看着像还能用）。
+ *
+ * @param options.bypassConfirm 跳过自带确认框（「更新内核」已在上一步问过，
+ *        二次确认只会让人以为点了两次）
+ * @param options.quiet 不报「删除成功」的 toast（更新流程紧接着要开下载弹窗，
+ *        那条「已删除内核…重新下载后会重新分配端口」在这里是噪音）
+ * @returns 指针是否真的摘掉了（成败以轮询到的最终快照为准，见下方注释）
  */
-export async function removeKernel(): Promise<void> {
+export async function removeKernel(options?: { bypassConfirm?: boolean; quiet?: boolean }): Promise<boolean> {
   const bridge = wb().workbuddyDesktop
   if (typeof bridge?.removeKernel !== 'function') {
     toast(t('当前环境不支持订阅（桥接方法缺失）'), 'err')
-    return
+    return false
   }
   const version = kernel()?.version
-  const ok = await window.wbConfirm?.ask?.({
-    title: t('删除内核'),
-    html: t('确定删除已下载的内核{version}？内核文件与端口映射会被移除，订阅节点会失去监听端口（地址列显示「端口准备中」），引用它们的账号会暂时回退直连；订阅本身保留，重新下载内核后会重新分配端口。', {
-      version: version ? `（${version}）` : '',
-    }),
-    okText: t('删除内核'),
-    okClass: 'danger',
-  })
-  if (!ok) return
-  if (state.pending) return
+  if (!options?.bypassConfirm) {
+    const ok = await window.wbConfirm?.ask?.({
+      title: t('删除内核'),
+      html: t('确定删除已下载的内核{version}？内核文件与端口映射会被移除，订阅节点会失去监听端口（地址列显示「端口准备中」），引用它们的账号会暂时回退直连；订阅本身保留，重新下载内核后会重新分配端口。', {
+        version: version ? `（${version}）` : '',
+      }),
+      okText: t('删除内核'),
+      okClass: 'danger',
+    })
+    if (!ok) return false
+  }
+  if (state.pending) return false
   patch({ pending: true })
   // 调用前的 lastError：用来分辨轮询里读到的是「这次删除刚写下的原因」还是
   // 上一次别的操作留下的陈年记录（后者不该当成这次失败的原因）
@@ -664,28 +709,57 @@ export async function removeKernel(): Promise<void> {
     // 「没抛错」就报成功的话，用户会看到「已删除」而内核还好端端在跑
     const finalKernel = state.data?.kernel
     if (finalKernel?.installed === false) {
-      // 卸载已降级：指针一摘就算卸载成功，磁盘上可能还剩删不掉的文件
-      // （内核进程占着 exe）。残留会在下次启动时清理，如实说一句
-      if (finalKernel.pendingCleanup) {
-        toast(t('已删除内核（订阅与账号引用保留；有文件仍被占用，将在下次启动时清理）'))
-      } else {
-        toast(t('已删除内核（订阅与账号引用保留，重新下载后会重新分配端口）'))
+      if (!options?.quiet) {
+        // 卸载已降级：指针一摘就算卸载成功，磁盘上可能还剩删不掉的文件
+        // （内核进程占着 exe）。残留会在下次启动时清理，如实说一句
+        if (finalKernel.pendingCleanup) {
+          toast(t('已删除内核（订阅与账号引用保留；有文件仍被占用，将在下次启动时清理）'))
+        } else {
+          toast(t('已删除内核（订阅与账号引用保留，重新下载后会重新分配端口）'))
+        }
       }
       refreshPool()
-    } else {
-      const reason =
-        finalKernel?.lastError && finalKernel.lastError !== errorBefore
-          ? finalKernel.lastError
-          : t('内核目录没能删掉（可能仍被进程占用），稍后重试一次')
-      toast(t('删除内核失败：{reason}', { reason }), 'err')
+      return true
     }
-    void loadSection(true)
+    const reason =
+      finalKernel?.lastError && finalKernel.lastError !== errorBefore
+        ? finalKernel.lastError
+        : t('内核目录没能删掉（可能仍被进程占用），稍后重试一次')
+    toast(t('删除内核失败：{reason}', { reason }), 'err')
+    return false
   } catch (error) {
     toast(t('删除内核失败：{reason}', { reason: errorMessage(error) }), 'err')
-    void loadSection(true)
+    return false
   } finally {
+    void loadSection(true)
     patch({ pending: false })
   }
+}
+
+/**
+ * 更新内核：删掉旧版，交给调用方开下载弹窗拉新版。
+ *
+ * 为什么不是「原地下载新的再切换」：磁盘上的旧版本目录不会自动回收，
+ * 直接下新版只会在 `versions/` 里多留一份几十 MB 的死目录；而「删 → 下」
+ * 这条路径后端已经走得很熟（指针摘掉、下次安装重建），出错面最小。
+ *
+ * @returns true 表示旧版已移除、可以接着下载；false 表示用户取消或删除失败
+ */
+export async function upgradeKernel(): Promise<boolean> {
+  const status = kernel()
+  const target = kernelUpdateTarget()
+  if (!status || !target) return false
+  const current = status.installedVersion || status.version
+  const ok = await window.wbConfirm?.ask?.({
+    title: t('更新代理内核'),
+    html: t('当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。', {
+      current,
+      target,
+    }),
+    okText: t('移除旧版并更新'),
+  })
+  if (!ok) return false
+  return removeKernel({ bypassConfirm: true, quiet: true })
 }
 
 /**

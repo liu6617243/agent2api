@@ -445,5 +445,10 @@
   "恢复用本页删除的订阅节点与客户端同步条目（不改订阅内容与客户端配置）": "Restaurar nós de assinatura e itens sincronizados do cliente removidos nesta página (o conteúdo da assinatura e a configuração do cliente não mudam)",
   "正在后台删除 {done} / {total}": "Excluindo em segundo plano {done} / {total}",
   "可以继续筛选、翻页或切到其他页面，删完会提示": "Você pode continuar filtrando, paginando ou trocar de página — avisaremos quando terminar",
-  "该节点还没分配端口，这个耗时来自内核统一测试口": "Este nó ainda não tem porta atribuída; esta latência vem da porta de teste compartilhada do kernel"
+  "该节点还没分配端口，这个耗时来自内核统一测试口": "Este nó ainda não tem porta atribuída; esta latência vem da porta de teste compartilhada do kernel",
+  "可更新到 {version}": "Atualização disponível: {version}",
+  "更新内核": "Atualizar kernel",
+  "更新代理内核": "Atualizar kernel do proxy",
+  "移除旧版并更新": "Remover versão antiga e atualizar",
+  "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "O kernel atual é {current}; esta versão usa {target}. A atualização remove primeiro o kernel antigo (os nós de assinatura perdem temporariamente as portas de escuta e as contas que os referenciam voltam à conexão direta) e depois permite escolher um espelho para baixar o novo. As assinaturas em si são mantidas."
 }

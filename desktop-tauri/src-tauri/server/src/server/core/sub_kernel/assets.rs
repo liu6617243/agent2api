@@ -9,34 +9,34 @@ pub(super) struct Asset {
 pub(super) fn current() -> Option<Asset> {
     let (name, archive_sha256, binary_sha256) = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => (
-            "mihomo-windows-amd64-v1.19.32.zip",
-            "1ac84e795b5b915446e20139677fb6cc013a0778e876e8d4c96f994750b4c4a3",
-            "beb9878924d7bd38c67176b441ab5e668cc378bfe751c8dc8fef3eb5aaf566d5",
+            "mihomo-windows-amd64-v1.19.34.zip",
+            "f6b855de8722781caea62686f0301f89625fc558d48c1103ffdd98dad7f7f488",
+            "3252ed9449c0e904fd07452b18366b90da77e14a5696e567de11d7839d6cf4b6",
         ),
         ("windows", "aarch64") => (
-            "mihomo-windows-arm64-v1.19.32.zip",
-            "7a4f6e58af9a120920935f2150cf642d945085fdb3e753314505b334234e1d1e",
-            "7211487d8e4092cf6cf6fbbdbc10a10fbde462847e36fb8a43479b0e4cad4b33",
+            "mihomo-windows-arm64-v1.19.34.zip",
+            "076cb04a21377675bcf009b8d1dd83006ce2464aa537e37bce1faf6d3504f554",
+            "aaec9e412c6dc5103bec026c697c9447e6001a55e0151e2cce0419837d357ce5",
         ),
         ("macos", "x86_64") => (
-            "mihomo-darwin-amd64-v1.19.32.gz",
-            "b7de9fc46af2ca985ecfb302a6362170e04ff2023dee1e82addc54133e669bc9",
-            "cf40caed85721f25f50779462ac14e706f370d9bd15933762b07cf51c0ff63ca",
+            "mihomo-darwin-amd64-v1.19.34.gz",
+            "089b033be801ff365b6558851115238b443b237433aa0841bc3fa41ad75a3927",
+            "47e7907accf265c611d7a16ff1e922b25c080bb18f42de7d51f6714ac52065f9",
         ),
         ("macos", "aarch64") => (
-            "mihomo-darwin-arm64-v1.19.32.gz",
-            "3312a6780652c622890fd4357c6a853bbf865464fd047ac7b7f52dab8de18652",
-            "94a386ec0149080deadd86b1f667363bde3c70f7489dba3258e52c56fc9a6d66",
+            "mihomo-darwin-arm64-v1.19.34.gz",
+            "1a7a20eca63fbbaec90137717465bfde488d0db2a3a79b8fadebf9b2545b6e4c",
+            "a55a9073f9b7b1fa596a82c034d2dae3407ec34732102b6e42c5513ce3033f34",
         ),
         ("linux", "x86_64") => (
-            "mihomo-linux-amd64-v1.19.32.gz",
-            "8451100836c9eda194331c2babfad490b2faf30cebc1a04b0e76fd8ac2d35d10",
-            "3122d100e8177501776109f1a6253a694611627cf4d7c7ec82705855cf8626a8",
+            "mihomo-linux-amd64-v1.19.34.gz",
+            "223fab877e5795ce780ba39902e5f0b1113c1256ae244a7160f1165e017e9ccc",
+            "0a68807c7c93963bb66d07717fe0f3ac3945b422b525f8a1e19438d278d7ae11",
         ),
         ("linux", "aarch64") => (
-            "mihomo-linux-arm64-v1.19.32.gz",
-            "9dd862e28b46ff7d775f169cceebc28deccaa0a9e804237d421cd2571e0caba0",
-            "c80df2ca5159567804da883401e0118908fc1155e05df2baf3dbd4d3ecfc3754",
+            "mihomo-linux-arm64-v1.19.34.gz",
+            "daaf78a6240a282cdfd75bcbf98fe321f6bd52765cc29e79f344191198f0b50f",
+            "022da41e03ce70641a2f50c485b4f69ade8f1c7aeeece2cf1ec45c614a029441",
         ),
         _ => return None,
     };

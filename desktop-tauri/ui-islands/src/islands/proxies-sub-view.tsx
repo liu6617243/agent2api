@@ -54,9 +54,9 @@ import {
   Switch,
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@ui'
 import {
-  addSubscription, decodeQrImage, errorMessage, kernel, loadSection,
+  addSubscription, decodeQrImage, errorMessage, kernel, kernelUpdateTarget, loadSection,
   readFileAsBase64, refreshSubscription, removeKernel, removeSubscription, restartKernel, saveSubscription,
-  stopKernel, subs, subscribe,
+  stopKernel, subs, subscribe, upgradeKernel,
   getSnapshot, toggleSubscription, type SubscriptionItem,
 } from './proxies-sub-state'
 import { KernelDownloadDialog } from './proxies-kernel-dialog'
@@ -115,6 +115,10 @@ export function KernelBar({ showPortRange = false }: { showPortRange?: boolean }
   const downloading = status?.download.state === 'downloading'
   const importing = status?.import?.active === true
   const installBusy = status?.installBusy === true
+  /* 装了旧内核才非空（见 proxies-sub-state 的 kernelUpdateTarget）。
+     内核是按需手动下载的，升级程序里钉的版本不会动已装好的那份 ——
+     不提示的话老用户会一直跑旧版，而状态栏上那个版本号还是旧的 */
+  const updateTarget = kernelUpdateTarget()
   const percent =
     downloading && status!.download.total > 0
       ? Math.round((status!.download.received / status!.download.total) * 100)
@@ -150,12 +154,27 @@ export function KernelBar({ showPortRange = false }: { showPortRange?: boolean }
                 : t('内核已停止，点「启动内核」拉起')
               : t('按需下载（约 20-40MB）')}
         </span>
+        {/* 磁盘上的内核比程序钉的旧 —— 就地说一句，别让人去猜「为什么版本号对不上」。
+            徽标只做提示，真正的动作是右边那颗「更新内核」 */}
+        {updateTarget ? (
+          <Badge variant='warning'>{t('可更新到 {version}', { version: updateTarget })}</Badge>
+        ) : null}
         {showPortRange && range ? (
           <span className='text-[11.5px] text-subtle'>
             {t('节点端口范围 {base}–{end}', { base: range.base, end: range.end })}
           </span>
         ) : null}
         <div className='ml-auto flex items-center gap-2'>
+          {/* 更新：只在「装着且比钉的旧」时出现。点了先删旧版，成功后**开下载
+              弹窗**而不是直接下 —— 线路要用户自己选（GitHub 直连常常不通，
+              这个弹窗存在的全部意义就是先选出口）。删旧失败就不往下走 */}
+          {updateTarget ? (
+            <Button size='sm' variant='default'
+              disabled={snapshot.pending || downloading || installBusy || importing}
+              onClick={() => { void (async () => { if (await upgradeKernel()) setDownloadOpen(true) })() }}>
+              {t('更新内核')}
+            </Button>
+          ) : null}
           <Button size='sm' variant='outline' disabled={(snapshot.pending || installBusy) && !importing}
             onClick={() => setImportOpen(true)}>{importing ? t('正在导入…') : t('手动导入内核')}</Button>
           {!status?.installed ? (

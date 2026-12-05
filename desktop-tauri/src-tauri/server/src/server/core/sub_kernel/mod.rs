@@ -48,9 +48,16 @@ pub mod layout;
 pub mod runtime;
 pub mod zip;
 
-/// 内核版本（pin 死：换版本时改这里并同步 4 份 sha256 —— 不追 latest，
-/// 避免上游发版悄悄改行为）
-pub const KERNEL_VERSION: &str = "v1.19.32";
+/// 内核版本（pin 死：换版本时改这里并同步 `assets.rs` 里的 **12 份 sha256**
+/// —— 六个平台 × 压缩包/二进制各一把，不追 latest，避免上游发版悄悄改行为）。
+///
+/// 2026-12-05 由 `v1.19.32` 升到 `v1.19.34`。取 1.19.34 而不是最新 tag 的理由：
+/// ① 1.19.33 带了 `CVE-2026-97031`（crypto/tls）的安全修复；② 1.19.33 修了
+/// 「亚毫秒的 URL 测试被判成失败」—— 正是本功能测速走的 `/proxies/{alias}/delay`
+/// 那条链；③ 1.19.34 加了 Snell v6（出站+入站），机场用 v6 的节点之前解析不了。
+/// 两版之间没有移除字段或改配置语义，我们生成的配置（mode / external-controller /
+/// listeners / proxy-providers / rules 等）不受影响。
+pub const KERNEL_VERSION: &str = "v1.19.34";
 
 /// 内核目录名（`config_dir` 下的子目录，与日志 / updates 同级）
 pub const KERNEL_DIR_NAME: &str = "proxy-kernel";

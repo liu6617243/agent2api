@@ -456,5 +456,10 @@
   "恢复用本页删除的订阅节点与客户端同步条目（不改订阅内容与客户端配置）": "Restore subscription nodes and client-synced entries removed from this page (subscription content and client config are untouched)",
   "正在后台删除 {done} / {total}": "Deleting in the background {done} / {total}",
   "可以继续筛选、翻页或切到其他页面，删完会提示": "You can keep filtering, paging, or switch to another page — you will be notified when it finishes",
-  "该节点还没分配端口，这个耗时来自内核统一测试口": "This node has no port assigned yet; this latency comes from the kernel's shared test endpoint"
+  "该节点还没分配端口，这个耗时来自内核统一测试口": "This node has no port assigned yet; this latency comes from the kernel's shared test endpoint",
+  "可更新到 {version}": "Update available: {version}",
+  "更新内核": "Update kernel",
+  "更新代理内核": "Update proxy kernel",
+  "移除旧版并更新": "Remove old version and update",
+  "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "The current kernel is {current}; this build uses {target}. Updating removes the old kernel first (subscription nodes temporarily lose their listening ports, and accounts referencing them fall back to a direct connection), then lets you pick a mirror to download the new one. Subscriptions themselves are kept."
 }

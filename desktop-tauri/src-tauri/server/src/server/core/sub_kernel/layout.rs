@@ -12,12 +12,16 @@
 //!
 //! ```text
 //! {kernelDir}/
-//!   versions/v1.19.32/mihomo.exe   ← 二进制（只写一次）
-//!   versions/v1.19.32/.ok          ← 完整安装标记（解压 + 校验都过了才写）
-//!   current                        ← 文本：v1.19.32（写临时文件再 rename，原子）
+//!   versions/<版本>/mihomo.exe     ← 二进制（只写一次）
+//!   versions/<版本>/.ok            ← 完整安装标记（解压 + 校验都过了才写）
+//!   current                        ← 文本：`v1.19.34` 这种（写临时文件再 rename，原子）
 //!   providers/ config.yaml kernel-state.json kernel.log
 //!   downloads/<资产名>.part        ← 下载中的半截包（下完即删）
 //! ```
+//!
+//! 目录名里那串版本不写死：它跟着 `KERNEL_VERSION` 走，升版本会在 `versions/`
+//! 下另起一个目录（旧的那个不会被自动回收 —— 所以「更新内核」走的是**先删后下**，
+//! 不是就地覆盖，见前端 `upgradeKernel` 的注释）。
 //!
 //! ── 旧布局的迁移 ────────────────────────────────────────────
 //! 老用户目录里只有一个 `mihomo.exe`。启动时 `migrate_legacy()` 把它搬进
