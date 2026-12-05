@@ -94,6 +94,9 @@ pub(crate) fn isolated(test: &str, run: impl FnOnce()) {
         .env("AGENT2API_PROXY_HOME", home.path())
         .env("NO_PROXY", "localhost,127.0.0.1,::1")
         .env("no_proxy", "localhost,127.0.0.1,::1")
+        // Windows 测试线程默认栈约 2MB，native_gateway_regression_matrix 的
+        // 深层 async 调用会溢出；单独给隔离子进程放大栈，断言逻辑保持不变。
+        .env("RUST_MIN_STACK", "16777216")
         .stdout(Stdio::from(stdout.try_clone().unwrap()))
         .stderr(Stdio::from(stderr.try_clone().unwrap()));
     let mut child = command.spawn().expect("应当能够启动隔离测试");
