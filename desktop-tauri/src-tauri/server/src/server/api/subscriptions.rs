@@ -398,12 +398,23 @@ async fn kernel_download(body: &Bytes) -> Response {
         Ok(value) => value,
         Err(_) => return management_error(400, "请求内容不是有效 JSON"),
     };
-    // 出口：与账号代理 / 更新出口同一套归一（null / 空 = 默认链）
-    let proxy = match crate::server::core::proxies::normalize_account_proxy(
-        payload.get("proxy").unwrap_or(&Value::Null),
-    ) {
-        Ok(proxy) => proxy,
-        Err(error) => return management_error(400, &error.message),
+    // 出口：镜像线路不是代理，先单独识别（白名单校验 prefix，防任意 URL 被
+    // 后端 GET —— SSRF）；其余走账号代理 / 更新出口同一套归一（null / 空 = 默认链）
+    let raw_proxy = payload.get("proxy").unwrap_or(&Value::Null);
+    let proxy = if raw_proxy.get("source").and_then(Value::as_str) == Some("mirror") {
+        let prefix = raw_proxy
+            .get("prefix")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !crate::server::core::sub_kernel::is_known_mirror(prefix) {
+            return management_error(400, "未知的镜像下载线路，重新选一条再试");
+        }
+        Some(json!({ "source": "mirror", "prefix": prefix }))
+    } else {
+        match crate::server::core::proxies::normalize_account_proxy(raw_proxy) {
+            Ok(proxy) => proxy,
+            Err(error) => return management_error(400, &error.message),
+        }
     };
     // 轮询档要在这里挡下：它是**账号级**出网配置（逐请求换出口，见
     // `core::proxy_rotate`），订阅下载是一条固定的抓取动作，没有这个语义；

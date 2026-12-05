@@ -51,6 +51,35 @@ use crate::server::core::sub_kernel::{kernel_dir, log_line, KERNEL_VERSION};
 /// 下载请求的 UA（GitHub 不校验 UA，给个非空的便于排障）
 const USER_AGENT: &str = "agent2api";
 
+/// GitHub 加速镜像前缀（候选顺序即优先级）。
+///
+/// 镜像服务把 `https://github.com/...` 原样挂在自身域名之后，所以下载地址 =
+/// `{prefix}https://github.com/...`。这是「下载线路」下拉里的「镜像」项，
+/// 与代理出口（`source: pool/clash/...`）是两种东西：镜像**不改出口**，只改
+/// 地址；因此它不依赖内核端口，装了没装内核都能用。
+///
+/// **与前端 `proxies-kernel-dialog.tsx` 的 `MIRRORS` 列表保持一致**：前端只传
+/// `prefix`，后端用 [`is_known_mirror`] 白名单校验，防止任意 URL 被塞进来让
+/// 后端去 GET（SSRF）。
+pub const MIRROR_PREFIXES: &[&str] = &[
+    "https://ghfast.top/",
+    "https://gh-proxy.org/",
+    "https://ghproxy.imciel.com/",
+    "https://gh-proxy.com/",
+];
+
+/// `prefix` 是否属于已知镜像（白名单，防任意 URL 被后端请求）
+pub fn is_known_mirror(prefix: &str) -> bool {
+    MIRROR_PREFIXES
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(prefix))
+}
+
+/// 把 GitHub 原始地址套到镜像前缀上
+fn mirror_url(prefix: &str, url: &str) -> String {
+    format!("{prefix}{url}")
+}
+
 /// 下载中的进度回报间隔（字节）
 const PROGRESS_STEP: u64 = 256 * 1024;
 
@@ -110,16 +139,17 @@ pub async fn run_download() -> Result<DownloadOutcome, String> {
     let url = format!("https://github.com/MetaCubeX/mihomo/releases/download/{KERNEL_VERSION}/{asset}");
     log_line(&format!("⬇️ 开始下载代理内核 {KERNEL_VERSION}（{asset}）"));
 
-    // 出口候选在开跑前定下：选定线路不可用时**直接报错**，不乱试别的线路
+    // 出口/地址候选在开跑前定下：选定线路不可用时**直接报错**，不乱试别的线路
     // （理由见 egress_candidates 的说明）
-    let candidates = egress_candidates()?;
+    let candidates = egress_candidates(&url)?;
     let candidate_count = candidates.len();
 
-    // 依次试各出口（网络层失败才换；HTTP 状态码直接报）
+    // 依次试各候选（网络层失败才换；HTTP 状态码直接报）。镜像候选改写了地址，
+    // 代理候选仍指向同一个 GitHub 原始地址。
     let mut last_error = String::new();
     let mut actual = String::new();
-    for (index, proxy) in candidates.into_iter().enumerate() {
-        match download_to_file(&url, &archive_path, proxy.as_ref()).await {
+    for (index, (target_url, proxy)) in candidates.into_iter().enumerate() {
+        match download_to_file(&target_url, &archive_path, proxy.as_ref()).await {
             Ok(digest) => {
                 last_error.clear();
                 actual = digest;
@@ -163,15 +193,57 @@ pub async fn run_download() -> Result<DownloadOutcome, String> {
     Ok(DownloadOutcome::Done)
 }
 
-/// 出口候选：**下载弹窗里选定的线路**优先且独占；没选时走默认链（直连 →
-/// Clash 混合端口兜底，与 `update::client` 的 `resolveEgressCandidates`
-/// 同一条顺序）。
+/// 下载候选：每一项是 **（要请求的地址, 可选代理出口）**。
 ///
-/// 选定线路失效时明确报错，不静默改走直连；软件更新使用同一约束。
-fn egress_candidates() -> Result<Vec<Option<crate::server::core::proxies::ResolvedProxy>>, String> {
+/// - 选定线路是「镜像」：只走它，地址改写为 `{prefix}{url}`，不走代理；
+/// - 选定线路是「代理」：只走它，地址仍是 GitHub 原始地址（选定线路失效时
+///   明确报错，不静默改走直连；软件更新使用同一约束）；
+/// - 没选（默认链）：**镜像优先 → 直连 → Clash 混合端口兜底**，镜像挂了能
+///   自动降级，不至于下载不了。默认链只取 `MIRROR_PREFIXES` 第一条，避免
+///   网络全不通时依次等好几条镜像超时。
+fn egress_candidates(
+    url: &str,
+) -> Result<Vec<(String, Option<crate::server::core::proxies::ResolvedProxy>)>, String> {
     if let Some(configured) = config::kernel_proxy() {
+        if configured
+            .get("source")
+            .and_then(|value| value.as_str())
+            == Some("mirror")
+        {
+            let prefix = configured
+                .get("prefix")
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| "选定的镜像线路缺少前缀，重新选一条再试".to_string())?;
+            if !is_known_mirror(prefix) {
+                return Err("选定的镜像线路不在支持列表里，重新选一条再试".to_string());
+            }
+            return Ok(vec![(mirror_url(prefix, url), None)]);
+        }
+        // 「直连」显式选择：纯直连 + Clash 混合端口兜底（保持旧的「直连连不上
+        // 就借 Clash 重试一次」语义）。**不能丢给 resolve_account_proxy** ——
+        // 它会把 direct 当成没有监听端口的代理而报错。
+        if configured
+            .get("source")
+            .and_then(|value| value.as_str())
+            == Some("direct")
+        {
+            let mut direct = vec![(url.to_string(), None)];
+            if let Some(ProxyResolution::Resolved(proxy)) =
+                resolve_account_proxy(Some(&json!({
+                    "source": "clash",
+                    "listenerUid": CLASH_MIXED_UID,
+                })))
+            {
+                if proxy.port.is_some() {
+                    direct.push((url.to_string(), Some(proxy)));
+                }
+            }
+            return Ok(direct);
+        }
         return match resolve_account_proxy(Some(&configured)) {
-            Some(ProxyResolution::Resolved(proxy)) if proxy.port.is_some() => Ok(vec![Some(proxy)]),
+            Some(ProxyResolution::Resolved(proxy)) if proxy.port.is_some() => {
+                Ok(vec![(url.to_string(), Some(proxy))])
+            }
             Some(ProxyResolution::Resolved(_)) => Err(
                 "选定的下载出口没有可用的监听端口（内核还没为它分配端口），换一条线路再试".to_string(),
             ),
@@ -181,13 +253,18 @@ fn egress_candidates() -> Result<Vec<Option<crate::server::core::proxies::Resolv
             None => Err("选定的下载出口已不存在，重新选一条线路再试".to_string()),
         };
     }
-    let mut candidates = vec![None];
+    let mut candidates: Vec<(String, Option<crate::server::core::proxies::ResolvedProxy>)> =
+        Vec::new();
+    if let Some(prefix) = MIRROR_PREFIXES.first() {
+        candidates.push((mirror_url(prefix, url), None));
+    }
+    candidates.push((url.to_string(), None));
     if let Some(ProxyResolution::Resolved(proxy)) = resolve_account_proxy(Some(&json!({
         "source": "clash",
         "listenerUid": CLASH_MIXED_UID,
     }))) {
         if proxy.port.is_some() {
-            candidates.push(Some(proxy));
+            candidates.push((url.to_string(), Some(proxy)));
         }
     }
     Ok(candidates)

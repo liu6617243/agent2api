@@ -55,6 +55,8 @@ export type ProxyConfig = {
     username?: string
     password?: string
     nonDirect?: boolean
+    /** `source === 'mirror'` 时的镜像前缀（如 `https://ghfast.top/`） */
+    prefix?: string
   } | null
 }
 

@@ -633,6 +633,28 @@ pub fn describe_account_proxy(config: Option<&Value>) -> Value {
             "error": Value::Null,
         });
     }
+    // 镜像线路：不是代理，不走 resolve_account_proxy（它会当成非法代理报错）。
+    // 只是把 GitHub 地址套一层加速前缀，所以标签直接取镜像域名。
+    if config.get("source").and_then(Value::as_str) == Some("mirror") {
+        let prefix = config
+            .get("prefix")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let host = prefix
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/');
+        return json!({
+            "source": "mirror",
+            "config": config,
+            "label": if host.is_empty() {
+                "GitHub 镜像".to_string()
+            } else {
+                format!("镜像 {host}")
+            },
+            "error": Value::Null,
+        });
+    }
     if is_rotate_config(config) {
         return describe_rotate_proxy(config);
     }

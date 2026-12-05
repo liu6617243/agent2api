@@ -48,6 +48,9 @@ pub mod layout;
 pub mod runtime;
 pub mod zip;
 
+/// 镜像线路白名单（镜像前缀只在 `download` 里定义一份，API 层校验时复用）
+pub use download::{is_known_mirror, MIRROR_PREFIXES};
+
 /// 内核版本（pin 死：换版本时改这里并同步 `assets.rs` 里的 **12 份 sha256**
 /// —— 六个平台 × 压缩包/二进制各一把，不追 latest，避免上游发版悄悄改行为）。
 ///

@@ -58,6 +58,23 @@ function mb(bytes: number | undefined): string {
 }
 
 /**
+ * GitHub 加速镜像线路（**与后端 `sub_kernel/download.rs` 的 `MIRROR_PREFIXES`
+ * 保持一致**，两处列表必须同序同名）。
+ *
+ * 镜像不是代理：它只把 `https://github.com/...` 套一层加速前缀，不依赖内核
+ * 端口，所以装了没装内核都能用；顺序即下拉里的展示顺序，第一条是默认推荐。
+ */
+const MIRRORS = [
+  { prefix: 'https://ghfast.top/', label: 'ghfast.top' },
+  { prefix: 'https://gh-proxy.org/', label: 'gh-proxy.org' },
+  { prefix: 'https://ghproxy.imciel.com/', label: 'ghproxy.imciel.com' },
+  { prefix: 'https://gh-proxy.com/', label: 'gh-proxy.com' },
+] as const
+
+/** 镜像项在下拉里的值前缀（`mirror:<prefix>`） */
+const MIRROR_VALUE_PREFIX = 'mirror:'
+
+/**
  * 像不像一条绝对路径（`D:\x` / `\\server\share\x` / `/x`）。
  *
  * 只管「明显写错」这一步 —— 真正的判据在后端（`api::subscriptions` 用
@@ -112,8 +129,33 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
   }, [status?.installed, importOpen])
 
   const pick = buildProxyPick({ proxyChoice: status?.downloadProxy ?? null, pool, poolError })
-  const currentProxy = proxyValue ?? pick.current
-  const selectedProxy = pick.items.find(item => item.value === currentProxy) ?? pick.selected
+  // 已存的线路 → 还原成下拉里的值。`buildProxyPick` 只认「直连 / 代理池」，
+  // 镜像和 direct 要单独映射，否则会被当成「已设置」占位项。
+  const storedSource = status?.downloadProxy?.source
+  const storedMirrorPrefix =
+    storedSource === 'mirror' ? String(status?.downloadProxy?.config?.prefix || '') : ''
+  const mirrorItems = MIRRORS.map(mirror => ({
+    value: `${MIRROR_VALUE_PREFIX}${mirror.prefix}`,
+    label: t('镜像 {host}', { host: mirror.label }),
+    disabled: false,
+  }))
+  // buildProxyPick 在「已存的是镜像」时会补一条「已设置」占位项，这里是噪音，滤掉
+  const baseItems = storedMirrorPrefix
+    ? pick.items.filter(item => item.value !== PROXY_OTHER_CURRENT)
+    : pick.items
+  const items = [...mirrorItems, ...baseItems]
+  // 默认（从没选过）：显示第一条镜像 —— 后端默认链也是「镜像优先 + 降级」，
+  // 显示与行为一致；用户显式选过则按存的还原
+  const currentProxy =
+    proxyValue ??
+    (storedMirrorPrefix
+      ? `${MIRROR_VALUE_PREFIX}${storedMirrorPrefix}`
+      : storedSource === 'direct'
+        ? ''
+        : status?.downloadProxy
+          ? pick.current
+          : `${MIRROR_VALUE_PREFIX}${MIRRORS[0].prefix}`)
+  const selectedProxy = items.find(item => item.value === currentProxy) ?? pick.selected
   const defaultDir = status?.kernelDirDefault || ''
 
   /** 开始下载：先把两个选择交给后端（它先落配置再下载），进度由全局快照推进 */
@@ -128,12 +170,24 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
     setBusy(true)
     try {
       const payload: KernelDownloadChoice = { dir: trimmed }
-      // 占位项（存量里直接引用 Clash 出口 / 自定义形状）不代表用户的新选择：
-      // 不带上 proxy 字段 = 后端维持已存的那份，与「选它等于维持现状」一致
-      if (currentProxy !== PROXY_OTHER_CURRENT) {
-        payload.proxy = currentProxy === ''
-          ? null
-          : { source: 'pool', proxyId: currentProxy.slice(POOL_VALUE_PREFIX.length) }
+      // 首次打开、没动过、也没存过：不写 proxy，让后端走默认链（镜像优先 →
+      // 直连 → Clash 兜底），镜像挂了能自动降级 —— 显示 ghfast.top 与实际一致。
+      // 占位项（存量里直接引用 Clash 出口 / 自定义形状）也不代表新选择。
+      const untouchedDefault = proxyValue === null && !status?.downloadProxy
+      if (!untouchedDefault && currentProxy !== PROXY_OTHER_CURRENT) {
+        if (currentProxy.startsWith(MIRROR_VALUE_PREFIX)) {
+          // 显式选镜像：只走它（失败明确报错，让用户换一条）
+          payload.proxy = {
+            source: 'mirror',
+            prefix: currentProxy.slice(MIRROR_VALUE_PREFIX.length),
+          }
+        } else if (currentProxy === '') {
+          // 显式选直连：传 direct（不是 null）—— null 会落到「镜像优先」的默认链，
+          // 与界面显示「直连」不符
+          payload.proxy = { source: 'direct' }
+        } else {
+          payload.proxy = { source: 'pool', proxyId: currentProxy.slice(POOL_VALUE_PREFIX.length) }
+        }
       }
       // **不 await**：下载最长几分钟，弹窗靠快照渲染进度，等它会把按钮卡住
       void downloadKernel(payload)
@@ -229,7 +283,7 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
                   <SelectValue className='min-w-0 truncate'>{selectedProxy?.label || t('直连')}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
-                  {pick.items.map(item => (
+                  {items.map(item => (
                     <SelectItem key={item.value} value={item.value} disabled={item.disabled}>{item.label}</SelectItem>
                   ))}
                 </SelectContent>
@@ -240,6 +294,9 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
                       error: String(status?.downloadProxy?.error || ''),
                     })
                   : t('选项来自「网络代理」页（Clash Verge 同步的出口在这里可用；订阅节点要等内核起来才有端口）。选「直连」时连不上会自动借 Clash 混合端口重试一次；选定某条线路后只走它。')}
+              </div>
+              <div className='text-[12px] text-subtle'>
+                {t('镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。')}
               </div>
             </div>
 
