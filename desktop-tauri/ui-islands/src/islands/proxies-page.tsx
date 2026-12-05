@@ -244,8 +244,9 @@ function ProxiesPage() {
           onCheckedChange={next => void toggleItem(item, next)} />
       }
       case 'speed': {
-        /* 连接速度：只把一次测试的耗时压成「一个数字 + 一档颜色」，
-           与代理客户端节点面板同款 —— 一眼扫谁快谁慢，不必逐行点开。
+        /* 延迟（列名 2026-12-05 由「连接速度」改来）：只把一次测试的耗时压成
+           「一个数字 + 一档颜色」，与代理客户端节点面板同款 —— 一眼扫谁快谁慢，
+           不必逐行点开。单位是 ms/s，测的是往返耗时，不是带宽。
            测试中给转圈；数据来自 lastTest（与「最近检测」列同源）。 */
         if (snapshot.testing === item.id) return <span className='inline-flex w-full justify-center text-muted-foreground'><Spinner /></span>
         const speed = speedInfo(item)

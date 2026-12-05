@@ -27,10 +27,10 @@ type Align = 'left' | 'center' | 'right'
 export type ProxyColumn = { key: string; label: string; align?: Align }
 
 /**
- * 八列：勾选 / 节点 / 地址 / 使用情况 / 启用 / 连接速度 / 最近检测 / 操作。
+ * 八列：勾选 / 节点 / 地址 / 使用情况 / 启用 / 延迟 / 最近检测 / 操作。
  *
  * 默认对齐照接入前的口径：勾选与启用居中（那两格装的是控件，居中的中轴更整齐）、
- * 操作居右（贴住表格右缘是一条整齐的竖线）、连接速度居中（一列彩色数字，等宽轴对齐）、
+ * 操作居右（贴住表格右缘是一条整齐的竖线）、延迟居中（一列彩色数字，等宽轴对齐）、
  * 其余左对齐（地址与失败原因是长文本）。
  * 「勾选」在表头那一格是全选复选框、没有文案，但列设置面板里得有个名字 ——
  * 空串会退化成原始 key（与账号表的「选择」同一条约定）。
@@ -41,7 +41,10 @@ export const PROXY_COLUMNS: readonly ProxyColumn[] = [
   { key: 'addr', label: t('地址') },
   { key: 'usage', label: t('使用情况') },
   { key: 'state', label: t('启用'), align: 'center' },
-  { key: 'speed', label: t('连接速度'), align: 'center' },
+  // 列名叫「延迟」而不是「连接速度」（2026-12-05 用户报「连接速度跟延迟是一个
+  // 意思吗」后改名）：这一列装的是**一次探测请求的往返耗时**，单位 ms/s，
+  // 越小越好 —— 与带宽、下载速度无关。叫「速度」会让人以为单位是 Mbps。
+  { key: 'speed', label: t('延迟'), align: 'center' },
   { key: 'test', label: t('最近检测') },
   { key: 'act', label: t('操作'), align: 'right' },
 ]

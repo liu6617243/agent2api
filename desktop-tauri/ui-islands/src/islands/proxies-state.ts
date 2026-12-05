@@ -148,7 +148,7 @@ export function durationText(value: unknown): string {
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
 }
 
-/** 连接速度档位：与代理客户端节点面板同一语义 —— 绿快 / 黄中 / 红慢或超时 / 灰未测 */
+/** 延迟档位（列名 2026-12-05 由「连接速度」改来）：与代理客户端节点面板同一语义 —— 绿快 / 黄中 / 红慢或超时 / 灰未测 */
 export type SpeedTone = 'success' | 'warning' | 'destructive' | 'muted'
 
 /**
