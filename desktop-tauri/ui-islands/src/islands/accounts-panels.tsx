@@ -1547,7 +1547,13 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
   // 当前值映射回下拉的值域：池条目用 `pool:<id>`、其余（Clash 直引 / custom /
   // 轮询 / 坏形状）落到补位项 —— 绝不能回落成「直连」：那会把「配置坏了」显示成「没配」
   let current = ''
-  if (source === 'pool' && proxy?.config?.proxyId) current = `${POOL_VALUE_PREFIX}${proxy.config.proxyId}`
+  // `direct` 必须映射到固定项（空值）：它与「直连」是同一件事，只是
+  // 添加账号时默认落库 `{source:'direct'}`（见 add-account-bridge 的保存），
+  // 后端 describe 会返回 `label:"直连"` 的**非空**对象。若让它走下面的
+  // 补位项分支，下拉里就会再画一条「直连」—— 用户看到两个一模一样的项
+  // （2026-12-05 报障）。这条分支不要删。
+  if (source === 'direct') current = ''
+  else if (source === 'pool' && proxy?.config?.proxyId) current = `${POOL_VALUE_PREFIX}${proxy.config.proxyId}`
   else if (proxy) current = PROXY_CUSTOM_CURRENT
 
   const items: Array<{ value: string; label: string; disabled?: boolean }> = [{ value: '', label: t('直连') }]
