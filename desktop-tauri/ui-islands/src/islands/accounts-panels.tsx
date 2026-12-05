@@ -296,8 +296,10 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
           {pageCount !== undefined ? <span className='grp-stat'>{t('本页 {n} 个', { n: pageCount })}</span> : null}
           {balance && (group.summary?.total ?? group.members.length) > 1 ? <GroupBalanceBadge balance={balance} /> : null}
           {/* 折叠时也要能看见「这一家最早什么时候作废」——「有效期」列在折叠后
-              整行被收起来，用户只剩这一条线索。没有到期信息的组不渲染
-              （判据见 groupFirstExpiryOf，读不到余额一律不参与）*/}
+              整行被收起来，用户只剩这一条线索。两种情况都不渲染：
+              ① 读不到余额（没查过 / 查失败 / 不申报 creditExpiry）；
+              ② 最先到期的那一批还在 **7 天之外** —— 横幅只留「该处理了」的。
+              两条判据都在 groupFirstExpiryOf 里，这里只管有没有值。*/}
           {firstExpiry ? <GroupFirstExpiryBadge expiry={firstExpiry} now={now} /> : null}
           {sortSummary ? (
             <Button size='default' variant='ghost' type='button' className='grp-sort-mark'

@@ -153,6 +153,12 @@ export function groupBalanceOf(members: AccountRecord[], scope: 'group' | 'filte
  * 读不到余额（没查过 / 查失败 / 这家根本不申报 `creditExpiry`）一律跳过：
  * 拿「不知道」去占「最先到期」的位置，会让一个没查过余额的组看起来最紧急。
  * 全组都没有 → 返回 `null`，调用方不渲染这枚徽章（用户要求的「不显示」）。
+ *
+ * ── 7 天门外整组返回 `null`（2026-12-05）─────────────────────
+ * 分组带是横幅不是读数区。超过 7 天的批次挂在上面只是在抢注意力 ——
+ * 用户明确要「只有当小于 7 天时才显示，大于 7 天时不用显示」。
+ * 所以「不该显示」与「没有」在这里**合并成同一个返回值**：调用方只判断
+ * `firstExpiry` 有没有值，不必再拿一次阈值。
  */
 export type GroupFirstExpiry = {
   expireAt: number
@@ -190,6 +196,12 @@ export function groupFirstExpiryOf(members: AccountRecord[], now = Date.now()): 
   // 计数在循环结束后才定型：循环中途的 `withExpiry` 只是"扫到第几个"，
   // 不是全组的值 —— 之前把它写进 `best` 再回填，读起来像 bug。
   if (!best) return null
+  // 7 天门外整组都不显示（2026-12-05 用户定：「只有当小于 7 天时才显示」）。
+  // 判断放在这里而不是只在徽章组件里，是为了让「取不取值」与「显不显示」
+  // 只有一个出处 —— 两处各写一次阈值，改动时必漏一处。
+  // `withExpiry` 仍按**全部**账号计：它说的是"有几个账号有到期信息"，
+  // 与"这一批急不急"是两个问题，不能因为过滤而把分母改小。
+  if (best.expireAt - now > CREDIT_EXPIRY_WINDOW_MS) return null
   return {
     expireAt: best.expireAt,
     remain: best.remain,
@@ -208,14 +220,24 @@ export function groupFirstExpiryOf(members: AccountRecord[], now = Date.now()): 
  * 时看到的是同一个形状，用户不必学两套读法。差别只有一处 —— 这里带 `title`
  * 说清「取自哪个账号」，因为组里有多个账号时这个读数只代表其中一个。
  *
- * `soon` 用 **7 天**而不是 3 天：它与「本周要作废」那个口径（`CREDIT_EXPIRY_WINDOW_MS`）
- * 同一档 —— 两处都是「这一周该处理了」，阈值不同会让同一批积分在一处报警、在
- * 另一处安静。
+ * ── 只在 7 天内显示，超过就整枚不渲染（2026-12-05 用户定）──
+ * 分组带是一条**横幅**，不是读数区：凡是「还早」的信息挂在那里都只是在抢注意力。
+ * 用户的原话是「只有当小于 7 天时才显示，大于 7 天时不用显示」—— 所以这里
+ * 不只是「不标黄」，而是**整枚 `return null`**。想「知道全部批次」的话，
+ * 展开后行内的「有效期」列一直写着。
+ *
+ * 阈值与「本周要作废」那个口径（`CREDIT_EXPIRY_WINDOW_MS` = 7 天）同一档：
+ * 两处都回答「这一周该处理了吗」，阈值不同会让同一批积分在一处报警、在另一处安静。
+ *
+ * 因此这里**没有第二档颜色**：能进到这个函数的都是 7 天内的，统一用 warn 色。
+ * （早先的 `soon ? warn : ok` 两档已删 —— 剩下的只有一档，留着分支等于留一个
+ * 永远为真的判断。）
  */
 export function GroupFirstExpiryBadge({ expiry, now = Date.now() }: { expiry: GroupFirstExpiry; now?: number }) {
   const left = expiry.expireAt - now
+  // 7 天外的过滤在 `groupFirstExpiryOf` 里（单一出处）；这里只剩「算完到渲染
+  // 之间恰好跨过到期点」的一线兜底 —— 与行内有效期格的 `left <= 0` 同义。
   if (left <= 0) return null
-  const soon = left <= CREDIT_EXPIRY_WINDOW_MS
   const text = left < 3600e3 ? t('{n} 分钟后', { n: Math.max(1, Math.round(left / 60e3)) })
     : left < 48 * 3600e3 ? t('{n} 小时后', { n: (left / 3600e3).toFixed(1) })
       : t('{n} 天后', { n: Math.floor(left / 24 / 3600e3) })
@@ -238,7 +260,7 @@ export function GroupFirstExpiryBadge({ expiry, now = Date.now() }: { expiry: Gr
     t('每一批积分独立计时'),
   ].filter(Boolean).join('；')
   return (
-    <span className={`grp-balance grp-expiry ${soon ? 'warn' : 'ok'}`} title={title}>
+    <span className='grp-balance grp-expiry warn' title={title}>
       <span className='k'>{t('最先到期')}</span>
       <b className='v'>{text}</b>
       {pointsText ? <span className='u'>{pointsText}</span> : null}

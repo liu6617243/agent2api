@@ -533,13 +533,12 @@ body.queue-dragging * { cursor: grabbing; }
 .grp-balance .warn-mark { color: var(--warn); font-size: 10px; }
 
 /* ─── 折叠时的「最先到期」读数 ────────────────────────────────
-   与「可用合计」同族（同字号 / 同分隔线），但**读数用 warn 色**：它回答的是
-   「什么时候要作废」，与余额那种「现在有多少」不是一类信息，同色会让人以为是
-   同一枚徽章的两个数字。只有 <3 天时整枚转 warn（`.warn`），平时 `.ok` 保持
-   中性 —— 全部标黄等于全部不标。
-   「该批剩余」压淡一档：它是脚注，主读数是时间。 */
-.grp-expiry .v { color: var(--text); }
-.grp-expiry.warn .v { color: var(--warn); }
+   与「可用合计」同族（同字号 / 同分隔线），但**只在 7 天内才出现**：
+   超过 7 天整枚不渲染（判据在 `GroupFirstExpiryBadge`），所以能渲染出来的
+   都是「这一周该处理了」，统一用 warn 色，没有第二档。
+   早先这里是「读数字色 + 7 天内转黄」两档，用户报「黑色不太显眼」后退成
+   单一 warn —— 既然只剩紧急档，就不该再有一个「不紧急但还在」的颜色。 */
+.grp-expiry .v { color: var(--warn); }
 .grp-expiry .u { color: var(--text-3); }
 
 .grp-spacer { flex: 1 1 auto; }
