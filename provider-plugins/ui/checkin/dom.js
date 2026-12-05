@@ -116,13 +116,12 @@ export function icon(name, size = 16) {
  * 而不是「一个灰底字母」。
  *
  * ── 哪些 id 没有专属图 ──────────────────────────────────────
- * 国际版与国内版共用同一张（`workbuddy-intl` → `workbuddy`、`qoder-intl` →
- * `qoder` …），与宿主 `PROVIDER_ICONS` 的回落口径一致：两家本来就是一条
+ * 国际版与国内版共用同一张（`workbuddy-intl` → `workbuddy` …），与宿主
+ * `PROVIDER_ICONS` 的回落口径一致：两家本来就是一条
  * 产品线，硬凑一张不同的图反而让人以为是两个东西。
  */
 const ICON_FALLBACK = {
   'workbuddy-intl': 'workbuddy',
-  'qoder-intl': 'qoder',
   'cline-pass': 'cline',
   'accio-cn': 'accio',
 };

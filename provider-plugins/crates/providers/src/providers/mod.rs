@@ -81,13 +81,11 @@ pub fn registry() -> Vec<BoxProvider> {
         list.push(Box::new(monkeycode::MONKEYCODE_CN));
     }
 
-    // Qoder 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）
-    #[cfg(feature = "qoder")]
-    {
-        list.push(Box::new(qoder::QODER_CN));
-        list.push(Box::new(qoder::QODER_INTL));
-    }
-
+    // Qoder 中国版 / 国际版已下线（2026-12-05）。`qoder` 模块**保留** ——
+    // 千问办公与它是同一套协议栈，实现共用（见下一条与 `qoder/endpoints.rs`
+    // 的模块头）；`QODER_CN` / `QODER_INTL` 两个静态也留着，只是不再注册。
+    // 以后要恢复，就在这里加回 `#[cfg(feature = "qoder")] { push(CN); push(INTL); }`。
+    //
     // 千问办公与 Qoder 是同一套协议栈，实现共用 `qoder` 模块（见
     // `qoder/endpoints.rs` 的模块头）；两版同样是两个 provider、两个实例。
     #[cfg(feature = "qwenwork")]

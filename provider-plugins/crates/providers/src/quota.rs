@@ -36,7 +36,7 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
         "codearts" => codearts(provider, report, &mut sources),
         "atomcode" => atomcode(provider, report, &mut sources),
         "accio-cn" => accio(provider, report, &mut sources),
-        "qoder" | "qoder-intl" => credits(provider, report, unit, &mut sources),
+        // Qoder 中国版 / 国际版已下线（2026-12-05），不再有实例走到这里。
         // 千问办公的额度文档与 Qoder 是同一个形状（逐桶明细在 `credits` 里，
         // 见 `qoder/balance.rs` 的 `qwenwork_document`）；单位固定 credits。
         "qwenwork" | "qwenwork-intl" => credits(provider, report, "credits", &mut sources),

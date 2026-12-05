@@ -61,18 +61,6 @@
       "default_enabled": true
     },
     {
-      "id": "qoder",
-      "label": "Qoder 中国版",
-      "order": 22,
-      "default_enabled": true
-    },
-    {
-      "id": "qoder-intl",
-      "label": "Qoder 国际版",
-      "order": 23,
-      "default_enabled": true
-    },
-    {
       "id": "qwenwork",
       "label": "千问办公 国内版",
       "order": 24,

@@ -107,28 +107,6 @@
         "pt-BR": "As sessões não têm endpoint de renovação. Saldo, check-in e recompensas não foram confirmados; flags desativadas não comprovam ausência no serviço upstream."
       }]
     },
-    "qoder": {
-      "capabilities": { "claims": { "status": "not_applicable" } },
-      "notes": [{
-        "zh-CN": "每日签到通过活动领取完成，活动窗口每天 10:00（UTC+8）刷新。",
-        "zh-Hant": "每日簽到透過活動領取完成，活動時段每天 10:00（UTC+8）更新。",
-        "en": "Daily check-in uses campaign claims; the campaign window refreshes at 10:00 (UTC+8).",
-        "ja": "毎日のチェックインはキャンペーン取得で行い、毎日 10:00（UTC+8）に更新されます。",
-        "ko": "일일 체크인은 캠페인 수령으로 처리하며 매일 10:00(UTC+8)에 갱신됩니다.",
-        "pt-BR": "O check-in diário usa resgates de campanha; a janela é renovada às 10:00 (UTC+8)."
-      }]
-    },
-    "qoder-intl": {
-      "capabilities": { "claims": { "status": "not_applicable" } },
-      "notes": [{
-        "zh-CN": "每日奖励领取需要 UMID 设备风控组件，按账号状态和上游活动规则执行。",
-        "zh-Hant": "每日獎勵領取需要 UMID 裝置風控元件，依帳號狀態和上游活動規則執行。",
-        "en": "Daily reward claims require the UMID device-risk component and depend on account state and upstream campaign rules.",
-        "ja": "毎日の報酬取得には UMID 端末認証コンポーネントが必要で、アカウント状態と上流のキャンペーン規則に従います。",
-        "ko": "일일 보상 수령에는 UMID 기기 위험 관리 구성 요소가 필요하며 계정 상태와 상위 캠페인 규칙을 따릅니다.",
-        "pt-BR": "Os resgates diários exigem o componente UMID de verificação do dispositivo e dependem da conta e das regras da campanha upstream."
-      }]
-    },
     "qwenwork": {
       "capabilities": { "claims": { "status": "not_applicable" } },
       "notes": [
