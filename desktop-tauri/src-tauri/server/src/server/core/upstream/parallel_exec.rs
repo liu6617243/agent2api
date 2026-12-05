@@ -75,12 +75,11 @@ pub(super) async fn execute_single_target_for_parallel(
     if let Some(decision) = target.decision.clone() {
         branch_telemetry.set_route_decision(decision);
     }
-    if target.proxy_notice.is_some() && ctx.proxy_override.is_none() {
-        return Err(GatewayError::with_status(
-            400,
-            "指定账号的代理不可用；未回退直连、系统代理或其他账号",
-        )
-        .with_code("account_proxy_unavailable"));
+    // 这一支的账号出口不可用：让**这一支**失败就好，调度器会换下一个候选
+    // （并发竞速本身就是「多支一起试」，不需要在这里换号）。文案直接用选路
+    // 阶段记下的原因，别再写成「指定账号」—— 大多数请求并没有点名账号。
+    if let Some(notice) = target.proxy_notice.clone().filter(|_| ctx.proxy_override.is_none()) {
+        return Err(GatewayError::with_status(400, notice).with_code("account_proxy_unavailable"));
     }
 
     let direct = match ctx.proxy_override {

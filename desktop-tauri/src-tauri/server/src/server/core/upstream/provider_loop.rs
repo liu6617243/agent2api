@@ -218,6 +218,10 @@ pub(super) fn take_switch(switches_left: &mut usize, total: usize) -> bool {
 /// 事件，会话式与自定义的措辞与记账号的时机也不同 —— 见各自的代码处说明。）
 ///
 /// `stage` 只影响日志措辞（「转发失败」/「在本机就发不出去」），不参与任何判定。
+///
+/// `session` 只用来在日志里补账号昵称（见 `account_label` 的兜底顺序），传 `None`
+/// 表示「此刻还没解析出会话」—— 选路刚结束、代理就不可用那条路径就是这种状态
+/// （见 `attempt_queue` 里 `proxy_notice` 那一支），账号名从 `target.account` 取。
 #[allow(clippy::too_many_arguments)]
 fn defer_to_next_account(
     service: &UpstreamService,
@@ -225,7 +229,7 @@ fn defer_to_next_account(
     cooldown_keys: &rotate::CooldownKeys<'_>,
     tried_ids: &mut Vec<String>,
     target: &RouteTarget,
-    session: &Value,
+    session: Option<&Value>,
     provider_id: &str,
     model: &str,
     stage: &str,
@@ -235,6 +239,10 @@ fn defer_to_next_account(
     pinned: Option<&str>,
     request_routing: &super::route_context::RequestRouting,
 ) -> bool {
+    // 下面只拿它补日志里的账号昵称；没有会话时用空对象兜底，`account_label`
+    // 会先取 `target.account` 里的名字，取不到才回落到 `account_id`
+    let empty = Value::Null;
+    let session = session.unwrap_or(&empty);
     if let Some(account_id) = target.attempt_key() {
         if !tried_ids.contains(&account_id) {
             tried_ids.push(account_id);
@@ -774,11 +782,42 @@ async fn attempt_queue(
         if let Some(override_proxy) = ctx.proxy_override {
             target.proxy = override_proxy.clone();
             target.proxy_notice = None;
-        } else if target.proxy_notice.is_some()
-        {
-            return Err(GatewayError::with_status(400,
-                "指定账号的代理不可用；未回退直连、系统代理或其他账号")
-                .with_code("account_proxy_unavailable"));
+        } else if let Some(notice) = target.proxy_notice.clone() {
+            // ── 账号的出口不可用：**换号**，不是整份请求失败 ─────────────
+            // 这里的失败是「这个账号发不出去」，与「这份请求本身坏了」不是一回事 ——
+            // 换一个出口正常的账号发同一份 body 完全可能成功。旧实现直接
+            // `return Err(400)`，于是队列里 12 个账号、几十次换号预算一次都没用上，
+            // 整份请求当场失败（2026-12-05 实测：`attempts=1`、`attempt_details=[]`、
+            // `provider` / `account_name` 全空 —— 连是哪个账号的代理坏了都没记下来，
+            // 用户拿着这条 400 无从下手）。
+            //
+            // 唯一例外是**用户点名了账号**（`pinned_account`）：换号等于违背指令，
+            // 那种情况下报错才是对的。
+            let error = GatewayError::with_status(400, notice)
+                .with_code("account_proxy_unavailable");
+            if ctx.pinned_account.is_some() {
+                return Err(error);
+            }
+            if defer_to_next_account(
+                service,
+                provider_ids,
+                &cooldown_keys,
+                &mut tried_ids,
+                &target,
+                None,
+                &target.provider,
+                &model,
+                "代理不可用",
+                error.status_code,
+                &mut switches_left,
+                switch_total,
+                ctx.pinned_account,
+                &ctx.routing,
+            ) {
+                last_error = Some(error);
+                continue 'accounts;
+            }
+            return Err(error);
         }
         let direct = match ctx.proxy_override {
             Some(proxy) => proxy.is_none(),
@@ -1004,6 +1043,35 @@ async fn attempt_queue(
             Ok(session) => session,
             Err(error) => {
                 if ctx.telemetry.replay_guard().blocked() { return Err(error); }
+                // ── 建会话这一步就报「代理不可用」：换号 ──────────────────
+                // 订阅型家把出口校验放在 `snapshot` 里（见
+                // `codex_subscription::account::account_proxy`），所以这条错误可能在
+                // 选路阶段看不出来、到这里才冒出来。它与选路那条 `proxy_notice`
+                // 是同一件事 —— **这个账号发不出去**，不是这份请求本身有问题。
+                // 只对这一个错误码放行：其余建会话失败（凭据缺失 / 401）保持原样。
+                if error.code.as_deref() == Some("account_proxy_unavailable") && ctx.pinned_account.is_none() {
+                    let error = error;
+                    if defer_to_next_account(
+                        service,
+                        provider_ids,
+                        &cooldown_keys,
+                        &mut tried_ids,
+                        &target,
+                        None,
+                        provider_id,
+                        &model,
+                        "代理不可用",
+                        error.status_code,
+                        &mut switches_left,
+                        switch_total,
+                        ctx.pinned_account,
+                        &ctx.routing,
+                    ) {
+                        last_error = Some(error);
+                        continue 'accounts;
+                    }
+                    return Err(error);
+                }
                 // ── 默认登录态的兜底（Agent2API W3-T4）──────────────────
                 // `session_for(None)` 只认「auth 层认识的默认登录态」：workbuddy 是
                 // `WORKBUDDY_TOKEN` 环境变量 + 账号文件派生的当前账号。小浣熊的
@@ -1065,6 +1133,34 @@ async fn attempt_queue(
                     ctx.telemetry.note_attempt_started(provider_id, &name);
                     ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
                     super::error_policy_finish::forget_sticky(service, ctx, sticky, Some(&attempt_key));
+                    // 建会话阶段才发现代理不可用（订阅型家把 `proxy.state: failed` 报在
+                    // 这里，见 `codex_subscription::account::account_proxy`）—— 与选路那条
+                    // 判据同一件事：**这个账号发不出去**，换一个出口正常的账号发同一份
+                    // body 完全可能成功。只对这一个错误码放行，其余凭证类错误（401 /
+                    // 凭据不完整）保持原样直接终止。
+                    if error.code.as_deref() == Some("account_proxy_unavailable") {
+                        let error = error;
+                        if defer_to_next_account(
+                            service,
+                            provider_ids,
+                            &cooldown_keys,
+                            &mut tried_ids,
+                            &target,
+                            Some(&session),
+                            provider_id,
+                            &model,
+                            "代理不可用",
+                            error.status_code,
+                            &mut switches_left,
+                            switch_total,
+                            ctx.pinned_account,
+                            &ctx.routing,
+                        ) {
+                            last_error = Some(error);
+                            continue 'accounts;
+                        }
+                        return Err(error);
+                    }
                     return Err(error);
                 }
                 Err(error) => logging::verbose(
@@ -1256,7 +1352,16 @@ async fn attempt_queue(
                     // 换个账号发的是同一份坏请求，换满预算只会把一次 400 变成四条
                     // 400，并把真实原因埋进顺延链里。
                     let account_unavailable = error.code.as_deref().is_some_and(|code| {
-                        matches!(code, "account_model_unavailable" | "account_model_permissions_unknown")
+                        matches!(
+                            code,
+                            "account_model_unavailable"
+                                | "account_model_permissions_unknown"
+                                // 代理不可用同样属于「这个账号发不出去」：出口坏了，
+                                // 换一个出口正常的账号发同一份 body 完全可能成功。
+                                // 归进这里而不是走下面的「直接终止」，否则订阅型 / CLI
+                                // 型提供商在构造期发现代理坏了就会整份请求失败。
+                                | "account_proxy_unavailable"
+                        )
                     });
                     if i32::from(readiness::LOCAL_PRECONDITION_STATUS) != error.status_code {
                         if account_unavailable || error.status_code == 501 {
@@ -1276,7 +1381,7 @@ async fn attempt_queue(
                         &cooldown_keys,
                         &mut tried_ids,
                         &target,
-                        &session,
+                        Some(&session),
                         provider_id,
                         &model,
                         "在本机就发不出去",
