@@ -75,7 +75,14 @@ function ProxiesPage() {
   const ready = snapshot.data !== null
   const selectedCount = snapshot.selected.size
   const progress = snapshot.batchProgress
+  /** 写操作的互斥闸：批量删除 / 批量测试 / 同步 / 在途单条动作期间，一切会改池的
+      动作都停 —— 删除是逐条整份重写池，并发写会互相覆盖（丢更新）。 */
   const locked = snapshot.syncing || snapshot.batchBusy || snapshot.testing !== null || snapshot.pending.size > 0
+  /** 只读动作（勾选 / 取消选择 / 刷新）的闸：**不含** `batchBusy`。
+      批量删除要跑几十秒，这期间用户仍然应该能勾、能取消、能刷新看进度 ——
+      它们不写池，放行不会破坏任何一致性（2026-12-05 报「删除过程中什么都
+      做不了」）。`syncing` 仍锁：同步会把列表整份换掉，勾选会错位。 */
+  const browseLocked = snapshot.syncing || snapshot.testing !== null || snapshot.pending.size > 0
   const columns = visibleColumns()
   /** 当前探测到的代理客户端名（Clash Verge / EasyClash）：页面上所有念牌子的地方都读它 */
   const provider = clashProviderLabel(snapshot.data?.clash)
@@ -129,7 +136,7 @@ function ProxiesPage() {
   function cell(column: string, item: ProxyPoolItem): React.ReactNode {
     switch (column) {
       case 'pick':
-        return <Checkbox checked={isPicked(item.id)} disabled={locked}
+        return <Checkbox checked={isPicked(item.id)} disabled={browseLocked}
           aria-label={t('勾选「{name}」', { name: item.name || t('未命名') })}
           onCheckedChange={next => togglePick(item.id, next)} />
       case 'name': {
@@ -421,7 +428,7 @@ function ProxiesPage() {
           <Button variant='outline' disabled={locked} onClick={() => setSettingsOpen(true)}>
             <SlidersIcon />{t('测试设置')}
           </Button>
-          <Button variant='outline' disabled={snapshot.loading || locked} onClick={() => { void loadPanel(); void loadSection(true) }}>
+          <Button variant='outline' disabled={snapshot.loading || browseLocked} onClick={() => { void loadPanel(); void loadSection(true) }}>
             <RefreshIcon spinning={snapshot.loading} />{snapshot.loading ? t('刷新中…') : t('刷新')}
           </Button>
         </div>
@@ -431,6 +438,23 @@ function ProxiesPage() {
       <div className='px-3 pt-3'>
         <KernelBar showPortRange />
       </div>
+      {/* 后台删除进度条（2026-12-05）：确认后弹窗立刻关掉、删除在后台逐条跑，
+          这条是用户唯一的「它还在动」凭据。
+          刻意**不**挂在「清理失败节点」按钮上：那颗按钮依赖 `failedRows`，
+          用户一切筛选档（比如切到「全部」）它就消失，进度跟着一起没了。
+          删除期间写操作仍然互斥（`locked`）—— 并发写会互相覆盖，这是必要的；
+          但浏览、筛选、翻页、切到别的页面都不受影响，删除本身也不会因为
+          离开本页而中断（它跑在模块级状态里，不依赖组件挂载）。 */}
+      {snapshot.batchKind === 'remove' && progress ? <div className='proxy-task-bar' role='status' aria-live='polite'>
+        <span className='proxy-task-text'>
+          {t('正在后台删除 {done} / {total}', { done: progress.done, total: progress.total })}
+        </span>
+        <span className='proxy-task-track' aria-hidden='true'>
+          <span className='proxy-task-fill'
+            style={{ width: `${Math.max(2, Math.round((progress.done / Math.max(1, progress.total)) * 100))}%` }} />
+        </span>
+        <span className='proxy-task-hint'>{t('可以继续筛选、翻页或切到其他页面，删完会提示')}</span>
+      </div> : null}
       {selectedCount ? <div className='batch-bar active'>
         <span className='batch-count'>{t('已选')} <b>{selectedCount}</b> {t('个')}</span>
         <div className='batch-actions'>
@@ -439,7 +463,7 @@ function ProxiesPage() {
             const prepared = prepareBatchRemove()
             if (prepared) setDeleteTarget({ mode: 'batch', items: prepared.deletable, skipped: prepared.skipped })
           }}>{t('批量删除')}</Button>
-          <Button variant='outline' disabled={locked} onClick={clearSelection}>{t('取消选择')}</Button>
+          <Button variant='outline' disabled={browseLocked} onClick={clearSelection}>{t('取消选择')}</Button>
         </div>
       </div> : <ResponsiveSheet open={filterOpen} onOpenChange={setFilterOpen} title={t('筛选')}
         inlineClassName='flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-3'
@@ -500,7 +524,7 @@ function ProxiesPage() {
         <Table container={false} className='models-table proxies-table'>
           <colgroup>{columns.map(column => <col key={column.key} data-col={column.key} className={COL_CLASS[column.key] || undefined} />)}</colgroup>
           <TableHeader><TableRow>{columns.map(column => <TableHead key={column.key} data-col={column.key} className={`ta-${column.align}`}>
-            {column.key === 'pick' ? <Checkbox checked={allPicked} indeterminate={somePicked} disabled={!shownIds.length || locked}
+            {column.key === 'pick' ? <Checkbox checked={allPicked} indeterminate={somePicked} disabled={!shownIds.length || browseLocked}
               aria-label={t('全选当前筛选出的出口')} onCheckedChange={next => setAllPicked(shownIds, next)} /> : column.label}
           </TableHead>)}</TableRow></TableHeader>
           <TableBody>{pageRows.length ? groupRows() : <TableRow><TableCell colSpan={columns.length} className='empty'>

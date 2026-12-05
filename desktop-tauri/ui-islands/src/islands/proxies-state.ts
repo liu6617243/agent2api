@@ -697,6 +697,19 @@ export async function removeItem(item: ProxyPoolItem): Promise<void> {
 const TEST_CONCURRENCY = 8
 
 /**
+ * 批量删除时 UI 的最小刷新间隔（毫秒）。
+ *
+ * 删除本身**必须串行**：每条都整份重写池（kv 一个键），并发写会互相覆盖，
+ * 后一条的读发生在先一条写之前时，先一条的删除就被吞掉了（丢更新）。
+ * 但「串行删除」不等于「串行刷新界面」—— 218 条如果每条都 accept 一次整份
+ * payload，就是 218 次整表重渲染，主线程被占满，用户看着就是卡死。
+ *
+ * 120ms 是「进度条看起来是连续的」与「别把主线程占住」之间的折中：
+ * 218 条最多刷几十次，而不是两百多次。
+ */
+const REMOVE_PAINT_MS = 120
+
+/**
  * 把一条测试结果合进本地条目。
  *
  * 并发批量**不能**走 `accept({ items })`：那条路会用响应里的整份 items 覆盖
@@ -813,18 +826,35 @@ export async function executeBatchRemove(
   const bridge = wb().workbuddyDesktop
   if (typeof bridge?.removeProxyPoolItem !== 'function') return
   if (state.batchBusy || state.testing || !deletable.length) return
-  patch({ batchBusy: true, batchProgress: { done: 0, total: deletable.length }, batchKind: 'remove' })
+  const total = deletable.length
+  patch({ batchBusy: true, batchProgress: { done: 0, total }, batchKind: 'remove' })
   let done = 0
   let failed = 0
   let firstError = ''
   let updateProxyReset = false
   let updateProxyResetSaveFailed = false
-  for (const [index, item] of deletable.entries()) {
-    patch({ batchProgress: { done: index, total: deletable.length } })
+  /* 每条都 `accept()` 是几百次整表重渲染（每次 payload 都是整份几千条），
+     主线程会被占满 —— 弹窗虽然关了，界面照样点不动，「后台运行」就只是句空话。
+     改成按时间节流：进度与列表每 `REMOVE_PAINT_MS` 最多刷一次，收尾强刷终态。
+     计数（`done` / `failed`）不参与节流，汇总数字永远是准的。 */
+  let lastPaint = 0
+  let pendingData: ProxyPoolPayload | null = null
+  const paint = (force = false): void => {
+    const now = Date.now()
+    if (!force && now - lastPaint < REMOVE_PAINT_MS) return
+    lastPaint = now
+    // 先合列表再报进度：`accept` 会裁掉已删条目的勾选，进度条与行数因此同步
+    if (pendingData) {
+      accept(pendingData)
+      pendingData = null
+    }
+    patch({ batchProgress: { done, total } })
+  }
+  for (const item of deletable) {
     try {
       const data = await bridge.removeProxyPoolItem(item.id, options)
-      accept(data)
       done += 1
+      if (data) pendingData = data
       if (data?.updateProxyReset) {
         updateProxyReset = true
         if (data.updateProxyResetSaved === false) updateProxyResetSaveFailed = true
@@ -833,7 +863,9 @@ export async function executeBatchRemove(
       failed += 1
       if (!firstError) firstError = errorMessage(error)
     }
+    paint()
   }
+  paint(true)
   patch({ batchBusy: false, batchProgress: null, batchKind: null })
   const parts = [t('已删除 {n} 个代理', { n: done })]
   if (updateProxyReset) parts.push(t('更新出网线路已恢复为默认线路'))

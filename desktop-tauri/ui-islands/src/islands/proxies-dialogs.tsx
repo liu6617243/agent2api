@@ -372,11 +372,22 @@ export function ProxyDeleteDialog({
   async function submit(): Promise<void> {
     if (deleting) return
     setDeleting(true)
+    /* 先关弹窗、再让删除在后台跑（2026-12-05 用户报「删除过程中什么都做不了」）。
+       218 条是逐条写盘的（每条都整份重写池，见 executeBatchRemove 的注释），
+       要跑几十秒 —— 以前是 `await onConfirm(...)` 之后才 onClose，等于用一层
+       遮罩把人锁在门外，连滚动都做不了。
+       现在进度改由页面上的常驻任务条显示（不依赖当前筛选档），用户能继续
+       筛选 / 翻页 / 切到别的页面；`batchBusy` 仍然把写操作互斥住，这是必要的
+       —— 并发写会互相覆盖（丢更新）。
+       参数要先取出来：`onClose()` 之后 `target` 就不再是活的 props 了。 */
+    const options = { resetUpdateProxy: hasUpdateService && resetUpdateProxy }
+    onClose()
     try {
-      await onConfirm({ resetUpdateProxy: hasUpdateService && resetUpdateProxy })
-      onClose()
-    } finally {
-      setDeleting(false)
+      await onConfirm(options)
+    } catch (error) {
+      // executeBatchRemove / executeRemoveItem 内部已经逐条 toast 过汇总，
+      // 这里只兜住「连汇总都没走到」的意外拒绝，不让它变成未处理异常。
+      toast(errorMessage(error), 'err')
     }
   }
 

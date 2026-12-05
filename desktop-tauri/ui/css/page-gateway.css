@@ -286,6 +286,47 @@
 .proxies-table .p-speed { width: 88px; }
 .proxies-table .p-test { width: 26%; }
 .proxies-table .p-act { width: 164px; }
+
+/* ─── 后台删除进度条 ────────────────────────────────────────────
+   确认删除后弹窗立刻关掉、逐条删除在后台跑（218 条要几十秒），这条是
+   用户「它还在动」的唯一凭据，所以刻意做成**常驻**、不挂在筛选档的按钮上。
+   配色走「安静但有存在感」：底色与面板同色、只有一条细轨用品牌色，
+   不抢表格的注意力（用户这时候还要继续看列表）。 */
+.proxy-task-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 10px 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--primary-bd);
+  border-radius: var(--r-md);
+  background: var(--primary-soft);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.proxy-task-text { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.proxy-task-track {
+  flex: 1 1 140px;
+  min-width: 90px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--border);
+  overflow: hidden;
+}
+.proxy-task-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--primary);
+  /* 宽度是行内 style，这里只给过渡：120ms 节流刷一次，视觉上是连续的 */
+  transition: width 120ms linear;
+}
+.proxy-task-hint { color: var(--text-3); white-space: nowrap; }
+@media (max-width: 640px) {
+  /* 窄屏放不下三段，把提示藏起来 —— 进度与数字是主信息，提示只是安慰 */
+  .proxy-task-hint { display: none; }
+}
 @media (min-width: 768px) {
   .proxies-table { min-width: 780px; }
 }
