@@ -444,5 +444,6 @@
   "已恢复 {n} 个隐藏节点（同步完成后会重新出现）": "{n} nó(s) oculto(s) restaurado(s) (reaparecerão após a próxima sincronização)",
   "恢复用本页删除的订阅节点与客户端同步条目（不改订阅内容与客户端配置）": "Restaurar nós de assinatura e itens sincronizados do cliente removidos nesta página (o conteúdo da assinatura e a configuração do cliente não mudam)",
   "正在后台删除 {done} / {total}": "Excluindo em segundo plano {done} / {total}",
-  "可以继续筛选、翻页或切到其他页面，删完会提示": "Você pode continuar filtrando, paginando ou trocar de página — avisaremos quando terminar"
+  "可以继续筛选、翻页或切到其他页面，删完会提示": "Você pode continuar filtrando, paginando ou trocar de página — avisaremos quando terminar",
+  "该节点还没分配端口，这个耗时来自内核统一测试口": "Este nó ainda não tem porta atribuída; esta latência vem da porta de teste compartilhada do kernel"
 }

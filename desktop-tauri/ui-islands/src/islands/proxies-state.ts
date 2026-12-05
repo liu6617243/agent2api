@@ -1,4 +1,5 @@
 import { t } from '../i18n'
+import { isPortlessSubscription } from './accounts-shared'
 import { acceptProxyPool } from './proxy-pool-cache'
 import type { ProxyUsage } from '../../../ui-shared/proxy-usage'
 import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
@@ -152,13 +153,30 @@ export function durationText(value: unknown): string {
 export type SpeedTone = 'success' | 'warning' | 'destructive' | 'muted'
 
 /**
+ * 一次测试算不算成功 —— **「延迟」列与「最近检测」列的唯一判据**。
+ *
+ * 这两列原来各写各的：延迟列用 `last.success === false`（`undefined` 当成功），
+ * 最近检测列用 `last.success ? '可用' : '失败'`（`undefined` 当失败）。后端
+ * `record_test` 每次都写 `success`，所以缺字段只可能是**这个字段加上之前**落盘
+ * 的历史记录 —— 那批数据上两列给出的是相反结论（一边「可用」一边「超时」）。
+ *
+ * 兜底看 `error`：旧写入器成功时也写 `durationMs`、失败才写 `error`，所以
+ * 「有错误文案＝失败、没有＝成功」能覆盖没有 `success` 的记录。
+ */
+export function testPassed(last: ProxyPoolItem['lastTest'] | null | undefined): boolean {
+  if (!last) return false
+  if (typeof last.success === 'boolean') return last.success
+  return !last.error
+}
+
+/**
  * 把一条的最近测试结果压成「一个数字 + 一档颜色」。
  * 数据源只有 `lastTest`（后端测试后写回），不额外发请求 —— 与"最近检测"列同源。
  */
 export function speedInfo(item: ProxyPoolItem): { text: string; tone: SpeedTone; title: string } {
   const last = item.lastTest
   if (!last?.at) return { text: t('未测'), tone: 'muted', title: t('还没测过这个节点') }
-  if (last.success === false) {
+  if (!testPassed(last)) {
     return { text: t('超时'), tone: 'destructive', title: last.error || t('连接失败') }
   }
   const ms = Number(last.durationMs)
@@ -166,6 +184,14 @@ export function speedInfo(item: ProxyPoolItem): { text: string; tone: SpeedTone;
     return { text: t('未测'), tone: 'muted', title: t('还没有耗时读数') }
   }
   const text = durationText(ms)
+  /* 没有端口的订阅节点（lazy listeners 下的正常中间态）不参与快慢判断：
+     它的耗时来自内核统一测试口，不代表绑定端口之后的表现，而「最近检测」列
+     对这批节点显示的是「未分配端口」—— 同一份 `lastTest`，一列说「没测过」、
+     一列挂一片红，整列扫下来像出了事故（2026-12-05 截图 218 行全红）。
+     耗时照旧显示（信息不丢），但不上色、不给状态点。 */
+  if (isPortlessSubscription(item)) {
+    return { text, tone: 'muted', title: t('该节点还没分配端口，这个耗时来自内核统一测试口') }
+  }
   // 阈值照代理客户端节点面板的观感：<0.5s 绿、<1s 黄、≥1s 红
   const tone: SpeedTone = ms < 500 ? 'success' : ms < 1000 ? 'warning' : 'destructive'
   // 批量测速走内核 delay 接口，拿不到出口 IP —— 没有就不显示「出口 未知」，

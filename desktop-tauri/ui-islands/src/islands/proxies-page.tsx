@@ -15,7 +15,7 @@ import {
   executeRemoveItem, formatTime, getSnapshot, isClashItem, isOrphanSubscriptionItem, isPicked,
   isReadonlyPoolItem, items, loadPanel, prepareBatchRemove, prepareRemoveItems, readonlyHint,
   restoreHidden, setAllPicked,
-  speedInfo, subscribe, syncClash, testAll, testItem, toggleItem, togglePick, wb, type ProxyPoolItem,
+  speedInfo, subscribe, syncClash, testAll, testItem, testPassed, toggleItem, togglePick, wb, type ProxyPoolItem,
 } from './proxies-state'
 import { ProxyDeleteDialog, ProxyModal, ProxySettingsModal, type ProxyDeleteTarget } from './proxies-dialogs'
 import {
@@ -290,7 +290,7 @@ function ProxiesPage() {
             </span>
             {last?.at ? <span className='flex min-w-0 items-baseline gap-1 text-[10.5px] text-muted-foreground'>
               <span className='shrink-0 font-mono'>{formatTime(last.at)}</span>
-              {last.success && last.ip ? <>
+              {testPassed(last) && last.ip ? <>
                 <span className='opacity-45' aria-hidden='true'>·</span>
                 <span className='truncate font-mono' title={last.ip}>{last.ip}</span>
               </> : null}
@@ -300,20 +300,29 @@ function ProxiesPage() {
         if (!last?.at) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'>
           <StatusDot variant='muted' />{t('未检测')}</span>
         /* 颜色只落在状态点上、文字是常规色：结果一眼能扫，整列却不吵。
-           时间在前、出口 IP 或失败原因在后 —— 时间永远不会被长文案挤掉 */
+           时间在前、出口 IP 或失败原因在后 —— 时间永远不会被长文案挤掉。
+           结论统一走 `testPassed`（与「延迟」列同一个判据）：原来这里写
+           `last.success ? '可用' : '失败'`、延迟列写 `success === false`，
+           对没有 `success` 字段的历史记录两列会给出相反结论。 */
+        const ok = testPassed(last)
+        /* 第二段：成功显示出口 IP、失败显示原因。批量测速（走内核 delay 接口）
+           拿不到 IP，这时 detail 是空串 —— 分隔点跟着一起省掉 */
+        const detail = ok ? (last.ip || '') : (last.error || t('连接失败'))
         return <div className='flex min-w-0 flex-col gap-0.5'>
           <span className='flex items-baseline gap-1.5'>
-            <StatusDot variant={last.success ? 'success' : 'destructive'} className='translate-y-[-1px]' />
-            <span className='text-[12px]'>{last.success ? t('可用') : t('失败')}</span>
+            <StatusDot variant={ok ? 'success' : 'destructive'} className='translate-y-[-1px]' />
+            <span className='text-[12px]'>{ok ? t('可用') : t('失败')}</span>
             <span className='font-mono text-[10.5px] text-muted-foreground'>{durationText(last.durationMs)}</span>
           </span>
           <span className='flex min-w-0 items-baseline gap-1 text-[10.5px]'>
             <span className='shrink-0 font-mono text-muted-foreground'>{formatTime(last.at)}</span>
-            <span className='opacity-45' aria-hidden='true'>·</span>
-            <span className={cn('truncate font-mono', last.success ? 'text-muted-foreground' : 'text-destructive')}
-              title={last.success ? last.ip || undefined : last.error || t('连接失败')}>
-              {last.success ? last.ip || '' : last.error || t('连接失败')}
-            </span>
+            {detail ? <>
+              <span className='opacity-45' aria-hidden='true'>·</span>
+              <span className={cn('truncate font-mono', ok ? 'text-muted-foreground' : 'text-destructive')}
+                title={detail}>
+                {detail}
+              </span>
+            </> : null}
           </span>
         </div>
       }
