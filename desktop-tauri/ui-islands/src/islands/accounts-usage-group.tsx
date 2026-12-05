@@ -5,10 +5,11 @@ import { supportsCreditDetail } from './accounts-domain'
 import { usageEntryOf, usageFailureOf } from './accounts-usage-cache'
 import { usageWindows, type UsageWindowReading } from './accounts-usage-windows'
 import {
-  creditExpirySummaryOf, creditExpiryText, expiringCreditsOf,
+  CREDIT_EXPIRY_WINDOW_MS,
+  creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf, expiringCreditsOf,
   type CreditExpirySummary, type ExpiringCredit,
 } from '../../../ui-shared/credit-expiry'
-import { usageNumberOrNull, usageUnitLabel, usageWarningsOf } from '../../../ui-shared/usage-readings'
+import { creditExpiryBatchOfUsage, usageNumberOrNull, usageUnitLabel, usageWarningsOf } from '../../../ui-shared/usage-readings'
 
 type GroupRatioReading = {
   label: string
@@ -132,6 +133,117 @@ export function groupBalanceOf(members: AccountRecord[], scope: 'group' | 'filte
   out.expiring = creditExpirySummaryOf(expiring, now)
   if (out.additive && out.counted) out.sum = Number(sum.toFixed(2))
   return out
+}
+
+/**
+ * 分组带上的「最先到期」读数：整组里**时间最短**的那一批积分。
+ *
+ * ── 为什么是「最短」而不是「合计」────────────────────────────
+ * 折叠时用户要判断的是「这个家我还能不能等」—— 等的问题由**最先作废的那一笔**
+ * 回答，把各家最早到期时刻相加没有意义。所以多账号时取最小 `expireAt`，
+ * 与「有效期」列单账号的口径（`creditExpiryBatchOfUsage`）同一套判据，
+ * 只是这里要跨账号选最小。
+ *
+ * ── 为什么不做 7 天窗口 ────────────────────────────────────
+ * `creditExpirySummaryOf` 是「本周要作废多少」的口径（`CREDIT_EXPIRY_WINDOW_MS`），
+ * 它回答的是另一个问题：15 / 18 / 28 天后到期的批次会被它整个滤掉。
+ * 分组带要是也套那个窗口，账号明细里明明写着「28 天后」的组在折叠时却显示没事。
+ *
+ * ── 没有到期信息的账号不参与 ────────────────────────────────
+ * 读不到余额（没查过 / 查失败 / 这家根本不申报 `creditExpiry`）一律跳过：
+ * 拿「不知道」去占「最先到期」的位置，会让一个没查过余额的组看起来最紧急。
+ * 全组都没有 → 返回 `null`，调用方不渲染这枚徽章（用户要求的「不显示」）。
+ */
+export type GroupFirstExpiry = {
+  expireAt: number
+  remain: number | null
+  unit: string
+  /** 这一批属于哪个账号（多账号时说明「不是全组都这样」） */
+  accountId: string
+  accountName: string
+  /** 组里有到期信息的账号数 / 组内账号总数 */
+  withExpiry: number
+  total: number
+}
+
+export function groupFirstExpiryOf(members: AccountRecord[], now = Date.now()): GroupFirstExpiry | null {
+  let best: { expireAt: number; remain: number | null; unit: string; account: AccountRecord } | null = null
+  let withExpiry = 0
+  for (const account of members) {
+    const entry = usageEntryOf(account)
+    if (entry === undefined || entry === null) continue
+    // 查失败（含"待验证"）的读数不可信：宁可当它没有到期信息，也不要拿一个
+    // 可能是错的时刻去占「最先到期」这个最抢眼的位置。
+    if (usageFailureOf(entry)) continue
+    const batch = creditExpiryBatchOfUsage(entry, now)
+    if (!batch) continue
+    withExpiry++
+    if (best !== null && batch.expireAt >= best.expireAt) continue
+    best = {
+      expireAt: batch.expireAt,
+      remain: batch.remain,
+      // 批次没给单位就用顶层归一（`totalLeft → 积分`），与「有效期」列同一口径
+      unit: batch.unit || creditExpiryUnitOf(entry),
+      account,
+    }
+  }
+  // 计数在循环结束后才定型：循环中途的 `withExpiry` 只是"扫到第几个"，
+  // 不是全组的值 —— 之前把它写进 `best` 再回填，读起来像 bug。
+  if (!best) return null
+  return {
+    expireAt: best.expireAt,
+    remain: best.remain,
+    unit: best.unit,
+    accountId: best.account.id,
+    accountName: best.account.name || best.account.email || best.account.id,
+    withExpiry,
+    total: members.length,
+  }
+}
+
+/**
+ * 分组带上的「最先到期」徽章。
+ *
+ * 文案结构与行内「有效期」格刻意保持一致（`n 天后 · 1,000 积分`）：折叠与展开
+ * 时看到的是同一个形状，用户不必学两套读法。差别只有一处 —— 这里带 `title`
+ * 说清「取自哪个账号」，因为组里有多个账号时这个读数只代表其中一个。
+ *
+ * `soon` 用 **7 天**而不是 3 天：它与「本周要作废」那个口径（`CREDIT_EXPIRY_WINDOW_MS`）
+ * 同一档 —— 两处都是「这一周该处理了」，阈值不同会让同一批积分在一处报警、在
+ * 另一处安静。
+ */
+export function GroupFirstExpiryBadge({ expiry, now = Date.now() }: { expiry: GroupFirstExpiry; now?: number }) {
+  const left = expiry.expireAt - now
+  if (left <= 0) return null
+  const soon = left <= CREDIT_EXPIRY_WINDOW_MS
+  const text = left < 3600e3 ? t('{n} 分钟后', { n: Math.max(1, Math.round(left / 60e3)) })
+    : left < 48 * 3600e3 ? t('{n} 小时后', { n: (left / 3600e3).toFixed(1) })
+      : t('{n} 天后', { n: Math.floor(left / 24 / 3600e3) })
+  const points = expiry.remain === null ? '' : numberText(expiry.remain)
+  const unitLabel = expiry.unit ? usageUnitLabel(expiry.unit, t) : ''
+  const pointsText = points ? (unitLabel ? `${points} ${unitLabel}` : points) : ''
+  const single = expiry.total <= 1
+  const title = [
+    single
+      ? t('本组最先到期的积分批次：{text}作废', { text })
+      : t('本组 {total} 个账号里最先到期的：{name} 的这一批 {text}作废', {
+        total: expiry.total, name: expiry.accountName, text,
+      }),
+    single
+      ? ''
+      : t('其余 {n} 个账号的批次都晚于它；{withExpiry} 个账号有到期信息', {
+        n: Math.max(0, expiry.withExpiry - 1), withExpiry: expiry.withExpiry,
+      }),
+    pointsText ? t('该批剩余 {points}', { points: pointsText }) : '',
+    t('每一批积分独立计时'),
+  ].filter(Boolean).join('；')
+  return (
+    <span className={`grp-balance grp-expiry ${soon ? 'warn' : 'ok'}`} title={title}>
+      <span className='k'>{t('最先到期')}</span>
+      <b className='v'>{text}</b>
+      {pointsText ? <span className='u'>{pointsText}</span> : null}
+    </span>
+  )
 }
 
 type UnitsBridge = {

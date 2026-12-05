@@ -532,6 +532,16 @@ body.queue-dragging * { cursor: grabbing; }
 .grp-balance.muted .v { color: var(--text-3); font-weight: 600; }
 .grp-balance .warn-mark { color: var(--warn); font-size: 10px; }
 
+/* ─── 折叠时的「最先到期」读数 ────────────────────────────────
+   与「可用合计」同族（同字号 / 同分隔线），但**读数用 warn 色**：它回答的是
+   「什么时候要作废」，与余额那种「现在有多少」不是一类信息，同色会让人以为是
+   同一枚徽章的两个数字。只有 <3 天时整枚转 warn（`.warn`），平时 `.ok` 保持
+   中性 —— 全部标黄等于全部不标。
+   「该批剩余」压淡一档：它是脚注，主读数是时间。 */
+.grp-expiry .v { color: var(--text); }
+.grp-expiry.warn .v { color: var(--warn); }
+.grp-expiry .u { color: var(--text-3); }
+
 .grp-spacer { flex: 1 1 auto; }
 
 .grp-iconbtn {

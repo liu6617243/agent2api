@@ -1323,5 +1323,11 @@
   "正在读取 {provider} 配置…": "Lendo a configuração do {provider}…",
   "请先选择 {provider} 出口": "Escolha uma saída do {provider} primeiro",
   "读取自 {dir}；端口由 {provider} 管理，这里实时同步": "Lido de {dir}; as portas são gerenciadas pelo {provider} e sincronizadas em tempo real aqui",
-  "（已在 {provider} 中禁用）": " (desativado no {provider})"
+  "（已在 {provider} 中禁用）": " (desativado no {provider})",
+  "最先到期": "Expira antes",
+  "本组最先到期的积分批次：{text}作废": "O pacote de créditos que expira primeiro neste grupo expira {text}",
+  "本组 {total} 个账号里最先到期的：{name} 的这一批 {text}作废": "Mais cedo entre as {total} contas deste grupo: {name} — este pacote expira {text}",
+  "其余 {n} 个账号的批次都晚于它；{withExpiry} 个账号有到期信息": "As outras {n} contas expiram depois; {withExpiry} contas têm informação de expiração",
+  "该批剩余 {points}": "{points} restantes neste pacote",
+  "每一批积分独立计时": "Cada pacote de créditos expira no seu próprio prazo"
 }

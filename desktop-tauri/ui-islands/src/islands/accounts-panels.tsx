@@ -56,7 +56,7 @@ import { CreditDetailButton, creditRowsOf } from './accounts-credit-detail'
 import { creditExpirySummaryOf, creditExpiryText, creditExpiryUnitOf } from '../../../ui-shared/credit-expiry'
 import { useDisplayClock } from '../../../ui-shared/use-display-clock'
 import { UsageWindowsCell, usageWindows } from './accounts-usage-windows'
-import { GroupBalanceBadge, groupBalanceOf } from './accounts-usage-group'
+import { GroupBalanceBadge, GroupFirstExpiryBadge, groupBalanceOf, groupFirstExpiryOf } from './accounts-usage-group'
 import { accountReloginText } from './accounts-authorization'
 import { credentialExpiryRowsOf, credentialExpiryText, type CredentialExpiryRow } from '../../../ui-shared/credential-expiry'
 import { balanceWalletOf, creditStatisticsWalletsOf, isSnapshotWallet, isUsageNoQuota, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
@@ -249,6 +249,25 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
     return busy
   })
   const groupDone = Math.max(0, groupUsageIds.length - groupBusy)
+  /**
+   * 「最先到期」读数：折叠时「有效期」列整行收起，用户只剩分组带这一条线索。
+   *
+   * 订阅口径是**每个成员的余额版本号**拼起来而不是余额对象本身：余额更新走的是
+   * `usageMap`（`usageEntryOf` 读它），不订阅就不会重渲染 —— 现象是「点了查询
+   * 余额，行内有效期出来了，分组带上还是空的」。取 version 而不是整份 entry
+   * 是为了让 `useSyncExternalStore` 的相等判断便宜（整份对象每轮都是新引用，
+   * 会退化成每帧重渲染）。
+   */
+  const usageVersion = React.useSyncExternalStore(
+    subscribe,
+    () => group.members.map(account => usageUpdatedAtOf(account)).join(','),
+  )
+  const firstExpiry = React.useMemo(
+    () => groupFirstExpiryOf(members, now),
+    // usageVersion 只为触发重算：余额变了才需要重新选「最早那一批」
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [members, now, usageVersion],
+  )
   return (
     <TableRow className='grp-band' data-provider={group.provider} data-index={virtualIndex} ref={measure}>
       <TableCell colSpan={colSpan} onClick={onBandClick}
@@ -276,6 +295,10 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, virtualInde
           })}</span>
           {pageCount !== undefined ? <span className='grp-stat'>{t('本页 {n} 个', { n: pageCount })}</span> : null}
           {balance && (group.summary?.total ?? group.members.length) > 1 ? <GroupBalanceBadge balance={balance} /> : null}
+          {/* 折叠时也要能看见「这一家最早什么时候作废」——「有效期」列在折叠后
+              整行被收起来，用户只剩这一条线索。没有到期信息的组不渲染
+              （判据见 groupFirstExpiryOf，读不到余额一律不参与）*/}
+          {firstExpiry ? <GroupFirstExpiryBadge expiry={firstExpiry} now={now} /> : null}
           {sortSummary ? (
             <Button size='default' variant='ghost' type='button' className='grp-sort-mark'
               title={t('当前排序规则：{rules}。点击调整', { rules: sortSummary })}

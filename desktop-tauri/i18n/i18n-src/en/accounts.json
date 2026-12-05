@@ -1316,5 +1316,11 @@
   "正在读取 {provider} 配置…": "Reading {provider} configuration…",
   "请先选择 {provider} 出口": "Choose a {provider} endpoint first",
   "读取自 {dir}；端口由 {provider} 管理，这里实时同步": "Read from {dir}; ports are managed by {provider} and synced live here",
-  "（已在 {provider} 中禁用）": " (disabled in {provider})"
+  "（已在 {provider} 中禁用）": " (disabled in {provider})",
+  "最先到期": "Earliest",
+  "本组最先到期的积分批次：{text}作废": "The earliest expiring credit pack in this group expires {text}",
+  "本组 {total} 个账号里最先到期的：{name} 的这一批 {text}作废": "Earliest among the {total} accounts in this group: {name} — this pack expires {text}",
+  "其余 {n} 个账号的批次都晚于它；{withExpiry} 个账号有到期信息": "The other {n} accounts expire later; {withExpiry} accounts have expiry info",
+  "该批剩余 {points}": "{points} left in this pack",
+  "每一批积分独立计时": "Each credit pack expires on its own schedule"
 }
