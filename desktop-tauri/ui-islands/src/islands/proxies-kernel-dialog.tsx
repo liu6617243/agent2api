@@ -13,14 +13,12 @@
  * 里常驻这句话，并在停止时如实报三件事之一：停下来了（临时文件已删）/ 没赶上
  * （刚好装完）/ 根本没在下载 —— 见 `cancelKernelDownload` 的说明。
  *
- * ── 出口下拉的选项只有「直连 + 代理池条目」─────────────────────
- * 与「更新设置」弹窗**同一个构造器**（`buildProxyPick`）：出口统一在「网络
- * 代理」页维护（配 / 命名 / 测速 / 同步 Clash），这里只做「选哪一条」。
- * 值域也一致（`pool:<id>`），当前值不在池里时补一条占位项而不是回落成「直连」。
- *
- * 注意：订阅节点此刻多半**还没有端口**（它们本身就是内核起了监听器之后才有
- * 的），所以下拉里能实际用的通常是 Clash Verge 镜像条目与手动条目 ——
- * 这不是 bug，是「先用 Clash 把内核拉下来」这条顺序本身。
+ * ── 下载线路下拉只列 GitHub 加速镜像 ────────────────────────
+ * 内核下载只走镜像：直连不稳定又慢，订阅节点在「下载前要先删内核」的前提下
+ * 没有端口（内核还没起来，它们没被分配监听器），所以这两种出口一律不进下拉。
+ * 选项就是下方 `MIRRORS` 那几条（与后端 `MIRROR_PREFIXES` 同序同名），值域
+ * `mirror:<prefix>`；提交时永远写镜像，后端对历史遗留的 direct / pool 配置
+ * 也会自动回落到默认镜像，不需要用户手动清理。
  */
 
 import * as React from 'react'
@@ -40,11 +38,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  cn,
 } from '@ui'
-import type { PoolItem } from './accounts-shared'
-import { POOL_VALUE_PREFIX } from './accounts-shared'
-import { PROXY_OTHER_CURRENT, buildProxyPick } from './update-shared'
 import {
   cancelKernelDownload, downloadKernel, errorMessage, getSnapshot, kernel, subscribe, toast, wb,
   type KernelDownloadChoice,
@@ -94,10 +88,7 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
       ? Math.round((download.received / download.total) * 100)
       : null
 
-  // 代理池（下拉选项的唯一来源）：与「更新设置」弹窗同一条链，打开时拉一次
-  const [pool, setPool] = React.useState<PoolItem[] | null>(null)
-  const [poolError, setPoolError] = React.useState('')
-  // 用户改过就以此为准（null = 还没动过 → 显示后端存的那条）
+  // 用户改过就以此为准（null = 还没动过 → 显示默认 / 后端存的那条镜像）
   const [proxyValue, setProxyValue] = React.useState<string | null>(null)
   const [dir, setDir] = React.useState(status?.kernelDir || '')
   const [busy, setBusy] = React.useState(false)
@@ -105,57 +96,31 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
   const [formError, setFormError] = React.useState('')
   const [importOpen, setImportOpen] = React.useState(false)
 
-  React.useEffect(() => {
-    let alive = true
-    void (async () => {
-      try {
-        const items = (await wb().workbuddyDesktop?.getProxyPool?.())?.items
-        // 桥异常时可能 resolve 出 undefined 而不是 reject：不校验会伪装成「池里一条都没有」
-        if (!Array.isArray(items)) throw new Error(t('代理池响应异常'))
-        if (alive) setPool(items)
-      } catch (error) {
-        if (!alive) return
-        setPool([])
-        setPoolError(errorMessage(error))
-      }
-    })()
-    return () => { alive = false }
-  }, [])
-
   // 装好了就没什么可下载的：下载完成 / 别处装上了，弹窗自己收起来
   // （`installed` 是后端的实际判定，不是本地「我刚点了下载」的记忆）
   React.useEffect(() => {
     if (status?.installed && !importOpen) onClose()
   }, [status?.installed, importOpen])
 
-  const pick = buildProxyPick({ proxyChoice: status?.downloadProxy ?? null, pool, poolError })
-  // 已存的线路 → 还原成下拉里的值。`buildProxyPick` 只认「直连 / 代理池」，
-  // 镜像和 direct 要单独映射，否则会被当成「已设置」占位项。
-  const storedSource = status?.downloadProxy?.source
-  const storedMirrorPrefix =
-    storedSource === 'mirror' ? String(status?.downloadProxy?.config?.prefix || '') : ''
   const mirrorItems = MIRRORS.map(mirror => ({
     value: `${MIRROR_VALUE_PREFIX}${mirror.prefix}`,
     label: t('镜像 {host}', { host: mirror.label }),
     disabled: false,
   }))
-  // buildProxyPick 在「已存的是镜像」时会补一条「已设置」占位项，这里是噪音，滤掉
-  const baseItems = storedMirrorPrefix
-    ? pick.items.filter(item => item.value !== PROXY_OTHER_CURRENT)
-    : pick.items
-  const items = [...mirrorItems, ...baseItems]
-  // 默认（从没选过）：显示第一条镜像 —— 后端默认链也是「镜像优先 + 降级」，
-  // 显示与行为一致；用户显式选过则按存的还原
-  const currentProxy =
-    proxyValue ??
-    (storedMirrorPrefix
-      ? `${MIRROR_VALUE_PREFIX}${storedMirrorPrefix}`
-      : storedSource === 'direct'
-        ? ''
-        : status?.downloadProxy
-          ? pick.current
-          : `${MIRROR_VALUE_PREFIX}${MIRRORS[0].prefix}`)
-  const selectedProxy = items.find(item => item.value === currentProxy) ?? pick.selected
+  const items = mirrorItems
+  const defaultMirrorValue = `${MIRROR_VALUE_PREFIX}${MIRRORS[0].prefix}`
+  // 只认「存过且仍在白名单里」的镜像；direct / pool 等历史遗留配置一律回落
+  // 到默认第一条，与后端 egress_candidates 的自愈口径完全一致。
+  const storedMirrorPrefix =
+    status?.downloadProxy?.source === 'mirror'
+      ? String(status?.downloadProxy?.config?.prefix || '')
+      : ''
+  const storedMirrorValue = `${MIRROR_VALUE_PREFIX}${storedMirrorPrefix}`
+  const storedValue = mirrorItems.some(item => item.value === storedMirrorValue)
+    ? storedMirrorValue
+    : defaultMirrorValue
+  const currentProxy = proxyValue ?? storedValue
+  const selectedProxy = items.find(item => item.value === currentProxy)
   const defaultDir = status?.kernelDirDefault || ''
 
   /** 开始下载：先把两个选择交给后端（它先落配置再下载），进度由全局快照推进 */
@@ -170,24 +135,11 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
     setBusy(true)
     try {
       const payload: KernelDownloadChoice = { dir: trimmed }
-      // 首次打开、没动过、也没存过：不写 proxy，让后端走默认链（镜像优先 →
-      // 直连 → Clash 兜底），镜像挂了能自动降级 —— 显示 ghfast.top 与实际一致。
-      // 占位项（存量里直接引用 Clash 出口 / 自定义形状）也不代表新选择。
-      const untouchedDefault = proxyValue === null && !status?.downloadProxy
-      if (!untouchedDefault && currentProxy !== PROXY_OTHER_CURRENT) {
-        if (currentProxy.startsWith(MIRROR_VALUE_PREFIX)) {
-          // 显式选镜像：只走它（失败明确报错，让用户换一条）
-          payload.proxy = {
-            source: 'mirror',
-            prefix: currentProxy.slice(MIRROR_VALUE_PREFIX.length),
-          }
-        } else if (currentProxy === '') {
-          // 显式选直连：传 direct（不是 null）—— null 会落到「镜像优先」的默认链，
-          // 与界面显示「直连」不符
-          payload.proxy = { source: 'direct' }
-        } else {
-          payload.proxy = { source: 'pool', proxyId: currentProxy.slice(POOL_VALUE_PREFIX.length) }
-        }
+      // 下载只走镜像：下拉里只有镜像，提交时永远写镜像配置（含首次打开没动过
+      // 的情况）。后端对历史遗留的 direct / pool 配置也会自动回落到默认镜像。
+      payload.proxy = {
+        source: 'mirror',
+        prefix: currentProxy.slice(MIRROR_VALUE_PREFIX.length),
       }
       // **不 await**：下载最长几分钟，弹窗靠快照渲染进度，等它会把按钮卡住
       void downloadKernel(payload)
@@ -278,9 +230,8 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
             <div className='flex flex-col gap-1.5'>
               <Label htmlFor='kernel-proxy'>{t('下载线路')}</Label>
               <Select value={currentProxy} onValueChange={value => setProxyValue(String(value))}>
-                {/* 线路不可用时描边标红（与「更新设置」弹窗、账号页代理列同一口径） */}
-                <SelectTrigger id='kernel-proxy' className={cn('w-full', pick.broken && 'border-destructive-bd')}>
-                  <SelectValue className='min-w-0 truncate'>{selectedProxy?.label || t('直连')}</SelectValue>
+                <SelectTrigger id='kernel-proxy' className='w-full'>
+                  <SelectValue className='min-w-0 truncate'>{selectedProxy?.label}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {items.map(item => (
@@ -289,14 +240,7 @@ export function KernelDownloadDialog({ onClose }: { onClose: () => void }) {
                 </SelectContent>
               </Select>
               <div className='text-[12px] text-subtle'>
-                {pick.broken
-                  ? t('当前线路不可用：{error}；重新选一条或切回直连', {
-                      error: String(status?.downloadProxy?.error || ''),
-                    })
-                  : t('选项来自「网络代理」页（Clash Verge 同步的出口在这里可用；订阅节点要等内核起来才有端口）。选「直连」时连不上会自动借 Clash 混合端口重试一次；选定某条线路后只走它。')}
-              </div>
-              <div className='text-[12px] text-subtle'>
-                {t('镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。')}
+                {t('镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。某条失败就在下拉里换一条重试。')}
               </div>
             </div>
 

@@ -40,6 +40,7 @@
   "下载线路": "Download route",
   "镜像 {host}": "Mirror {host}",
   "镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。": "Mirror routes prefix the GitHub download URL with an accelerator; works with or without the kernel installed, and the fastest one is selected by default (ordered by measured speed).",
+  "镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。某条失败就在下拉里换一条重试。": "Mirror routes prefix the GitHub download URL with an accelerator; works with or without the kernel installed, and the fastest one is selected by default (ordered by measured speed). If one fails, pick another mirror in the dropdown and retry.",
   "下载线路 / 存放目录没能写进配置（本次下载已按新设置走，重启后会恢复原值）": "The route / folder could not be saved to the config (this download uses the new settings; they revert after a restart)",
   "不再提供": "No longer available",
   "不再提醒": "Do not show again",

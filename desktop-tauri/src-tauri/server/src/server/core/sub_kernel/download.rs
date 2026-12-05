@@ -41,11 +41,8 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::json;
-
 use crate::server::config;
 use crate::server::core::egress;
-use crate::server::core::proxies::{resolve_account_proxy, ProxyResolution, CLASH_MIXED_UID};
 use crate::server::core::sub_kernel::{kernel_dir, log_line, KERNEL_VERSION};
 
 /// 下载请求的 UA（GitHub 不校验 UA，给个非空的便于排障）
@@ -193,81 +190,28 @@ pub async fn run_download() -> Result<DownloadOutcome, String> {
     Ok(DownloadOutcome::Done)
 }
 
-/// 下载候选：每一项是 **（要请求的地址, 可选代理出口）**。
+/// 下载候选：**只有一个** —— 镜像地址（无代理出口）。
 ///
-/// - 选定线路是「镜像」：只走它，地址改写为 `{prefix}{url}`，不走代理；
-/// - 选定线路是「代理」：只走它，地址仍是 GitHub 原始地址（选定线路失效时
-///   明确报错，不静默改走直连；软件更新使用同一约束）；
-/// - 没选（默认链）：**镜像优先 → 直连 → Clash 混合端口兜底**，镜像挂了能
-///   自动降级，不至于下载不了。默认链只取 `MIRROR_PREFIXES` 第一条，避免
-///   网络全不通时依次等好几条镜像超时。
-fn egress_candidates(
-    url: &str,
-) -> Result<Vec<(String, Option<crate::server::core::proxies::ResolvedProxy>)>, String> {
-    if let Some(configured) = config::kernel_proxy() {
-        if configured
-            .get("source")
-            .and_then(|value| value.as_str())
-            == Some("mirror")
-        {
-            let prefix = configured
-                .get("prefix")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "选定的镜像线路缺少前缀，重新选一条再试".to_string())?;
-            if !is_known_mirror(prefix) {
-                return Err("选定的镜像线路不在支持列表里，重新选一条再试".to_string());
-            }
-            return Ok(vec![(mirror_url(prefix, url), None)]);
-        }
-        // 「直连」显式选择：纯直连 + Clash 混合端口兜底（保持旧的「直连连不上
-        // 就借 Clash 重试一次」语义）。**不能丢给 resolve_account_proxy** ——
-        // 它会把 direct 当成没有监听端口的代理而报错。
-        if configured
-            .get("source")
-            .and_then(|value| value.as_str())
-            == Some("direct")
-        {
-            let mut direct = vec![(url.to_string(), None)];
-            if let Some(ProxyResolution::Resolved(proxy)) =
-                resolve_account_proxy(Some(&json!({
-                    "source": "clash",
-                    "listenerUid": CLASH_MIXED_UID,
-                })))
-            {
-                if proxy.port.is_some() {
-                    direct.push((url.to_string(), Some(proxy)));
-                }
-            }
-            return Ok(direct);
-        }
-        return match resolve_account_proxy(Some(&configured)) {
-            Some(ProxyResolution::Resolved(proxy)) if proxy.port.is_some() => {
-                Ok(vec![(url.to_string(), Some(proxy))])
-            }
-            Some(ProxyResolution::Resolved(_)) => Err(
-                "选定的下载出口没有可用的监听端口（内核还没为它分配端口），换一条线路再试".to_string(),
-            ),
-            Some(ProxyResolution::Failed(reason)) => Err(format!(
-                "选定的下载出口不可用（{reason}），重新选一条线路再试"
-            )),
-            None => Err("选定的下载出口已不存在，重新选一条线路再试".to_string()),
-        };
-    }
-    let mut candidates: Vec<(String, Option<crate::server::core::proxies::ResolvedProxy>)> =
-        Vec::new();
-    if let Some(prefix) = MIRROR_PREFIXES.first() {
-        candidates.push((mirror_url(prefix, url), None));
-    }
-    candidates.push((url.to_string(), None));
-    if let Some(ProxyResolution::Resolved(proxy)) = resolve_account_proxy(Some(&json!({
-        "source": "clash",
-        "listenerUid": CLASH_MIXED_UID,
-    }))) {
-        if proxy.port.is_some() {
-            candidates.push((url.to_string(), Some(proxy)));
-        }
-    }
-    Ok(candidates)
+/// 内核下载只走 GitHub 加速镜像：直连不稳定又慢，订阅节点在「下载前要先删
+/// 内核」的前提下没有端口（内核还没起来，它们根本没被分配监听器），所以
+/// 这两种出口一律不参与下载。
+///
+/// - 配置里是合法 `mirror` → 只走它；
+/// - 其余一切（存量 direct / pool / clash / 自定义、无配置、非法 mirror）→
+///   回落到默认第一条镜像，不再有直连 / Clash 兜底。
+///
+/// 这样前端下拉只列镜像、且提交时永远写镜像；后端对历史遗留配置也能自愈，
+/// 不需要用户手动清理。
+fn egress_candidates(url: &str) -> Result<Vec<(String, Option<crate::server::core::proxies::ResolvedProxy>)>, String> {
+    let configured = config::kernel_proxy();
+    let prefix = configured
+        .as_ref()
+        .filter(|config| config.get("source").and_then(|value| value.as_str()) == Some("mirror"))
+        .and_then(|config| config.get("prefix").and_then(|value| value.as_str()))
+        .filter(|prefix| is_known_mirror(prefix))
+        .or_else(|| MIRROR_PREFIXES.first().copied())
+        .ok_or_else(|| "没有可用的下载镜像，请稍后重试".to_string())?;
+    Ok(vec![(mirror_url(prefix, url), None)])
 }
 
 /// 流式下载到文件，进度进快照（界面轮询渲染）；**边下边算 sha256**，返回摘要。

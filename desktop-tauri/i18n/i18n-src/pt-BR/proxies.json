@@ -38,6 +38,7 @@
   "下载线路": "Rota de download",
   "镜像 {host}": "Espelho {host}",
   "镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。": "As rotas de espelho prefixam a URL de download do GitHub com um acelerador; funcionam com ou sem o kernel instalado, e a mais rápida é escolhida por padrão (ordenadas pela velocidade medida).",
+  "镜像线路直接把 GitHub 下载地址套上加速前缀，装了没装内核都能用，默认选最快的一条（按实测速度排序）。某条失败就在下拉里换一条重试。": "As rotas de espelho prefixam a URL de download do GitHub com um acelerador; funcionam com ou sem o kernel instalado, e a mais rápida é escolhida por padrão (ordenadas pela velocidade medida). Se uma falhar, escolha outro espelho no menu e tente novamente.",
   "下载线路 / 存放目录没能写进配置（本次下载已按新设置走，重启后会恢复原值）": "A rota / a pasta não pôde ser gravada na configuração (este download usa as novas opções; elas voltam ao valor antigo após reiniciar)",
   "不再提供": "Não disponível",
   "不再提醒": "Não mostrar novamente",
