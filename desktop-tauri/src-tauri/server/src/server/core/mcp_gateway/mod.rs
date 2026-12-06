@@ -133,7 +133,9 @@ impl Default for Downstream {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+// `#[serde(default)]` 让 serde 派生 Deserialize 时要求整个类型实现 Default，
+// 缺了它三平台 cargo test 都会报 E0277（本机纯文本预检查不出 trait bound）。
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct SecretInput {
     pub key: String,
