@@ -713,7 +713,14 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
               {items.length === 0
                 ? t('技能库里还没有任何技能。去配置页接上客户端的技能目录，然后收纳一次。')
                 : toolFilter
-                  ? t('这个渠道还没有挂载技能。去「全量技能库」打开一个技能的详情，在「挂载」下方选这个渠道、点「挂到渠道」；如果这里一个渠道都选不到，去「配置渠道」确认它的目录。')
+                  ? <>
+                    <div>{t('这个渠道还没有挂载技能。中央技能库里的技能可以批量挂过来：去「收纳」页，那里已经算好了「分发到工具」的动作，点「确认执行」一次挂好，不用在这里一个个挂。')}</div>
+                    <div className='sk-empty-action'>
+                      <Button type='button' size='sm' variant='outline' onClick={() => onGo('sync')}>
+                        {t('去收纳页一键分发')}
+                      </Button>
+                    </div>
+                  </>
                   : t('没有找到符合条件的技能')}
             </Empty>
           ) : (

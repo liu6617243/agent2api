@@ -1900,3 +1900,5 @@ button.sk-dash-pill:focus-visible {
   /* 巡检结论条：徽章 + 时间 + 按钮在一行里挤不下，允许换行并让按钮靠左 */
   .sk-check-strip-head { align-items: flex-start; }
 }
+/* 仪表盘渠道空态里的「去收纳页一键分发」按钮 */
+.sk-empty-action { margin-top: 10px; }
