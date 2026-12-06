@@ -41,6 +41,11 @@ pub const CLIENTS: &[BuiltinClient] = &[
     BuiltinClient { id: "factory-droid", name: "Factory Droid", value: "Factory Droid", products: &["factory-cli"], ua: "factory-cli/1.0" },
     BuiltinClient { id: "goose", name: "Goose", value: "Goose", products: &["goose"], ua: "goose/1.0" },
     BuiltinClient { id: "antigravity", name: "Antigravity", value: "Antigravity", products: &["antigravity"], ua: "Antigravity/1.0" },
+    // 本机记忆中枢（agent2api-memory MCP）自己发的模型调用：UA 是 Agent2API-MemoryBrain/1.0。
+    // 早先没这条产品名，请求全落 other、来源列显示「其它」——但这是网关自己的组件，
+    // 应当像 Claude Code / WorkBuddy 一样有稳定身份。products 同时认全称和短名，
+    // ua 作为账号级自定义 UA 的一键预置项。
+    BuiltinClient { id: "agent2api-memory", name: "agent2api-memory", value: "agent2api-memory", products: &["agent2api-memorybrain", "agent2api-memory"], ua: "Agent2API-MemoryBrain/1.0" },
 ];
 
 pub const DECLARATION_HEADER: &str = "x-agent2api-client";

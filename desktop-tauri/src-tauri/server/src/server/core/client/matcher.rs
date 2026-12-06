@@ -130,3 +130,36 @@ pub fn identify(mut evidence: ClientEvidence, settings: &ClientSettings) -> (Str
     evidence.candidate = unknown_product(&evidence);
     (CLIENT_OTHER.into(), evidence)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_brain_ua_is_identified_as_builtin() {
+        // 本机记忆中枢自己发的请求（UA Agent2API-MemoryBrain/1.0）必须落稳定身份，
+        // 不能掉进 other —— 否则请求日志来源列显示「其它」，筛选与统计也跟着丢。
+        let evidence = ClientEvidence {
+            user_agent: "Agent2API-MemoryBrain/1.0".into(),
+            ..ClientEvidence::default()
+        };
+        let settings = ClientSettings::default();
+        let (value, evidence) = identify(evidence, &settings);
+        assert_eq!(value, "agent2api-memory");
+        assert_eq!(evidence.method, "builtin_ua");
+        assert_eq!(evidence.client_id, "agent2api-memory");
+        assert_eq!(evidence.client_name, "agent2api-memory");
+        assert!(evidence.candidate.is_empty(), "命中内置后不该再留候选名");
+    }
+
+    #[test]
+    fn unrelated_unknown_ua_stays_other() {
+        // 兜底只给自有组件：普通未知 UA 仍落 other，不能把任意产品名当身份。
+        let evidence = ClientEvidence {
+            user_agent: "SomeRandomTool/2.0".into(),
+            ..ClientEvidence::default()
+        };
+        let (value, _) = identify(evidence, &ClientSettings::default());
+        assert_eq!(value, CLIENT_OTHER);
+    }
+}

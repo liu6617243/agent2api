@@ -46,6 +46,7 @@ export type RequestIdentity = {
   client?: string
   clientLabel?: string
   clientEvidence?: ClientEvidence
+  clientUserAgent?: string
   isTest?: boolean
   apiKeyId?: string
   apiKeyName?: string
@@ -56,6 +57,11 @@ type Translate = (text: string) => string
 
 export function requestClientLabel(entry: RequestIdentity, t: Translate): string {
   if (entry.clientEvidence?.method === 'missing') return t('未提供客户端标识')
+  // 历史落库兜底：本机记忆中枢在内置目录收录前发的请求已写成 other，且证据里
+  // client_name 为空，只剩 UA 可认。只认这一个自有组件，不把任意未知 UA 显示成产品名。
+  // 必须放在 candidate「待确认」分支之前，否则详情接口带 evidence 时会先命中候选名。
+  const ua = entry.clientEvidence?.userAgent || entry.clientUserAgent || ''
+  if (entry.client === 'other' && /^Agent2API-MemoryBrain\//i.test(ua.trim())) return 'agent2api-memory'
   if (entry.client === 'other' && entry.clientEvidence?.candidate) return `${entry.clientEvidence.candidate} · ${t('待确认')}`
   switch (entry.client) {
     case 'model_test': return t('模型测试')
