@@ -42,8 +42,10 @@ function GatewayPage(): React.JSX.Element {
   const [editor, setEditor] = React.useState<{ id: string | null; draft: MgDownstreamInput } | null>(null)
   const [callTarget, setCallTarget] = React.useState<MgTool | null>(null)
 
-  const loadAll = React.useCallback(async () => {
-    setLoading(true)
+  // silent：增删改后静默刷新数据，不把表格换成「加载中」占位。
+  // 表格一卸载页面高度骤降，浏览器会把 scrollTop 夹到 0 —— 用户点时开关就跳回顶部。
+  const loadAll = React.useCallback(async (silent = false) => {
+    if (!silent) setLoading(true)
     try {
       const [o, c, d, tl] = await Promise.all([
         g.getOverview(), g.getConfig(), g.listDownstreams(), g.listTools(),
@@ -55,7 +57,7 @@ function GatewayPage(): React.JSX.Element {
     } catch (error) {
       toast(t('加载 MCP 网关失败：{error}', { error: errText(error) }), 'err')
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }, [])
 
@@ -87,7 +89,7 @@ function GatewayPage(): React.JSX.Element {
       else await g.createDownstream(editor.draft)
       setEditor(null)
       toast(editor.id ? t('下游已更新') : t('下游已添加'), 'ok')
-      await loadAll()
+      await loadAll(true)
     } catch (error) {
       toast(t('保存失败：{error}', { error: errText(error) }), 'err')
     } finally {
@@ -100,17 +102,21 @@ function GatewayPage(): React.JSX.Element {
     try {
       await g.deleteDownstream(item.id)
       toast(t('已删除'), 'ok')
-      await loadAll()
+      await loadAll(true)
     } catch (error) {
       toast(t('删除失败：{error}', { error: errText(error) }), 'err')
     }
   }
 
   const toggle = async (item: MgDownstream) => {
+    const next = !item.enabled
+    // 乐观更新：开关立即变色，不等接口回来再跳一下。
+    setDownstreams(prev => prev.map(d => d.id === item.id ? { ...d, enabled: next } : d))
     try {
-      await g.toggleDownstream(item.id, !item.enabled)
-      await loadAll()
+      await g.toggleDownstream(item.id, next)
+      await loadAll(true)
     } catch (error) {
+      setDownstreams(prev => prev.map(d => d.id === item.id ? { ...d, enabled: item.enabled } : d))
       toast(t('操作失败：{error}', { error: errText(error) }), 'err')
     }
   }
@@ -170,7 +176,7 @@ function GatewayPage(): React.JSX.Element {
       const created = await g.importDiscovered(source, name)
       toast(t('已导入 {name}', { name: created.name || name }), 'ok')
       await loadImports()
-      await loadAll()
+      await loadAll(true)
     } catch (error) {
       toast(t('导入失败：{error}', { error: errText(error) }), 'err')
     } finally {
@@ -185,7 +191,7 @@ function GatewayPage(): React.JSX.Element {
       await g.importFromCustom(id)
       toast(t('已导入，请在下游列表补填密钥后刷新目录'), 'ok')
       await loadImports()
-      await loadAll()
+      await loadAll(true)
     } catch (error) {
       toast(t('导入失败：{error}', { error: errText(error) }), 'err')
     } finally {
