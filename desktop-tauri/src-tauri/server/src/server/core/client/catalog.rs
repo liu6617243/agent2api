@@ -46,6 +46,7 @@ pub const CLIENTS: &[BuiltinClient] = &[
     // 应当像 Claude Code / WorkBuddy 一样有稳定身份。products 同时认全称和短名，
     // ua 作为账号级自定义 UA 的一键预置项。
     BuiltinClient { id: "agent2api-memory", name: "agent2api-memory", value: "agent2api-memory", products: &["agent2api-memorybrain", "agent2api-memory"], ua: "Agent2API-MemoryBrain/1.0" },
+    BuiltinClient { id: "gemini-cli", name: "Gemini CLI", value: "Gemini CLI", products: &["geminicli", "gemini-cli"], ua: "GeminiCLI/0.1.0" },
 ];
 
 pub const DECLARATION_HEADER: &str = "x-agent2api-client";

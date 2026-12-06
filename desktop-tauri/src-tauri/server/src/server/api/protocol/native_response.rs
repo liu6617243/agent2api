@@ -39,6 +39,7 @@ pub(in crate::server::api) fn respond(
                 WireProtocol::Anthropic => pipeline::terminal::ANTHROPIC,
                 WireProtocol::Responses => pipeline::terminal::RESPONSES,
                 WireProtocol::Chat => pipeline::terminal::CHAT,
+                WireProtocol::Gemini => pipeline::terminal::GEMINI,
             };
             // 原生分支的字节就是上游的原生协议帧（没有经过投影转换），
             // 所以方言直接按协议判 —— 用 Chat 口径去读 Responses 的
@@ -62,6 +63,35 @@ pub(in crate::server::api) fn respond(
                 guard.complete();
                 let frames = crate::server::core::protocol::responses::completion_events(&body);
                 let stream = futures::stream::iter(frames.into_iter().map(Ok::<_, std::io::Error>));
+                let mut result = pipeline::sse_response(status, Box::new(stream));
+                for (name, value) in response.headers {
+                    if let Some(name) = name {
+                        if name == axum::http::header::CONTENT_TYPE
+                            || name == axum::http::header::CONTENT_LENGTH
+                        {
+                            continue;
+                        }
+                        result.headers_mut().append(name, value);
+                    }
+                }
+                return result;
+            }
+            if context.is_stream
+                && status.is_success()
+                && response.protocol == WireProtocol::Gemini
+                && (body.is_object() || body.is_array())
+            {
+                context.raw_response = pipeline::capture_raw_json(&body);
+                pipeline::record_entry(&context, None);
+                guard.complete();
+                let frames: Vec<_> = match &body {
+                    serde_json::Value::Array(items) => items
+                        .iter()
+                        .map(|item| Ok::<_, std::io::Error>(crate::server::core::protocol::chat_frame(item)))
+                        .collect(),
+                    _ => vec![Ok::<_, std::io::Error>(crate::server::core::protocol::chat_frame(&body))],
+                };
+                let stream = futures::stream::iter(frames);
                 let mut result = pipeline::sse_response(status, Box::new(stream));
                 for (name, value) in response.headers {
                     if let Some(name) = name {
@@ -109,7 +139,7 @@ pub(in crate::server::api) fn respond(
     result
 }
 
-pub(super) fn error_response(
+pub(in crate::server::api) fn error_response(
     protocol: WireProtocol,
     status: u16,
     error: &GatewayError,

@@ -32,6 +32,7 @@ import type { OverviewTypeFilter } from './plugins-filter-bar'
 import { PluginsPageDialogs } from './plugins-dialogs'
 import { PluginsGalleryPane } from './plugins-gallery-pane'
 import { usePluginsCatalogModel } from './plugins-catalog-model'
+import { clearPendingPluginProvider, peekPendingPluginProvider, subscribePluginProviderOpen } from './plugins-navigation'
 import '../styles/plugins-page.css'
 
 const VIEW_MODE_KEY = 'agent2api-plugins-view-mode'
@@ -506,6 +507,34 @@ function PluginsPage(): React.ReactElement {
     if (detailsStore && installedIds.has(detailsStore.id)) setDetailsStore(null)
   }, [payload, settingsPack, settingsPackId, detailsStore, installedIds])
 
+  const [pendingProviderOpen, setPendingProviderOpen] = React.useState<{ provider: string; seq: number } | null>(() => peekPendingPluginProvider())
+  React.useEffect(() => {
+    const existing = peekPendingPluginProvider()
+    if (existing) setPendingProviderOpen(existing)
+    return subscribePluginProviderOpen(target => setPendingProviderOpen(target))
+  }, [])
+  React.useEffect(() => {
+    if (!pendingProviderOpen) return
+    const { provider, seq } = pendingProviderOpen
+    if (!provider) {
+      selectRail('installed')
+      clearPendingPluginProvider(seq)
+      setPendingProviderOpen(null)
+      return
+    }
+    if (!payload) return
+    const matched = packs.find(pack => pack.id === provider || pack.providers.some(item => item.id === provider))
+    selectRail('installed')
+    if (matched) {
+      setDetailsPane('settings')
+      setSettingsPackId(matched.id)
+    } else {
+      setSearch(provider)
+    }
+    clearPendingPluginProvider(seq)
+    setPendingProviderOpen(null)
+  }, [pendingProviderOpen, payload, packs, selectRail])
+
   const openPackDetails = React.useCallback((id: string, pane: PluginDetailsPane): void => {
     setDetailsPane(pane)
     setSettingsPackId(id)
@@ -521,6 +550,18 @@ function PluginsPage(): React.ReactElement {
     onTaskPluginInstalled,
     onCollectorInstalled,
   })
+  const handleUpdatePack = React.useCallback((id: string) => {
+    const update = updatesById.get(id)
+    if (update?.sourceKind === 'community_wasm') {
+      if (settingsPackId === id) setSettingsPackId(null)
+      thirdParty.prepare({ sourceKind: 'community_wasm', id })
+    } else if (update?.sourceKind === 'custom_source' && update.sourceId) {
+      if (settingsPackId === id) setSettingsPackId(null)
+      thirdParty.prepare({ sourceKind: 'custom_source', id, sourceId: update.sourceId })
+    } else {
+      void start(id, true)
+    }
+  }, [updatesById, settingsPackId, thirdParty.prepare, start])
 
   const handleInstallStore = React.useCallback((item: StorePlugin) => {
     if (!thirdParty.installStoreItem(item)) void start(item.id, false)
@@ -722,6 +763,7 @@ function PluginsPage(): React.ReactElement {
         onOpenSettings={handleOpenSettings}
         onOpenDiagnostics={handleOpenDiagnostics}
         onEnablePack={handleEnablePack}
+        onUpdatePack={handleUpdatePack}
         onPackSettings={handlePackSettings}
         onPackAbout={handlePackAbout}
         onInstallStore={handleInstallStore}
@@ -741,6 +783,7 @@ function PluginsPage(): React.ReactElement {
       updatesById={updatesById}
       storeById={storeById}
       locked={locked}
+      checking={busy === 'check' || catalog?.checking === true}
       maxPackBytes={maxPackBytes}
       fileInstall={fileInstall}
       installTab={installTab}
@@ -770,8 +813,7 @@ function PluginsPage(): React.ReactElement {
       detailsPane={detailsPane}
       onClosePackSettings={() => setSettingsPackId(null)}
       onMutation={mutation}
-      onStartPack={start}
-      onPrepareThirdParty={thirdParty.prepare}
+      onUpdatePack={handleUpdatePack}
       notes={notes}
       onSetNotes={setNotes}
       confirmRemove={confirmRemove}

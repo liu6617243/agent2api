@@ -409,20 +409,31 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
     create_main_window(app, true).ok()
 }
 
-/// 安装桌面端异步运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
-fn install_desktop_runtime() {
+/// 桌面端共享的 Tokio 运行时（16 MiB 线程栈），避免沿用 Tauri 默认的 2 MiB 栈导致 Wasm 插件加载与长上下文大流式请求溢出。
+static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
+    std::sync::OnceLock::new();
+
+fn desktop_runtime() -> &'static tokio::runtime::Runtime {
     // Tauri 要求传入的异步运行时底层对象在进程存活期间不得被销毁。
-    static DESKTOP_RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> =
-        std::sync::OnceLock::new();
     DESKTOP_RUNTIME.get_or_init(|| {
         let runtime =
             agent2api_server::build_runtime().expect("创建桌面端 Tokio 运行时失败");
         tauri::async_runtime::set(runtime.handle().clone());
         runtime
-    });
+    })
+}
+
+fn install_desktop_runtime() {
+    let _ = desktop_runtime();
 }
 
 pub fn run() {
+    if std::env::args_os().nth(1).is_some_and(|arg| {
+        arg == server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
+    }) {
+        let code = server::core::plugin_host::run_antigravity_mcp_bridge();
+        std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
+    }
     // 必须早于任何窗口、托盘、迁移或原生错误提示；之后只由 set_ui_locale 覆盖。
     native_ui::initialize_from_system();
     if let Some(code) = server::core::providers::subscriptions::dispatch_helper() {
@@ -680,7 +691,8 @@ pub fn run() {
             }
 
             // 后端负责维护任务的持久化排期，桌面壳不额外触发刷新。
-            tauri::async_runtime::spawn(async move {
+            // 显式投递到配置了大栈的 desktop_runtime，避免极端情况下落到 Tauri 默认小栈上。
+            desktop_runtime().spawn(async move {
                 let started = backend::ensure_ready(&handle).await;
                 exit::startup_result(&handle, started);
             });

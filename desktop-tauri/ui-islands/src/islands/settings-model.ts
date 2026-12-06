@@ -519,17 +519,14 @@ export const CATEGORIES = [
   // 老用户 localStorage 里存着的 'assistant' 由 settings-state 的兜底回落到首项。
   { id: 'display', label: t('显示'), icon: 'display' },
   { id: 'gateway', label: t('网关'), icon: 'traffic' },
-  { id: 'providers', label: t('提供商'), icon: 'sliders' },
-  { id: 'timeout', label: t('超时'), icon: 'timer' },
+  // 注：各提供商插件的专属设置、官方 CLI 环境与维护动作已统一收拢到「插件」页各自插件的详情弹窗，
+  // 不再在设置页单独拆分「提供商」分类；老用户 localStorage 里的 'providers' 由兜底回落到首项。
   { id: 'security', label: t('安全'), icon: 'shield' },
   { id: 'data', label: t('数据'), icon: 'database' },
-  { id: 'feedback', label: t('反馈与需求'), icon: 'feedback' },
   // 「版本信息」：软件版本 / 运行环境 / 路径 / 开关状态 / 关键计数，可一键
-  // 复制成纯文本（面板在 system-info-pane.tsx）。紧挨「反馈与需求」—— 两者
-  // 是同一件事的两端：出问题了先来这儿截图，再去那儿提 issue。
-  // `system` 是新的内部 id，不与任何既有分类 / localStorage 取值冲突。
+  // 复制成纯文本（面板在 system-info-pane.tsx）。
   { id: 'system', label: t('版本信息'), icon: 'info' },
-  ...(!window.wbServerConnection ? [{ id: 'about', label: t('更新'), icon: 'download' }] : []),
+  ...(!window.wbServerConnection ? [{ id: 'about', label: t('关于与更新'), icon: 'download' }] : []),
 ] as const
 
 /**

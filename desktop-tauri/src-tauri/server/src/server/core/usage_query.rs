@@ -154,10 +154,34 @@ pub(crate) fn is_verification_required(code: Option<&str>) -> bool {
     )
 }
 
+pub(crate) fn is_usage_notice_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "usage_not_configured"
+                | "usage_unavailable"
+                | "account_origin_authorization_required"
+                | "account_origin_proxy_unsupported"
+                | "antigravity_eligibility"
+                | "antigravity_scope_relogin"
+        )
+    )
+}
+
 fn no_usage_retry(code: Option<&str>) -> bool {
-    recovery::requires_action(code) || is_verification_required(code) || code.is_some_and(|code| matches!(code,
-        "usage_not_configured" | "account_proxy_unavailable" | "refresh_token_expired" | "credential_refresh_unavailable" | "plugin_busy")
-        || code.starts_with("cline_refresh_"))
+    recovery::requires_action(code)
+        || is_verification_required(code)
+        || is_usage_notice_code(code)
+        || code.is_some_and(|code| {
+            matches!(
+                code,
+                "account_proxy_unavailable"
+                    | "refresh_token_expired"
+                    | "credential_refresh_unavailable"
+                    | "plugin_busy"
+                    | "antigravity_service_restricted"
+            ) || code.starts_with("cline_refresh_")
+        })
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。
@@ -537,9 +561,17 @@ async fn sweep_due(store: &AccountStore) {
 ///
 /// 访客没有积分体系（见 `supports_usage` 的说明），其历史失败记录也不返回。
 pub fn snapshot(store: &AccountStore) -> Value {
+    snapshot_with_rev(store, None)
+}
+
+pub fn snapshot_with_rev(store: &AccountStore, expected_results_rev: Option<&str>) -> Value {
     let queries = jobs::states(store);
     let records = usage_records::cached_snapshot();
     let cached = store.routing_snapshot();
+    let mut sorted_accounts: Vec<Value> = cached.public_accounts.iter().map(|a| a.as_ref().clone()).collect();
+    sorted_accounts.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+    let results_rev = crate::server::api::accounts_usage_snapshot::results_revision(&sorted_accounts, &records);
+    let results_unchanged = expected_results_rev == Some(results_rev.as_str());
     let mut rows = Vec::new();
     let mut at = 0i64;
     for (id, record) in records.iter() {
@@ -548,8 +580,12 @@ pub fn snapshot(store: &AccountStore) -> Value {
             continue;
         }
         at = at.max(record.last_attempt_at);
+        if results_unchanged {
+            continue;
+        }
         let name = account.get("name").cloned().unwrap_or(Value::Null);
         if let Some(error) = record.error.as_deref() {
+            let last_usage = record.usage.as_ref().map(usage_records::compact_for_snapshot);
             rows.push(json!({
                 "id": id,
                 "name": name,
@@ -558,7 +594,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
                 "code": record.code,
                 "diagnostics": record.diagnostics,
                 "at": record.last_attempt_at,
-                "lastUsage": record.usage,
+                "lastUsage": last_usage,
                 "lastSuccessAt": record.last_success_at,
                 "requestId": record.query_request_id,
                 "stale": !record.query_config.is_empty() && account.get("usageConfigKey").and_then(Value::as_str) != Some(record.query_config.as_str()),
@@ -567,7 +603,7 @@ pub fn snapshot(store: &AccountStore) -> Value {
             rows.push(json!({
                 "id": id,
                 "name": name,
-                "usage": usage,
+                "usage": usage_records::compact_for_snapshot(usage),
                 "error": Value::Null,
                 "at": record.last_attempt_at,
                 "lastSuccessAt": record.last_success_at,
@@ -608,19 +644,27 @@ pub fn snapshot(store: &AccountStore) -> Value {
         ))
         .map(|account| account.as_ref().clone())
         .collect();
-    json!({
+    let mut payload = json!({
         "at": at,
         "queries": queries,
-        "results": rows,
         "skipped": 0,
         "tokenAt": now,
         "tokenUsage": token_usage,
+        "dailyBurn": crate::server::core::daily_credit_burn::snapshot_all(now),
+        "dailyBurnRev": crate::server::core::daily_credit_burn::revision(),
         "limiterStates": limiter_states,
         "quotaSources": quota_sources,
         "limiterModels": limiter_models,
         "sorting": crate::server::core::account_order::sorting(
             &visible_accounts, now,
         ),
-    })
+        "resultsRev": results_rev,
+    });
+    if results_unchanged {
+        payload["resultsUnchanged"] = Value::Bool(true);
+    } else {
+        payload["results"] = Value::Array(rows);
+    }
+    payload
 }
 
