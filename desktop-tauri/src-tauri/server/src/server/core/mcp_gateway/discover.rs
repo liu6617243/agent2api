@@ -40,7 +40,7 @@ fn sources() -> Vec<Source> {
 
     let mut push = |id: &'static str, label: &'static str, path: Option<PathBuf>, kind: Kind| {
         if let Some(path) = path {
-            list.push(Source { id, label, path, kind });
+            list.push(Source { id, label, path: Some(path), kind });
         }
     };
 
@@ -164,7 +164,7 @@ fn toml_to_json(value: &toml::Value) -> Value {
         toml::Value::Integer(v) => json!(v),
         toml::Value::Float(v) => json!(v),
         toml::Value::Boolean(v) => json!(v),
-        toml::Value::Datetime(v) => Value::String(v.to_string()),
+        toml::Value::Datetime(v) => Value::String(format!("{v:?}")),
         toml::Value::Array(items) => Value::Array(items.iter().map(toml_to_json).collect()),
         toml::Value::Table(tbl) => {
             let mut map = Map::new();
@@ -275,7 +275,7 @@ pub fn scan() -> Value {
             sources_out.push(json!({
                 "id": source.id,
                 "label": source.label,
-                "path": path_text,
+                "path": path_text.clone(),
                 "exists": false,
                 "count": 0,
             }));
@@ -286,27 +286,33 @@ pub fn scan() -> Value {
                 sources_out.push(json!({
                     "id": source.id,
                     "label": source.label,
-                    "path": path_text,
+                    "path": path_text.clone(),
                     "exists": true,
                     "count": found.len(),
                 }));
                 for item in found {
                     let transport = detect_transport(&item.value);
                     let server_name = sanitize_name(&item.name);
+                    let env_keys: Vec<String> =
+                        kv_pairs(&item.value, "env").into_iter().map(|(k, _)| k).collect();
+                    let header_keys: Vec<String> =
+                        kv_pairs(&item.value, "headers").into_iter().map(|(k, _)| k).collect();
+                    // 先算完再进 json!：json! 会按序把 server_name move 走。
+                    let imported = existing.contains(&server_name);
                     servers_out.push(json!({
                         "source": source.id,
                         "sourceLabel": source.label,
-                        "path": path_text,
+                        "path": path_text.clone(),
                         "name": item.name,
                         "serverName": server_name,
                         "transport": transport.as_str(),
                         "url": as_str(&item.value, "url"),
                         "command": as_str(&item.value, "command"),
                         "args": string_list(&item.value, "args"),
-                        "envKeys": kv_pairs(&item.value, "env").into_iter().map(|(k, _)| k).collect::<Vec<_>>(),
-                        "headerKeys": kv_pairs(&item.value, "headers").into_iter().map(|(k, _)| k).collect::<Vec<_>>(),
+                        "envKeys": env_keys,
+                        "headerKeys": header_keys,
                         "disabled": is_disabled(&item.value),
-                        "imported": existing.contains(&server_name),
+                        "imported": imported,
                     }));
                 }
             }
@@ -314,7 +320,7 @@ pub fn scan() -> Value {
                 sources_out.push(json!({
                     "id": source.id,
                     "label": source.label,
-                    "path": path_text,
+                    "path": path_text.clone(),
                     "exists": true,
                     "count": 0,
                     "error": error,
