@@ -157,7 +157,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
             <IconButton name='copy' title={t('复制')} onClick={() => void copy(group.model)} /></div>
           <div className='routing-config-rules'>
             <div className='routing-rule-field'><Label>{t('路由策略')}</Label><RoutingSelect label={t('路由策略')} value={group.strategy} disabled={locked}
-              options={[[ 'order', t('顺序优先') ], ['rotate', t('负载均衡')], ['provider', t('成员内轮询')]]} onChange={value => update(next => { next.strategy = value })} /></div>
+              options={[[ 'order', t('顺序优先') ], ['rotate', t('负载均衡')], ['provider', t('成员内轮询')], ['credit', t('积分到期优先')]]} onChange={value => update(next => { next.strategy = value })} /></div>
             <div className='routing-rule-field'><Label>{t('会话粘滞')}</Label><RoutingSelect label={t('会话粘滞')} value={group.sticky} disabled={locked}
               options={[[ 'auto', t('自动') ], ['session', t('会话内')], ['turn', t('每轮')], ['off', t('已停用')]]} onChange={value => update(next => { next.sticky = value })} /></div>
           </div>
