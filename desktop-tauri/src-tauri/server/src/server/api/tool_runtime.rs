@@ -376,6 +376,32 @@ pub async fn mcp_image_generation(
     mcp_post(&state, headers, body, McpServerKind::ImageGeneration).await
 }
 
+/// POST /mcp/gateway —— MCP 聚合网关统一入口。
+///
+/// 与其余 /mcp/* 端点同一鉴权口径：handler 内部用网关 Key 自己校验
+/// （`/mcp` 前缀不在 `require_api_key` 的强制范围里，见 http.rs 注释）。
+pub async fn mcp_gateway(headers: HeaderMap, body: Bytes) -> Response {
+    if model_access::authenticate(&headers, "tool").is_err() {
+        return json_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32600, "message": "Unauthorized" } }),
+        );
+    }
+    let payload = match serde_json::from_slice::<Value>(&body) {
+        Ok(value) => value,
+        Err(_) => {
+            return json_response(
+                StatusCode::BAD_REQUEST,
+                json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32700, "message": "Request body must be a JSON-RPC 2.0 message" } }),
+            )
+        }
+    };
+    match crate::server::core::mcp_gateway::mcp_dispatch(&payload).await {
+        Some(response) => json_response(StatusCode::OK, response),
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
 /// 非 POST 方法：按规范用 405 明确告知（本类服务不提供服务端主动推流）
 pub async fn mcp_unsupported() -> Response {
     (

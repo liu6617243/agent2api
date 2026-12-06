@@ -768,6 +768,19 @@ pub fn toggle_mount(name: &str, tool: &str, enabled: bool) -> Result<Value, Stri
     out
 }
 
+/// 新增挂载：把中央技能挂到一个还没挂过的渠道（详情页「挂到渠道」）。
+///
+/// 与 `toggle_mount` 互补：toggle 改已有记录的开关，这里给从没挂过的技能建
+/// 链接 + 补台账。用了 `invalidate()` 的同一个失效入口，挂载后仪表盘立刻反映。
+pub fn add_mount(name: &str, tool: &str) -> Result<Value, String> {
+    let config = tools::load_config();
+    let out = plan::add_mount(name, tool, &config);
+    if out.is_ok() {
+        invalidate();
+    }
+    out
+}
+
 /// 解除登记：只删台账记录，不动磁盘链接（用于其他中枢管理的链接位）。
 pub fn unregister_mount(name: &str, tool: &str) -> Result<Value, String> {
     let out = plan::unregister(name, tool);
@@ -904,6 +917,12 @@ pub fn run_daily_check(auto_mount: bool) -> Value {
 pub fn trash() -> Value {
     let config = tools::load_config();
     let days = config.get("trashDays").and_then(Value::as_i64).unwrap_or(7);
+    // 打开回收站就先清一次过期项。此前清理只挂在「执行同步」里（plan.rs），
+    // 用户不同步时过期项会一直显示「还剩 0 天」却不动（2026-12-06 实测）。
+    // purge 只按保留天数删，未过期的不会碰 —— 和「危险区 · 清空」是两回事。
+    if store::purge_trash(days) > 0 {
+        invalidate();
+    }
     json!({
         "items": store::list_trash(days),
         "trashDays": days,

@@ -294,6 +294,9 @@ function SkillDrawer({
   const [data, setData] = React.useState<s.SkillDetail | null>(null)
   const [error, setError] = React.useState('')
   const [busy, setBusy] = React.useState('')
+  // 「挂到渠道」用的渠道清单：只列已连通、且这个技能还没挂过的。
+  const [tools, setTools] = React.useState<s.ToolRow[]>([])
+  const [mountTarget, setMountTarget] = React.useState('')
 
   const load = React.useCallback(async () => {
     setError('')
@@ -305,6 +308,14 @@ function SkillDrawer({
   }, [name])
 
   React.useEffect(() => { void load() }, [load])
+  // 渠道清单只读、便宜（一次 read_dir），和详情并行拉，不阻塞详情渲染。
+  React.useEffect(() => {
+    let alive = true
+    void s.loadTools().then(result => {
+      if (alive) setTools(result.items)
+    }).catch(() => { /* 拉不到渠道就只显示已有挂载，不打断详情 */ })
+    return () => { alive = false }
+  }, [])
 
   // Esc 关闭：抽屉盖住了列表，键盘用户不该被逼着去点右上角的叉。
   React.useEffect(() => {
@@ -351,6 +362,28 @@ function SkillDrawer({
       setBusy('')
     }
   }
+
+  // 真正新增一处挂载：从「挂到渠道」下拉里选一个还没挂过的渠道。
+  const addMount = async () => {
+    if (!mountTarget) return
+    setBusy('mount-add')
+    try {
+      const result = await s.addMount(name, mountTarget)
+      toast(t('已挂到 {tool}', { tool: result.toolName || result.tool }), 'ok')
+      setMountTarget('')
+      await load()
+      onChanged()
+    } catch (caught) {
+      toast(t('挂载失败：{error}', { error: String(caught instanceof Error ? caught.message : caught) }), 'err')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  // 候选渠道 = 已连通（dir 非空）+ 还没挂过（详情页 mounts 里没有该 tool）。
+  // 外链也算「已占位」：那条链接是别的中枢的，不允许在本程序里再挂一次去抢。
+  const mountedTools = new Set((data?.mounts ?? []).map(row => row.tool))
+  const candidates = tools.filter(row => row.dir && !mountedTools.has(row.id))
 
   return (
     <>
@@ -403,8 +436,38 @@ function SkillDrawer({
 
             {/* ── 挂载矩阵：一个技能 × N 个渠道 ── */}
             <div className='sk-sub-title'>{t('挂载')}</div>
+            {/* 新增挂载入口：从没挂过的技能，表格里没有可切换的行，必须给一个
+                「选渠道 → 挂上去」的按钮，否则用户对着「还没有挂载」无处下手。 */}
+            {candidates.length > 0 ? (
+              <div className='sk-mount-add'>
+                <select
+                  className='sk-input'
+                  value={mountTarget}
+                  onChange={event => setMountTarget(event.target.value)}
+                >
+                  <option value=''>{t('选择要挂载到的渠道…')}</option>
+                  {candidates.map(row => (
+                    <option key={row.id} value={row.id}>{row.name}</option>
+                  ))}
+                </select>
+                <Button
+                  type='button'
+                  size='sm'
+                  disabled={!mountTarget || busy === 'mount-add'}
+                  onClick={() => void addMount()}
+                >
+                  {busy === 'mount-add' ? t('挂载中…') : t('挂到渠道')}
+                </Button>
+              </div>
+            ) : null}
             {(data.mounts ?? []).length === 0 ? (
-              <Empty>{t('还没有挂到任何客户端目录')}</Empty>
+              <Empty>
+                {t('还没有挂到任何客户端目录。{hint}', {
+                  hint: candidates.length > 0
+                    ? t('在上方选一个渠道就能挂上去。')
+                    : t('先去「配置渠道」接上客户端的技能目录。'),
+                })}
+              </Empty>
             ) : (
               <div className='sk-table'>
                 <div className='sk-table-head'>

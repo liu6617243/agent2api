@@ -732,12 +732,16 @@ pub fn list_trash(trash_days: i64) -> Vec<Value> {
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or(now);
-        let age_days = ((now - mtime_ms) as f64 / 86_400_000.0).floor() as i64;
+        // 保留期从「移入回收站」算起。`to_trash` 用 rename，mtime 留在源文件上；
+        // 拿它当删除时间，刚删的旧技能会立刻显示「还剩 0 天」并被清掉。
+        // 老条目没有合法 stamp 才回退到 mtime。
+        let trashed_ms = trash_stamp_ms(&file_name).unwrap_or(mtime_ms);
+        let age_days = ((now - trashed_ms).max(0) as f64 / 86_400_000.0).floor() as i64;
         rows.push(json!({
             "file": file_name,
             "name": original,
             "path": path.to_string_lossy(),
-            "mtimeMs": mtime_ms,
+            "mtimeMs": trashed_ms,
             "size": if meta.is_dir() { scan::dir_size(&path) } else { meta.len() },
             "ageDays": age_days,
             "daysLeft": (trash_days - age_days).max(0),
@@ -789,37 +793,61 @@ pub fn empty_trash() -> usize {
     removed
 }
 
-/// 从回收站还原：回到中央真身目录并补回台账记录。
+/// 回收站目录名尾部的删除戳（`YYYYMMDD-HHMMSS[-序号]`）。
+///
+/// 技能名允许含点号，所以只认最后一段且严格校验形态；用户手放进去的、
+/// 老版本留下的条目返回 `None`，调用方据此回退到目录 mtime，不做猜测。
+fn trash_stamp(file: &str) -> Option<&str> {
+    let tail = file.rsplit_once('.')?.1;
+    let mut segments = tail.split('-');
+    let date = segments.next()?;
+    let clock = segments.next()?;
+    if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if clock.len() != 6 || !clock.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // 余下只允许一个纯数字序号（同名同秒删除时的去重后缀）
+    if !segments.all(|extra| !extra.is_empty() && extra.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    Some(tail)
+}
+
+/// 「移入回收站」的时刻（本地时间 → Unix 毫秒）。
+///
+/// ── 为什么不能拿目录 mtime 当删除时间 ──────────────────────
+/// `to_trash` 用 `fs::rename`，它保留源目录的 mtime。一个 11 月初改过、今天
+/// 才删的技能，mtime 还是 11 月初 —— 按它算保留期，刚删就会显示「还剩 0 天」，
+/// 下一次同步直接被清掉。目录名里的 stamp 才是删除那一刻写的，必须用它。
+fn trash_stamp_ms(file: &str) -> Option<i64> {
+    use chrono::TimeZone;
+    let stamp = trash_stamp(file)?;
+    // 解析前去掉可能的 `-序号`，只留 YYYYMMDD-HHMMSS
+    let base = stamp.split('-').take(2).collect::<Vec<_>>().join("-");
+    let naive = chrono::NaiveDateTime::parse_from_str(&base, "%Y%m%d-%H%M%S").ok()?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|value| value.timestamp_millis())
+}
+
 /// 从回收站条目名还原技能名（`<name>.<ts>` 或 `<name>.<ts>-<n>`）。
 ///
 /// ── 为什么不用 `file.split('.').next()` ────────────────────
 /// 技能名允许含点号（`pdf.tools`、`v1.2.helper` 都见过）。按第一个点切会把
-/// `pdf.tools.20261125-120000` 还原成 `pdf` —— 技能名被截断，还原出来的目录
-/// 与台账对不上。时间戳永远是**最后**一段且形态固定（`YYYYMMDD-HHMMSS`，
-/// 冲突时再跟 `-<序号>`），所以从末尾切、并校验形态。
+/// `pdf.tools.20261125-120000` 还原成 `pdf` —— 名字被截断，还原出来的目录
+/// 与台账对不上。交给 [`trash_stamp`] 从末尾切并校验形态。
 fn name_from_trash(file: &str) -> String {
-    let is_stamp = |part: &str| -> bool {
-        // `20261125-120000` 或 `20261125-120000-2`
-        let mut segments = part.split('-');
-        let (Some(date), Some(clock)) = (segments.next(), segments.next()) else {
-            return false;
-        };
-        if date.len() != 8 || clock.len() != 6 {
-            return false;
-        }
-        if !date.bytes().all(|b| b.is_ascii_digit()) || !clock.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        // 余下只允许一个纯数字序号
-        segments.all(|extra| !extra.is_empty() && extra.bytes().all(|b| b.is_ascii_digit()))
-    };
     match file.rsplit_once('.') {
-        Some((head, tail)) if is_stamp(tail) => head.to_string(),
-        // 形态对不上（用户手放进去的、旧版本留下的）：原样当名字，不做猜测
+        Some((head, _)) if trash_stamp(file).is_some() => head.to_string(),
+        // 形态对不上：原样当名字，不做猜测
         _ => file.to_string(),
     }
 }
 
+/// 从回收站还原：回到中央真身目录并补回台账记录。
 pub fn restore_trash(file: &str) -> Result<Value, String> {
     ensure_hub()?;
     let file = file.trim();
@@ -1058,4 +1086,54 @@ pub fn manifest_names(manifest: &Value) -> Map<String, Value> {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn trash_stamp_accepts_only_well_formed_tail() {
+        assert_eq!(
+            trash_stamp("pdf.tools.20261125-120000"),
+            Some("20261125-120000")
+        );
+        assert_eq!(
+            trash_stamp("v1.2.helper.20261125-120000-2"),
+            Some("20261125-120000-2")
+        );
+        // 技能名含点号不影响：只认最后一段
+        assert_eq!(
+            trash_stamp("my.2026.skill.20261125-120000"),
+            Some("20261125-120000")
+        );
+        // 老条目 / 用户手放 / 形态不对：严格不猜
+        assert_eq!(trash_stamp("legacy-skill"), None);
+        assert_eq!(trash_stamp("skill.2026-11-25"), None);
+        assert_eq!(trash_stamp("skill.20261125-12000x"), None);
+        assert_eq!(trash_stamp("skill.20261125-120000-abc"), None);
+    }
+
+    #[test]
+    fn trash_stamp_ms_uses_delete_time_not_source_mtime() {
+        let naive = chrono::NaiveDateTime::parse_from_str("20261125-120000", "%Y%m%d-%H%M%S")
+            .expect("测试时间戳必须合法");
+        let expected = chrono::Local
+            .from_local_datetime(&naive)
+            .single()
+            .expect("本地时间必须存在")
+            .timestamp_millis();
+        assert_eq!(trash_stamp_ms("skill.20261125-120000"), Some(expected));
+        // 同名同秒的去重后缀不影响时刻
+        assert_eq!(trash_stamp_ms("skill.20261125-120000-3"), Some(expected));
+        assert_eq!(trash_stamp_ms("legacy-skill"), None);
+    }
+
+    #[test]
+    fn name_from_trash_keeps_dots_in_skill_name() {
+        assert_eq!(name_from_trash("pdf.tools.20261125-120000"), "pdf.tools");
+        assert_eq!(name_from_trash("skill.20261125-120000-2"), "skill");
+        assert_eq!(name_from_trash("legacy-skill"), "legacy-skill");
+    }
 }

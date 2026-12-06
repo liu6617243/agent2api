@@ -28,6 +28,7 @@
 //! POST /api/skills-hub/adopt-all      批量纳管（无参数，收所有可收的）
 //! POST /api/skills-hub/remove         删除技能（{name}）
 //! POST /api/skills-hub/mount/toggle   切换一处挂载（{name, tool, enabled}）
+//! POST /api/skills-hub/mount/add      新增挂载到渠道（{name, tool}），给从没挂过的技能用
 //! POST /api/skills-hub/mount/unregister 解除登记（{name, tool}），不动磁盘链接
 //! POST /api/skills-hub/mount/unregister-all 批量解除登记（无参数，清所有外链）
 //! POST /api/skills-hub/reveal        在文件管理器里打开仓库目录（{which: "hub"|"skills"}）
@@ -358,6 +359,29 @@ pub async fn post_mount_toggle(State(_state): State<ServerState>, body: Bytes) -
         .and_then(Value::as_bool)
         .unwrap_or(true);
     match skills_hub::toggle_mount(&name, &tool, enabled) {
+        Ok(value) => ok_json(value),
+        Err(message) => errors::management_error(400, message),
+    }
+}
+
+/// 新增挂载：给从没挂过某渠道的技能建链接 + 补台账（详情页「挂到渠道」）。
+///
+/// 与 `post_mount_toggle` 的区别：toggle 只能切换台账里已有的记录，而这个技能
+/// 在该渠道从没挂过时，详情页根本没有可切换的行 —— 这个端点补的正是那个入口。
+pub async fn post_mount_add(State(_state): State<ServerState>, body: Bytes) -> Response {
+    let payload = match body_or_bad_request(&body) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let name = match field(&payload, "name") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let tool = match field(&payload, "tool") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match skills_hub::add_mount(&name, &tool) {
         Ok(value) => ok_json(value),
         Err(message) => errors::management_error(400, message),
     }

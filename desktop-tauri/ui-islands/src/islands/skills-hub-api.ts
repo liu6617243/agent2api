@@ -487,6 +487,24 @@ export function toggleMount(name: string, tool: string, enabled: boolean): Promi
   return api('POST', `${BASE}/mount/toggle`, { name, tool, enabled })
 }
 
+/**
+ * 新增挂载：把中央技能挂到一个还没挂过的渠道（详情页「挂到渠道」）。
+ *
+ * 与 `toggleMount` 的区别：toggle 只能切换台账里已有记录的开关，而这个技能在该
+ * 渠道从没挂过时详情表格里根本没有那一行 —— 这个入口才真正建链接 + 补台账。
+ * 返回 `toolName` 供界面直接显示渠道显示名，`action` 是后端 `mount` 的结果。
+ */
+export function addMount(name: string, tool: string): Promise<{
+  ok: boolean
+  name: string
+  tool: string
+  toolName: string
+  path: string
+  action: string
+}> {
+  return api('POST', `${BASE}/mount/add`, { name, tool })
+}
+
 /** 一条修复失败明细（`mount::repair` 的 failed 数组）。 */
 export type RepairFailure = {
   skill: string

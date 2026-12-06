@@ -712,7 +712,9 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
             <Empty>
               {items.length === 0
                 ? t('技能库里还没有任何技能。去配置页接上客户端的技能目录，然后收纳一次。')
-                : t('没有找到符合条件的技能')}
+                : toolFilter
+                  ? t('这个渠道还没有挂载技能。去「全量技能库」打开一个技能的详情，在「挂载」下方选这个渠道、点「挂到渠道」；如果这里一个渠道都选不到，去「配置渠道」确认它的目录。')
+                  : t('没有找到符合条件的技能')}
             </Empty>
           ) : (
             <SkillCardGrid rows={quick} onOpen={onOpenSkill} footer='mounts' badge='ledger' className='sk-quick-grid' />

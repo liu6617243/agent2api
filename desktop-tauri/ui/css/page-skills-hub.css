@@ -1830,6 +1830,17 @@ button.sk-dash-pill:focus-visible {
   letter-spacing: 0.02em;
 }
 
+/* 详情抽屉「挂到渠道」：一个下拉 + 一个按钮，紧跟在「挂载」标题下面。 */
+.sk-mount-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sk-mount-add > select {
+  flex: 1;
+  min-width: 0;
+}
+
 .sk-md {
   margin: 0;
   padding: 10px 12px;

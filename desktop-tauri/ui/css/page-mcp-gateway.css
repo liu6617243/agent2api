@@ -1,0 +1,131 @@
+/* ─────────────────────────────────────────────
+   MCP 网关页（page-mcp-gateway.css）
+
+   骨架类名全部以 .mg- 前缀自持；控件（Badge / Button / Switch / Field /
+   Dialog 等）来自组件库，不在这里画 —— 与技能仓库 / 记忆中枢 / WebDAV
+   同步页同一约定。
+
+   这一页只是「登记下游 + 看目录 + 试调用」，不直接改用户磁盘上的 MCP 配置，
+   所以配色不设 destructive 那套「会改文件」的强提示，状态用 --ok / --warn /
+   --text-3 区分即可。表格允许横向滚动：服务名与命令可能很长，宁可滚也不要
+   把列压到看不清。
+   ───────────────────────────────────────────── */
+
+.mg-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 2px 24px;
+  max-width: 1180px;
+}
+
+/* ── 页头 ──────────────────────────────────────────────────── */
+.mg-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.mg-head h1 { margin: 0; font-size: 20px; font-weight: 600; }
+.mg-sub { margin: 4px 0 0; color: var(--text-3); font-size: 13px; line-height: 1.6; }
+.mg-head-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+/* ── 概览统计 ──────────────────────────────────────────────── */
+.mg-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(120px, 1fr)) 2fr;
+  gap: 10px;
+}
+.mg-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  min-width: 0;
+}
+.mg-stat-k { color: var(--text-3); font-size: 12px; }
+.mg-stat-v { color: var(--text); font-size: 18px; font-weight: 600; }
+.mg-stat-v small { color: var(--text-3); font-size: 12px; font-weight: 400; }
+.mg-endpoint {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--primary);
+  word-break: break-all;
+}
+
+/* ── 卡片 ──────────────────────────────────────────────────── */
+.mg-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: 16px;
+}
+.mg-card-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.mg-card-head p { margin: 4px 0 0; color: var(--text-3); font-size: 12px; line-height: 1.6; }
+.mg-card-head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.mg-inline-actions { display: flex; gap: 8px; flex-shrink: 0; }
+
+.mg-config-row { display: flex; align-items: flex-end; gap: 20px; flex-wrap: wrap; margin-top: 14px; }
+.mg-limit-field { width: 240px; }
+.mg-switch-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+
+/* ── 表格 ──────────────────────────────────────────────────── */
+.mg-table-wrap { overflow-x: auto; border: 1px solid var(--hairline); border-radius: var(--r-sm); }
+.mg-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.mg-table th, .mg-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid var(--hairline); vertical-align: middle; }
+.mg-table th { color: var(--text-3); font-size: 12px; font-weight: 500; white-space: nowrap; background: var(--surface-2); }
+.mg-table tr:last-child td { border-bottom: none; }
+.mg-table code { font-family: var(--font-mono); font-size: 12px; color: var(--text-2); }
+.mg-name { display: block; color: var(--text); font-weight: 500; }
+.mg-desc { display: block; color: var(--text-3); font-size: 12px; margin-top: 2px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-target { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; color: var(--text-2); }
+.mg-desc-cell { color: var(--text-3); max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mg-tool-name { color: var(--primary) !important; }
+.mg-row-actions { display: flex; gap: 2px; }
+
+/* ── 空白 / 加载 / 提示 ────────────────────────────────────── */
+.mg-empty, .mg-loading {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+.mg-loading { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.mg-hint { margin: 0 0 12px; color: var(--text-3); font-size: 12px; line-height: 1.6; }
+
+/* ── 表单 ──────────────────────────────────────────────────── */
+.mg-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+.mg-form-full { grid-column: 1 / -1; }
+.mg-kv { display: flex; flex-direction: column; gap: 6px; }
+.mg-kv-row { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 6px; align-items: center; }
+
+.mg-call-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.mg-code, .mg-result {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.mg-result {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-sm);
+  background: var(--surface-inset);
+  max-height: 220px;
+  overflow: auto;
+}
+
+@media (max-width: 900px) {
+  .mg-stats { grid-template-columns: repeat(2, 1fr); }
+  .mg-form-grid, .mg-call-grid { grid-template-columns: 1fr; }
+  .mg-head { flex-direction: column; }
+}

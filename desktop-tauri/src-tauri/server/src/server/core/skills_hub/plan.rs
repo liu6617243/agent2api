@@ -1666,6 +1666,114 @@ pub fn toggle_mount(name: &str, tool: &str, enabled: bool, config: &Value) -> Re
     }
 }
 
+/// 新增挂载：把中央技能挂到指定渠道（详情页「挂到渠道」入口）。
+///
+/// 和 `toggle_mount` 的区别：`toggle` 只切换台账里**已有**的挂载记录，从没挂过
+/// 的技能在详情表格里根本没有那一行，用户没有任何入口挂上去。这个函数就是补
+/// 那个缺口 —— 真正建链接 + 补台账。
+///
+/// ── 为什么建链接前要先确保技能已纳管 ────────────────────────
+/// `store::set_mount` 对台账里不存在的技能是静默 `Ok(())`（见其实现），若技能
+/// 只有中央目录、没有台账条目，建完链接却记不上账，刷新后又变回「未挂载」。
+/// 所以这里先把台账补齐，再建链接、再登记。
+pub fn add_mount(name: &str, tool: &str, config: &Value) -> Result<Value, String> {
+    let name = name.trim();
+    let tool_id = tool.trim();
+    // 与 `adopt` / `remove` 同一口径：这个名字会被拼进路径，漏校验就等于接受
+    // `../` 去动中央仓库外面的东西。
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("非法的技能名".to_string());
+    }
+    if tool_id.is_empty() {
+        return Err("缺少渠道".to_string());
+    }
+
+    // 1) 解析渠道目录：未连通（没启用 / 路径不存在）的渠道不能挂。
+    let resolved = tools::resolve_tool_dir(config, tool_id);
+    if resolved.get("enabled").and_then(Value::as_bool) == Some(false) {
+        return Err(format!("渠道「{tool_id}」已停用，先去「配置渠道」启用它"));
+    }
+    let dir_text = text_of(&resolved, "dir");
+    if dir_text.is_empty() {
+        let tool_name = text_of(&resolved, "name");
+        let label = if tool_name.is_empty() { tool_id.to_string() } else { tool_name };
+        return Err(format!("「{label}」渠道还没连上，先去「配置渠道」确认它的目录"));
+    }
+    let tool_dir = PathBuf::from(&dir_text);
+    if !tool_dir.is_dir() {
+        return Err(format!("渠道目录不存在：{}", tool_dir.display()));
+    }
+
+    // 2) 中央真身必须在：`mount()` 自己也查，这里先给更贴近用户动作的报错。
+    let central = store::skills_dir().join(name);
+    if !central.is_dir() || mount::is_link(&central) {
+        return Err(format!("「{name}」还没有收纳到中央仓库，先执行一次收纳"));
+    }
+
+    // 3) 台账没有就先补一条（只补账、不动文件），否则 set_mount 会静默 no-op。
+    ensure_manifest_entry(name, &central)?;
+
+    // 4) 建链接并登记。mount_name 用技能在中央的目录名，与同步的「发布挂载」同口径。
+    let mode = mount_mode(config);
+    let result = mount::mount(name, &tool_dir, &mode, name);
+    let action = text_of(&result, "action");
+    match action.as_str() {
+        "mounted" | "copied" | "already" => {
+            let link_path = tool_dir.join(name);
+            let kind = {
+                let got = text_of(&result, "type");
+                if got.is_empty() { mount::link_type().to_string() } else { got }
+            };
+            store::set_mount(name, tool_id, &link_path, &kind, true)?;
+            let tool_name = text_of(&resolved, "name");
+            Ok(json!({
+                "ok": true,
+                "name": name,
+                "tool": tool_id,
+                "toolName": if tool_name.is_empty() { tool_id.to_string() } else { tool_name },
+                "path": link_path.to_string_lossy(),
+                "action": action,
+            }))
+        }
+        // 目标位置已有内容：不覆盖、不替换，给人话报错并指路。
+        "conflict-real-dir" | "conflict-diff-link" => Err(format!(
+            "挂不上：这个渠道里已经有「{name}」了（{}），去「去重裁决」处理后再挂",
+            text_of(&result, "message")
+        )),
+        _ => Err(error_of(&result)),
+    }
+}
+
+/// 中央目录已在、台账没记时补一条记录（不动任何文件）。
+///
+/// ── 为什么不复用 `import_skill` ─────────────────────────────
+/// `import_skill` 把 `entry.dir` 当来源复制进 `skills_dir/<name>`。这里的来源和
+/// 目标本来就是同一个中央目录，`dest.exists()` 会走它的「同名不同内容」分支
+/// 直接返回 conflict，补不进台账。新增挂载只要求台账里有这条记录、不需要复制，
+/// 所以按中央目录的现状直接构造一条。
+fn ensure_manifest_entry(name: &str, central: &Path) -> Result<(), String> {
+    let mut manifest = store::load_manifest();
+    if !store::manifest_skill(&manifest, name).is_null() {
+        return Ok(());
+    }
+    let parsed = scan::parse_skill_md(central).ok();
+    let record = json!({
+        "name": name,
+        "skillName": parsed.as_ref().map(|item| item.name.clone())
+            .filter(|text| !text.trim().is_empty()).unwrap_or_else(|| name.to_string()),
+        "description": parsed.as_ref().map(|item| item.description.clone()).unwrap_or_default(),
+        "version": parsed.as_ref().map(|item| item.version.clone()).unwrap_or_default(),
+        "treeHash": scan::tree_hash(central),
+        "sources": [{ "tool": "hub", "originalName": name, "firstSeen": store::now_iso() }],
+        "mounts": [],
+        "mergeHistory": [{ "at": store::now_iso(), "action": "adopt", "detail": "中央目录已存在，挂载时补登台账" }],
+    });
+    if let Some(map) = manifest.get_mut("skills").and_then(Value::as_object_mut) {
+        map.insert(name.to_string(), record);
+    }
+    store::save_manifest(&manifest)
+}
+
 /// 一键修复失效挂载。
 ///
 /// 「失效」只算本程序该管的：链接丢了 / 指错且目标不是活技能目录。指向别的

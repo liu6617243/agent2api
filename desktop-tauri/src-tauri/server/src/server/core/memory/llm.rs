@@ -414,6 +414,22 @@ fn widened_budget(budget: u32) -> Option<u32> {
     }
 }
 
+/// 截断诊断里的「本地预算封顶」提示（借鉴 dsh-compaction-weave v0.8.2 的预算不可行可观测）。
+///
+/// 还能加预算重试时返回空串；已经贴着上限时返回一段带数字的说明，让台账和
+/// 报错都能区分「模型没产出」和「本地预算到顶、根本没再试」。后者不是模型
+/// 能力问题，换模型也没用 —— 这一点必须写出来，否则用户只会以为是模型坏了。
+fn budget_cap_hint(budget: u32) -> String {
+    if widened_budget(budget).is_none() {
+        format!(
+            "；budgetCap=1：本地预算已到上限 {}，翻倍重试无意义，这是本地预算约束而非模型能力问题",
+            MAX_TOKENS_CEILING
+        )
+    } else {
+        String::new()
+    }
+}
+
 /// 一次补全的正文判读结果。
 ///
 /// ── 为什么「截断但解析成功」要单独成一档（2026-11-25）────────────
@@ -499,8 +515,13 @@ pub fn complete(request: Request) -> Result<Reply, LlmError> {
         other => return other,
     };
     let Some(retry) = widened_budget(budget) else {
-        // 已经贴着上限，再加也不会变宽 —— 直接把原错误交回去。
-        return Err(LlmError::Truncated(first_error));
+        // 已经贴着上限，再加也不会变宽。`first_error` 已由 complete_once 标了
+        // budgetCap=1 和具体数字；这里补一句「没再发第二次」，免得用户以为
+        // 重试没生效。保持 LlmError::Truncated 不变，enrich 的 is_truncated()
+        // 判据不受影响。
+        return Err(LlmError::Truncated(format!(
+            "{first_error}；未再发起第二次请求"
+        )));
     };
     crate::server::logging::log(
         "[Memory]",
@@ -660,10 +681,11 @@ fn complete_once(request: &Request) -> Result<Reply, LlmError> {
         // 上游把输出预算吃满时会回 `finish_reason: "length"` 且 `content` 为空。
         let message = if truncated {
             format!(
-                "输出被 max_tokens={} 截断（finish_reason=length，思考占 {} token）：任务 {} 一次要产出的条数或长度超过预算",
+                "输出被 max_tokens={} 截断（finish_reason=length，思考占 {} token）：任务 {} 一次要产出的条数或长度超过预算{}",
                 request.max_tokens,
                 reasoning_tokens.map(|n| n.to_string()).unwrap_or_else(|| "未报".into()),
-                request.task
+                request.task,
+                budget_cap_hint(request.max_tokens)
             )
         } else {
             "模型返回空内容".to_string()
@@ -981,5 +1003,29 @@ mod tests {
             assert!(next <= MAX_TOKENS_CEILING, "{budget} 翻倍后越过上限：{next}");
             assert!(next > budget, "{budget} 重试预算没有变大：{next}");
         }
+    }
+
+    /// 预算封顶诊断（借鉴 dsh v0.8.2）：还能重试时不标，封顶时必须带
+    /// `budgetCap=1`、具体数字，并明说是本地预算约束而非模型能力问题。
+    #[test]
+    fn budget_cap_hint_marks_only_the_ceiling() {
+        for budget in [1u32, 800, 2000, 16_000, 31_999] {
+            assert!(
+                budget_cap_hint(budget).is_empty(),
+                "{budget} 还能加预算重试，不该标封顶"
+            );
+        }
+        let hint = budget_cap_hint(MAX_TOKENS_CEILING);
+        assert!(hint.contains("budgetCap=1"), "封顶没留下机器可查的标记：{hint}");
+        let ceiling = MAX_TOKENS_CEILING.to_string();
+        assert!(hint.contains(&ceiling), "封顶没给出预算数字：{hint}");
+        assert!(
+            hint.contains("本地预算约束"),
+            "没说明是本地约束而非模型问题：{hint}"
+        );
+        assert!(
+            budget_cap_hint(MAX_TOKENS_CEILING + 1).contains("budgetCap=1"),
+            "超过上限也该标封顶"
+        );
     }
 }
