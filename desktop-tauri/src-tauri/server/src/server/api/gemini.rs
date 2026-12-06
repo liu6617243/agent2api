@@ -419,7 +419,10 @@ async fn handle_generate(
                     }
                 }
             }
-            native_response::respond(response, context, &mut guard)
+            // 本地记忆留存给 respond 加了 turn_source 参数：Gemini 是上游 3.6.2
+            // 新协议，本地留存还没有 Gemini 方言，这里传空源——行为与上游一致
+            // （不留存 turn），等将来适配 Gemini 方言时再改为从 raw 构造。
+            native_response::respond(response, context, &pipeline::TurnSource::empty(), &mut guard)
         }
         Ok(ForwardOutcome::Stream {
             status,

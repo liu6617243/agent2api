@@ -19,6 +19,11 @@ fn dialect_of(protocol: WireProtocol) -> Dialect {
         WireProtocol::Anthropic => Dialect::Anthropic,
         WireProtocol::Responses => Dialect::Responses,
         WireProtocol::Chat => Dialect::Chat,
+        // 上游 3.6.2 新增的 Gemini 协议：本地记忆留存的 Dialect 还没有 Gemini
+        // 方言，而 Gemini 原生转发目前用空 TurnSource（不留存 turn），这一支
+        // 实际不会被 capture 消费。给个显式分支保证 match 穷尽、不被上游新增
+        // 变体打断编译；等将来为 Gemini 做方言时再换成对应值。
+        WireProtocol::Gemini => Dialect::Chat,
     }
 }
 
