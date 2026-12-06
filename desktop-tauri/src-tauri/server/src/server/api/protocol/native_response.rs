@@ -124,6 +124,9 @@ pub(in crate::server::api) fn respond(
                 WireProtocol::Anthropic => pipeline::anthropic_used_tools(&body),
                 WireProtocol::Responses => pipeline::responses_used_tools(&body),
                 WireProtocol::Chat => pipeline::chat_used_tools(&body),
+                // 上游 3.6.2 新增 Gemini：本地留存还没有 Gemini 方言，
+                // Gemini 走空 turn_source，这里给 false + 空正文让 retain 早退。
+                WireProtocol::Gemini => false,
             };
             if used_tools {
                 pipeline::retain_tool_turn(turn_source);
@@ -132,6 +135,7 @@ pub(in crate::server::api) fn respond(
                     WireProtocol::Anthropic => pipeline::answer_text_anthropic(&body),
                     WireProtocol::Responses => pipeline::answer_text_responses(&body),
                     WireProtocol::Chat => pipeline::answer_text_chat(&body),
+                    WireProtocol::Gemini => String::new(),
                 };
                 pipeline::retain_answer(turn_source, &answer, false);
             }

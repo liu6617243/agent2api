@@ -2057,6 +2057,9 @@ pub fn inject_native(
         WireProtocol::Anthropic => "system",
         WireProtocol::Responses => "instructions",
         WireProtocol::Chat => return inject_chat(body, agent),
+        // 上游 3.6.2 新增 Gemini：本地记忆注入还没有 Gemini 的 system 字段口径，
+        // 先不注入（与上游一致），避免把 Anthropic/Responses 的键写进 Gemini 体。
+        WireProtocol::Gemini => return None,
     };
     note_attempt();
     if already_native(body, key, protocol) {
