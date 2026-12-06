@@ -139,34 +139,57 @@ function GatewayPage(): React.JSX.Element {
     }
   }
 
-  /* ── 从自定义 MCP 导入 ────────────────────────────────────── */
+  /* ── 导入（本机工具扫描 + agent2api 已登记） ──────────────── */
   const [importOpen, setImportOpen] = React.useState(false)
   const [customMcps, setCustomMcps] = React.useState<Array<{ id: string; name: string; description: string }>>([])
-  const [importId, setImportId] = React.useState('')
+  const [discover, setDiscover] = React.useState<g.MgDiscover | null>(null)
+  const [discoverLoading, setDiscoverLoading] = React.useState(false)
+  const [importingKey, setImportingKey] = React.useState('')
 
-  const openImport = async () => {
-    setImportOpen(true)
-    try {
-      const list = await g.importableCustomMcps()
-      setCustomMcps(list)
-      setImportId(list[0]?.id || '')
-    } catch (error) {
-      toast(t('读取已登记的 MCP 失败：{error}', { error: errText(error) }), 'err')
+  const loadImports = async () => {
+    setDiscoverLoading(true)
+    const [scanned, custom] = await Promise.allSettled([g.discoverMcps(), g.importableCustomMcps()])
+    if (scanned.status === 'fulfilled') {
+      setDiscover(scanned.value)
+    } else {
+      toast(t('扫描本机 MCP 配置失败：{error}', { error: errText(scanned.reason) }), 'err')
     }
+    setCustomMcps(custom.status === 'fulfilled' ? custom.value : [])
+    setDiscoverLoading(false)
   }
 
-  const doImport = async () => {
-    if (!importId) return
-    setBusy(true)
+  const openImport = () => {
+    setImportOpen(true)
+    void loadImports()
+  }
+
+  const doImportSource = async (source: string, name: string) => {
+    const key = `${source}::${name}`
+    setImportingKey(key)
     try {
-      await g.importFromCustom(importId)
-      setImportOpen(false)
-      toast(t('已导入，请在下游列表补填密钥后刷新目录'), 'ok')
+      const created = await g.importDiscovered(source, name)
+      toast(t('已导入 {name}', { name: created.name || name }), 'ok')
+      await loadImports()
       await loadAll()
     } catch (error) {
       toast(t('导入失败：{error}', { error: errText(error) }), 'err')
     } finally {
-      setBusy(false)
+      setImportingKey('')
+    }
+  }
+
+  const doImportCustom = async (id: string) => {
+    if (!id) return
+    setImportingKey(`custom::${id}`)
+    try {
+      await g.importFromCustom(id)
+      toast(t('已导入，请在下游列表补填密钥后刷新目录'), 'ok')
+      await loadImports()
+      await loadAll()
+    } catch (error) {
+      toast(t('导入失败：{error}', { error: errText(error) }), 'err')
+    } finally {
+      setImportingKey('')
     }
   }
 
@@ -245,14 +268,14 @@ function GatewayPage(): React.JSX.Element {
             <p>{t('发现时不连接下游；调用时才连接（按需加载），失败未达阈值前保留上次成功的目录。')}</p>
           </div>
           <div className='mg-inline-actions'>
-            <Button variant='outline' onClick={() => void openImport()}>{t('从已登记 MCP 导入')}</Button>
+            <Button variant='outline' onClick={() => void openImport()}>{t('导入已有的 MCP')}</Button>
             <Button onClick={openCreate}>{t('添加下游')}</Button>
           </div>
         </div>
 
         {loading ? <div className='mg-loading'><Spinner className='h-5 w-5' /> {t('加载中…')}</div>
           : downstreams.length === 0
-            ? <div className='mg-empty'>{t('还没有下游 MCP。添加一个，或从「MCP & Skills」页导入已登记的。')}</div>
+            ? <div className='mg-empty'>{t('还没有下游 MCP。添加一个，或点「导入已有的 MCP」，把本机 WorkBuddy / Claude / Cursor 里已经配好的直接搬过来。')}</div>
             : <div className='mg-table-wrap'><table className='mg-table'>
               <thead><tr>
                 <th>{t('名称')}</th><th>{t('服务名')}</th><th>{t('类型')}</th>
@@ -312,8 +335,12 @@ function GatewayPage(): React.JSX.Element {
 
       {/* 导入弹窗 */}
       {importOpen ? <ImportDialog
-        items={customMcps} selected={importId} busy={busy}
-        onSelect={setImportId} onClose={() => setImportOpen(false)} onImport={() => void doImport()}
+        discover={discover} loading={discoverLoading} customMcps={customMcps}
+        busyKey={importingKey}
+        onRefresh={() => void loadImports()}
+        onImportSource={(source, name) => void doImportSource(source, name)}
+        onImportCustom={id => void doImportCustom(id)}
+        onClose={() => setImportOpen(false)}
       /> : null}
 
       {/* 试调用弹窗 */}
@@ -424,33 +451,97 @@ function DownstreamEditor({ draft, id, busy, onChange, onClose, onSave }: {
 
 /* ─── 导入弹窗 ───────────────────────────────────────────────── */
 
-function ImportDialog({ items, selected, busy, onSelect, onClose, onImport }: {
-  items: Array<{ id: string; name: string; description: string }>
-  selected: string
-  busy: boolean
-  onSelect: (id: string) => void
+function ImportDialog({ discover, loading, customMcps, busyKey, onRefresh, onImportSource, onImportCustom, onClose }: {
+  discover: g.MgDiscover | null
+  loading: boolean
+  customMcps: Array<{ id: string; name: string; description: string }>
+  busyKey: string
+  onRefresh: () => void
+  onImportSource: (source: string, name: string) => void
+  onImportCustom: (id: string) => void
   onClose: () => void
-  onImport: () => void
 }): React.JSX.Element {
+  const sources = discover?.sources ?? []
+  const servers = discover?.servers ?? []
   return (
-    <Dialog open onOpenChange={next => { if (!next && !busy) onClose() }}>
-      <DialogContent className='w-[min(560px,calc(100vw-48px))]' showCloseButton={!busy}>
-        <DialogHeader><DialogTitle>{t('从已登记 MCP 导入')}</DialogTitle></DialogHeader>
+    <Dialog open onOpenChange={next => { if (!next) onClose() }}>
+      <DialogContent className='w-[min(760px,calc(100vw-48px))]'>
+        <DialogHeader><DialogTitle>{t('导入已有的 MCP')}</DialogTitle></DialogHeader>
         <DialogBody>
-          <p className='mg-hint'>{t('只导入名称、地址、类型等结构；密钥需导入后在下游列表补填，避免跨页面传明文。')}</p>
-          {items.length === 0
-            ? <div className='mg-empty'>{t('「MCP & Skills」页还没有登记的自定义 MCP。')}</div>
-            : <Field><FieldLabel htmlFor='mg-import'>{t('选择要导入的 MCP')}</FieldLabel>
-              <Select value={selected} onValueChange={value => { if (value) onSelect(value) }}>
-                <SelectTrigger id='mg-import'><SelectValue /></SelectTrigger>
-                <SelectContent>{items.map(item => <SelectItem key={item.id} value={item.id}>
-                  {item.name || item.id}{item.description ? ` — ${item.description}` : ''}
-                </SelectItem>)}</SelectContent>
-              </Select></Field>}
+          <p className='mg-hint'>{t('从本机 AI 工具的配置文件里读取你已经配好的 MCP。只导入结构；env / headers 的值会从原文件读出并加密保存，界面上不显示。')}</p>
+
+          <div className='mg-import-sources'>
+            {sources.map(src => (
+              <Badge
+                key={src.id}
+                variant={src.error ? 'destructive' : src.exists && src.count > 0 ? 'secondary' : 'outline'}
+                shape='tag'
+                className='mg-import-source'
+              >
+                {src.label}
+                <span className='mg-import-source-count'>
+                  {src.error ? t('读取失败') : src.exists ? String(src.count) : t('未找到')}
+                </span>
+              </Badge>
+            ))}
+          </div>
+
+          <div className='mg-import-head'>
+            <span className='mg-import-title'>{t('本机已配置的 MCP')}</span>
+            <Button variant='ghost' size='sm' onClick={onRefresh} disabled={loading}>
+              {loading ? <Spinner className='h-4 w-4' /> : null}{t('重新扫描')}
+            </Button>
+          </div>
+
+          {loading && !discover
+            ? <div className='mg-empty'>{t('正在扫描本机配置…')}</div>
+            : servers.length === 0
+              ? <div className='mg-empty'>{t('没有扫描到已配置的 MCP。确认上面这些路径是否存在，或看下方 agent2api 已登记项。')}</div>
+              : <div className='mg-table-wrap'><table className='mg-table'>
+                <thead><tr>
+                  <th>{t('名称')}</th><th>{t('来源')}</th><th>{t('类型')}</th><th>{t('目标')}</th><th>{t('操作')}</th>
+                </tr></thead>
+                <tbody>{servers.map(item => {
+                  const key = `${item.source}::${item.name}`
+                  const raw = item.transport === 'stdio'
+                    ? [item.command, ...item.args].filter(Boolean).join(' ')
+                    : item.url
+                  const target = raw.length > 64 ? `${raw.slice(0, 64)}…` : raw
+                  return <tr key={key}>
+                    <td>
+                      <span className='mg-tool-name'>{item.name}</span>
+                      {item.disabled ? <span className='mg-import-off'>{t('原配置已禁用')}</span> : null}
+                    </td>
+                    <td>{item.sourceLabel}</td>
+                    <td>{g.transportLabel(item.transport)}</td>
+                    <td className='mg-desc-cell'><code title={raw}>{target || '—'}</code></td>
+                    <td>{item.imported
+                      ? <span className='mg-import-done'>{t('已导入')}</span>
+                      : <Button variant='ghost' size='sm' disabled={busyKey !== ''} onClick={() => onImportSource(item.source, item.name)}>
+                        {busyKey === key ? <Spinner className='h-4 w-4' /> : null}{t('导入')}
+                      </Button>}</td>
+                  </tr>
+                })}</tbody>
+              </table></div>}
+
+          {customMcps.length > 0 ? <>
+            <div className='mg-import-head'>
+              <span className='mg-import-title'>{t('agent2api 已登记的自定义 MCP')}</span>
+            </div>
+            <div className='mg-table-wrap'><table className='mg-table'>
+              <thead><tr><th>{t('名称')}</th><th>{t('说明')}</th><th>{t('操作')}</th></tr></thead>
+              <tbody>{customMcps.map(item => <tr key={item.id}>
+                <td><span className='mg-tool-name'>{item.name || item.id}</span></td>
+                <td className='mg-desc-cell'>{item.description || '—'}</td>
+                <td><Button variant='ghost' size='sm' disabled={busyKey !== ''} onClick={() => onImportCustom(item.id)}>
+                  {busyKey === `custom::${item.id}` ? <Spinner className='h-4 w-4' /> : null}{t('导入')}
+                </Button></td>
+              </tr>)}</tbody>
+            </table></div>
+          </> : null}
         </DialogBody>
         <DialogFooter>
-          <Button variant='outline' onClick={onClose} disabled={busy}>{t('取消')}</Button>
-          <Button onClick={onImport} disabled={busy || !selected}>{busy ? <Spinner className='h-4 w-4' /> : null}{t('导入')}</Button>
+          <Button variant='outline' onClick={onClose} disabled={busyKey !== ''}>{t('关闭')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

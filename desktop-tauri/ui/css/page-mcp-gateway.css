@@ -129,3 +129,46 @@
   .mg-form-grid, .mg-call-grid { grid-template-columns: 1fr; }
   .mg-head { flex-direction: column; }
 }
+
+/* ─── 导入弹窗：本机工具扫描 ─────────────────────────────────── */
+
+.mg-import-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.mg-import-source {
+  gap: 6px;
+}
+
+.mg-import-source-count {
+  color: var(--text-3);
+  font-weight: 500;
+}
+
+.mg-import-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 0 8px;
+}
+
+.mg-import-title {
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.mg-import-off,
+.mg-import-done {
+  margin-left: 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.mg-import-done {
+  color: var(--success, var(--text-3));
+}

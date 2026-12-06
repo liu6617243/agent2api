@@ -639,6 +639,8 @@ pub fn panel_router(state: ServerState) -> Router {
         .route("/api/mcp-gateway/tools", get(api::mcp_gateway::list_tools))
         .route("/api/mcp-gateway/call", post(api::mcp_gateway::call_tool))
         .route("/api/mcp-gateway/import", post(api::mcp_gateway::import_from_custom))
+        .route("/api/mcp-gateway/discover", get(api::mcp_gateway::discover))
+        .route("/api/mcp-gateway/import/discovered", post(api::mcp_gateway::import_discovered))
         .route("/api/tools/servers", get(api::tools::get_servers))
         .route("/api/tools/servers/{id}", axum::routing::patch(api::tools::patch_server))
         .route("/api/tools/custom-mcps", post(api::tools_custom::create_mcp))

@@ -166,6 +166,46 @@ export async function importableCustomMcps(): Promise<Array<{ id: string; name: 
     .map(row => ({ id: row.id, name: row.name || row.id, description: row.description || '' }))
 }
 
+/** 本机 AI 工具里已经配好的 MCP（只读扫描，界面不显示密钥值）。 */
+export interface MgDiscoverSource {
+  id: string
+  label: string
+  path: string
+  exists: boolean
+  count: number
+  error?: string
+}
+
+export interface MgDiscoveredServer {
+  source: string
+  sourceLabel: string
+  path: string
+  name: string
+  serverName: string
+  transport: MgTransport
+  url: string
+  command: string
+  args: string[]
+  envKeys: string[]
+  headerKeys: string[]
+  disabled: boolean
+  imported: boolean
+}
+
+export interface MgDiscover {
+  sources: MgDiscoverSource[]
+  servers: MgDiscoveredServer[]
+}
+
+export function discoverMcps(): Promise<MgDiscover> {
+  return api('GET', '/api/mcp-gateway/discover')
+}
+
+/** 从扫描结果导入：source 是来源 id，name 是原配置文件里的 server 名。 */
+export function importDiscovered(source: string, name: string): Promise<MgDownstream> {
+  return api('POST', '/api/mcp-gateway/import/discovered', { source, name })
+}
+
 /* ─── 展示辅助 ──────────────────────────────────────────────── */
 
 export function transportLabel(value: MgTransport): string {

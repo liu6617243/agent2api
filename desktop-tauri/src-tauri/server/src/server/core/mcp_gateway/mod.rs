@@ -14,7 +14,8 @@
 //! 安全边界：
 //!   · headers / env 的值落盘前经 `crypto::seal(SecretScope::Accounts)` 加密；
 //!     管理 API 只回脱敏预览（`valueHint`），只在真正连下游时在内存解密；
-//!   · 下游地址做白名单校验（禁 file/gopher 等，禁指向面板自身造成回环）；
+//!   · 下游地址只允许 http / https（禁 file、gopher 等协议）；本机回环地址
+//!     不拦 —— 大量 MCP 本身就是 127.0.0.1 上的本地服务，拦了反而不可用；
 //!   · 对外 MCP 端点复用网关 Key 鉴权（`model_access::authenticate`，见 tool_runtime）。
 //!
 //! 配置存 `kv.mcpGateway` 一行（与 `toolServices` 同级，用同样的事务式读改写）。
@@ -27,10 +28,14 @@ use serde_json::{json, Map, Value};
 
 use crate::server::core::crypto::{self, SecretScope};
 
+/// 本机 AI 工具 MCP 配置扫描（「从已登记 MCP 导入」的第二个数据源）。
+pub mod discover;
+
 pub const KEY_MCP_GATEWAY: &str = "mcpGateway";
 pub const GW_ID_PREFIX: &str = "gw-";
 pub const MAX_DOWNSTREAMS: usize = 100;
-const MAX_VALUE_BYTES: usize = 8192;
+/// 子模块 `discover` 导入外部配置时复用同一上限。
+pub(crate) const MAX_VALUE_BYTES: usize = 8192;
 const MAX_ARGS: usize = 128;
 const MAX_KV_ENTRIES: usize = 64;
 

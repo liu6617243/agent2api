@@ -13,6 +13,8 @@
 //! GET  /api/mcp-gateway/config        配置
 //! PUT  /api/mcp-gateway/config        更新配置
 //! POST /api/mcp-gateway/import        从已登记的自定义 MCP 导入
+//! GET  /api/mcp-gateway/discover      扫描本机 AI 工具的 MCP 配置（只读，不回传密钥值）
+//! POST /api/mcp-gateway/import/discovered  从扫描结果导入一个 server
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query};
@@ -175,6 +177,31 @@ pub async fn import_from_custom(Query(query): Query<HashMap<String, String>>) ->
     };
     match gw::create(input) {
         Ok(d) => ok_json(gw::downstream_view(&d)),
+        Err(e) => bad(e),
+    }
+}
+
+/* ─── 从本机 AI 工具配置导入 ─────────────────────────────── */
+
+/// 扫描 `~/.workbuddy/mcp.json`、`~/.claude.json`、`~/.cursor/mcp.json`、
+/// VS Code / Trae / Windsurf 的 `mcp.json`、Codex 的 `config.toml` 等。
+/// 只读，且**不回传密钥值**（env / headers 只给键名）。
+pub async fn discover() -> Response {
+    ok_json(gw::discover::scan())
+}
+
+pub async fn import_discovered(body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(v) => v,
+        Err(e) => return bad(e.message),
+    };
+    let source = payload.get("source").and_then(Value::as_str).unwrap_or("").trim();
+    let name = payload.get("name").and_then(Value::as_str).unwrap_or("").trim();
+    if source.is_empty() || name.is_empty() {
+        return bad("需要指定 source 和 name".into());
+    }
+    match gw::discover::import(source, name) {
+        Ok(view) => ok_json(view),
         Err(e) => bad(e),
     }
 }
