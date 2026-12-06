@@ -284,14 +284,14 @@ function GatewayPage(): React.JSX.Element {
             ? <div className='mg-empty'>{t('还没有下游 MCP。添加一个，或点「导入已有的 MCP」，把本机 WorkBuddy / Claude / Cursor 里已经配好的直接搬过来。')}</div>
             : <div className='mg-table-wrap'><table className='mg-table'>
               <thead><tr>
-                <th>{t('名称')}</th><th>{t('服务名')}</th><th>{t('类型')}</th>
+                <th>{t('服务名')}</th><th>{t('类型')}</th>
                 <th>{t('连接目标')}</th><th>{t('加载方式')}</th><th>{t('状态')}</th><th>{t('操作')}</th>
               </tr></thead>
               <tbody>
                 {downstreams.map(item => <tr key={item.id}>
-                  <td><span className='mg-name'>{item.name || '—'}</span>
+                  <td><span className='mg-name'>{item.serverName || '—'}</span>
+                    {item.name && item.name !== item.serverName ? <span className='mg-desc'>{t('原名：{name}', { name: item.name })}</span> : null}
                     {item.description ? <span className='mg-desc'>{item.description}</span> : null}</td>
-                  <td><code>{item.serverName}</code></td>
                   <td><Badge variant='secondary'>{g.transportLabel(item.transport)}</Badge></td>
                   <td className='mg-target' title={g.targetOf(item)}>{g.targetOf(item)}</td>
                   <td>{g.lifecycleLabel(item.lifecycle)}</td>
