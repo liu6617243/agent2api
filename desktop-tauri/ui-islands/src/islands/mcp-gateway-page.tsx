@@ -319,13 +319,17 @@ function GatewayPage(): React.JSX.Element {
             ? <div className='mg-empty'>{t('还没有下游 MCP。添加一个，或点「导入已有的 MCP」，把本机 WorkBuddy / Claude / Cursor 里已经配好的直接搬过来。')}</div>
             : <div className='mg-table-wrap'><table className='mg-table'>
               <thead><tr>
-                <th>{t('服务名')}</th><th>{t('类型')}</th>
+                <th>{t('显示名称')}</th><th>{t('类型')}</th>
                 <th>{t('连接目标')}</th><th>{t('状态')}</th><th>{t('操作')}</th>
               </tr></thead>
               <tbody>
                 {downstreams.map(item => <tr key={item.id}>
                   <td><div className='mg-name-cell'>
-                    <span className='mg-name'>{item.serverName || '—'}</span>
+                    <span className='mg-name'>{item.name || item.serverName || '—'}</span>
+                    {/* 服务名是对外工具名前缀，仍要可见。显示名与服务名不同时以小字附在下面，
+                        一致时就不重复（大多数默认情况）。 */}
+                    {item.name && item.name !== item.serverName
+                      ? <span className='mg-server-sub'>{item.serverName}</span> : null}
                     {/* 这条被内置服务顶掉了：目录里用的是内置那份（不额外要 Key、
                         不多一跳）。只提示，删除仍由用户自己点。 */}
                     {item.shadowedByBuiltin ? <Badge variant='outline'>{t('已被内置取代')}</Badge> : null}
