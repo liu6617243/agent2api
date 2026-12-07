@@ -1538,6 +1538,30 @@ async fn current_tools() -> Vec<AggregatedTool> {
     catalog_lock().read().await.tools.clone()
 }
 
+/// 发现/调用路径用的工具视图：目录里没有内置工具时现拉一次补上。
+///
+/// 内置服务是「装完就有」的，不该因为用户没在管理页点过「刷新目录」就从
+/// list/search/get/call 里凭空消失。`tools/list` 早就有这段兜底（就地拉内置），
+/// 但四个 meta 工具和管理台试调用只认 `current_tools()` —— 于是出现「工具在
+/// 列表里看得见、用 gateway_call_tool 却报未找到」的割裂。这里统一口径。
+///
+/// 只补内置：**不碰下游**。下游数量不定（可能几百个），现拉会等网络、还可能
+/// 把几百个工具一次灌进上下文 —— 那正是渐进式发现要避免的。下游必须走刷新。
+/// `ctx` 不能省：`fetch_builtin_tools` 靠它带身份，缺 ctx 时内网工具直接报错。
+async fn effective_tools(ctx: Option<&McpRequestContext>) -> Vec<AggregatedTool> {
+    let tools = current_tools().await;
+    if tools.iter().any(|t| t.builtin) {
+        return tools;
+    }
+    let mut merged = tools;
+    for server in BUILTIN_SERVERS {
+        if let Ok(list) = fetch_builtin_tools(server, ctx).await {
+            aggregate_into(&mut merged, server.server_name, server.id, &list);
+        }
+    }
+    merged
+}
+
 /// 管理台视图：当前聚合工具目录（序列化为 camelCase）。
 pub async fn list_tools_view() -> Vec<AggregatedTool> {
     current_tools().await
@@ -1594,6 +1618,29 @@ fn gateway_tool_specs() -> Vec<Value> {
     ]
 }
 
+/// 裸名工具是否属于某个内置服务（返回该服务）。
+///
+/// `tools/list` 已把内置工具用裸名直接暴露，所以 `tools/call` 收到裸名时必须在
+/// 四个 meta 工具的分发表**之前**把它拦下来 —— 否则会掉进「未知的网关工具」。
+/// 判据是现拉内置清单比对真实存在的工具名，不依赖目录是否刷新过；网关自己的
+/// meta 名优先排除，防止以后内置服务撞名。
+async fn builtin_for_tool_name(
+    name: &str,
+    ctx: Option<&McpRequestContext>,
+) -> Option<&'static BuiltinServer> {
+    if gateway_tool_specs().iter().any(|s| s.get("name").and_then(Value::as_str) == Some(name)) {
+        return None;
+    }
+    for server in BUILTIN_SERVERS {
+        if let Ok(list) = fetch_builtin_tools(server, ctx).await {
+            if list.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(name)) {
+                return Some(server);
+            }
+        }
+    }
+    None
+}
+
 /// 处理网关工具调用，返回 JSON-RPC result（不含 jsonrpc/id 外壳，由调用方包）。
 async fn dispatch_gateway_tool(
     name: &str,
@@ -1603,7 +1650,7 @@ async fn dispatch_gateway_tool(
 ) -> Result<Value, String> {
     match name {
         TOOL_LIST => {
-            let tools = current_tools().await;
+            let tools = effective_tools(ctx).await;
             let mut by_server: BTreeMap<String, (usize, bool)> = BTreeMap::new();
             for t in &tools {
                 let entry = by_server.entry(t.server_name.clone()).or_insert((0, t.builtin));
@@ -1632,7 +1679,7 @@ async fn dispatch_gateway_tool(
             let req_limit = arguments.get("limit").and_then(Value::as_u64)
                 .map(|n| (n as usize).clamp(1, MAX_DISCOVERY_LIMIT))
                 .unwrap_or(limit);
-            let tools = current_tools().await;
+            let tools = effective_tools(ctx).await;
             // 命中任意 term 即入选，按命中数排序
             let mut scored: Vec<(usize, &AggregatedTool)> = tools.iter().filter_map(|t| {
                 let hay = format!("{} {}", t.external_name, t.description).to_ascii_lowercase();
@@ -1654,7 +1701,7 @@ async fn dispatch_gateway_tool(
         }
         TOOL_GET => {
             let name = arguments.get("name").and_then(Value::as_str).unwrap_or("");
-            let tools = current_tools().await;
+            let tools = effective_tools(ctx).await;
             let Some(tool) = tools.iter().find(|t| t.external_name == name) else {
                 return Err(format!("未找到工具 {}，请先用 list/search 确认对外名", name));
             };
@@ -1667,7 +1714,7 @@ async fn dispatch_gateway_tool(
         TOOL_CALL => {
             let name = arguments.get("name").and_then(Value::as_str).unwrap_or("");
             let args = arguments.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let tools = current_tools().await;
+            let tools = effective_tools(ctx).await;
             let Some(tool) = tools.iter().find(|t| t.external_name == name) else {
                 return Err(format!("未找到工具 {}，请先用 list/search 确认对外名", name));
             };
@@ -1748,7 +1795,14 @@ pub async fn mcp_dispatch(payload: &Value, ctx: Option<&McpRequestContext>) -> O
             let params = payload.get("params").unwrap_or(&Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match dispatch_gateway_tool(name, &args, cfg.discovery_limit, ctx).await {
+            // 内置工具的裸名直接进 tools/list，必须在 meta 分发表之前拦下来：
+            // 它不在四个 gateway_* 里，交给 dispatch_gateway_tool 只会得到「未知工具」。
+            let result = if let Some(server) = builtin_for_tool_name(name, ctx).await {
+                call_builtin(server, name, &args, ctx).await
+            } else {
+                dispatch_gateway_tool(name, &args, cfg.discovery_limit, ctx).await
+            };
+            match result {
                 Ok(result) => {
                     // 内置服务返回的已经是标准 MCP tool result（`content` 数组 +
                     // `structuredContent`）。再包一层会让模型读到一段被 JSON 转义
@@ -1782,7 +1836,11 @@ pub async fn try_call(
     arguments: &Value,
     ctx: Option<&McpRequestContext>,
 ) -> Result<Value, String> {
-    let tools = current_tools().await;
+    // 与 tools/call 同一套：裸名内置工具先拦，再看聚合目录（未刷新时兜底现拉）。
+    if let Some(server) = builtin_for_tool_name(name, ctx).await {
+        return call_builtin(server, name, arguments, ctx).await;
+    }
+    let tools = effective_tools(ctx).await;
     let Some(tool) = tools.iter().find(|t| t.external_name == name) else {
         return Err(format!("未找到工具 {}", name));
     };
