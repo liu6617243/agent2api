@@ -285,14 +285,13 @@ function GatewayPage(): React.JSX.Element {
             : <div className='mg-table-wrap'><table className='mg-table'>
               <thead><tr>
                 <th>{t('服务名')}</th><th>{t('类型')}</th>
-                <th>{t('连接目标')}</th><th>{t('加载方式')}</th><th>{t('状态')}</th><th>{t('操作')}</th>
+                <th>{t('连接目标')}</th><th>{t('状态')}</th><th>{t('操作')}</th>
               </tr></thead>
               <tbody>
                 {downstreams.map(item => <tr key={item.id}>
                   <td><span className='mg-name'>{item.serverName || '—'}</span></td>
                   <td><Badge variant='secondary'>{g.transportLabel(item.transport)}</Badge></td>
                   <td className='mg-target' title={g.targetOf(item)}>{g.targetOf(item)}</td>
-                  <td>{g.lifecycleLabel(item.lifecycle)}</td>
                   <td><label className='mg-switch-row'>
                     <Switch checked={item.enabled} onCheckedChange={() => void toggle(item)} />
                     <span>{item.enabled ? t('启用') : t('停用')}</span>

@@ -216,14 +216,6 @@ export function transportLabel(value: MgTransport): string {
   }
 }
 
-export function lifecycleLabel(value: MgLifecycle): string {
-  switch (value) {
-    case 'eager': return t('启动时加载')
-    case 'disabled': return t('停用')
-    default: return t('按需加载')
-  }
-}
-
 /** 下游的连接目标：HTTP/SSE 显示地址，stdio 显示命令。 */
 export function targetOf(item: MgDownstream): string {
   if (item.transport === 'stdio') return [item.command, ...item.args].join(' ').trim() || '—'
