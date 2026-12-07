@@ -649,6 +649,7 @@ fn auth_of(d: &Downstream) -> Result<DownstreamAuth, String> {
 /* ─── HTTP session 缓存（Streamable HTTP 的 initialize 握手）──── */
 
 /// 一个 HTTP 下游的 session 状态。
+#[derive(Clone)]
 struct HttpSession {
     /// `Mcp-Session-Id` 响应头。`None` 表示服务端是无状态模式、不认 initialize
     /// 或初始化失败 —— 后续请求不带这个头（保持旧行为）。
@@ -775,7 +776,9 @@ async fn rpc_http(
     // `handshake = false`（传统 SSE 端点）直接单次 POST —— 它没有 session 概念，
     // 白做一次 initialize 只会多一个必然失败的请求。
     if !handshake {
-        return rpc_http_once(&client, d, auth, payload, None).await;
+        return rpc_http_once(&client, d, auth, payload, None)
+            .await
+            .map_err(|e| http_call_error_text(&e));
     }
 
     // 缓存命中且 URL 没变就直接用；握手放在锁外做，避免 await 时把其他下游
@@ -821,6 +824,14 @@ async fn rpc_http(
 enum HttpCallError {
     Transport(String),
     Http { status: u16, body: String },
+}
+
+/// 把细粒度错误压回上层统一用的 `String`（与 session 失效分支的错误文案同源）。
+fn http_call_error_text(e: &HttpCallError) -> String {
+    match e {
+        HttpCallError::Transport(s) => s.clone(),
+        HttpCallError::Http { status, body } => format!("下游返回 HTTP {status}：{}", truncate(body, 200)),
+    }
 }
 
 async fn rpc_http_once(
