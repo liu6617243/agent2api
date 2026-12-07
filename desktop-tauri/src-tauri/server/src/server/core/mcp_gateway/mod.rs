@@ -20,13 +20,15 @@
 //!
 //! 配置存 `kv.mcpGateway` 一行（与 `toolServices` 同级，用同样的事务式读改写）。
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::server::core::crypto::{self, SecretScope};
+use crate::server::core::tool_services::{self, McpRequestContext, McpServerKind};
 
 /// 本机 AI 工具 MCP 配置扫描（「从已登记 MCP 导入」的第二个数据源）。
 pub mod discover;
@@ -41,6 +43,55 @@ const MAX_KV_ENTRIES: usize = 64;
 
 /// 前缀分隔符：下游工具对外暴露为 `<server_name><SEP><tool_name>`，避免同名冲突。
 pub const PREFIX_SEPARATOR: &str = "__";
+
+/* ─── 自带服务（内置，不是下游） ───────────────────────────── */
+
+/// 一条内置 MCP 服务：由本进程直接提供，不走下游 HTTP 转发。
+///
+/// 为什么不「预置一条下游」：
+///   · `/mcp/*` 端点强制鉴权（`mcp_post` 里先 `model_access::authenticate`），
+///     安装时用户还没建 Key，预置出来的下游行必然 401；
+///   · 走 HTTP 自环等于网关调自己，白多一跳 socket，还得在 headers 里存一把 Key；
+///   · 它本来就不是「下游」—— 不需要导入、不需要删除，也不该出现在下游列表。
+///
+/// 现在只登记记忆中枢一个（`agent2api-memory`，与「一键接入」写进客户端配置的
+/// 服务名一致）。以后要加，在表里补一行即可。
+pub struct BuiltinServer {
+    /// 对外名前缀，与客户端配置里那条 MCP 的服务名保持一致
+    pub server_name: &'static str,
+    pub kind: McpServerKind,
+    /// `tool_services` 里的服务 id。内置化不等于绕过「工具服务」页的开关：
+    /// 用户在设置里关掉记忆中枢后，网关这边也得跟着不可用（与 `/mcp/memory`
+    /// 端点同一判据），否则「关掉了却还能调」比关不掉更让人困惑。
+    pub service: &'static str,
+    /// 目录里的 `downstream_id`；带 `builtin:` 前缀，永不与真实下游 id 撞
+    pub id: &'static str,
+}
+
+pub const BUILTIN_SERVERS: &[BuiltinServer] = &[BuiltinServer {
+    server_name: "agent2api-memory",
+    kind: McpServerKind::Memory,
+    service: tool_services::MEMORY_SERVICE_ID,
+    id: "builtin:memory",
+}];
+
+/// 内置服务当前是否可用（「工具服务」页的开关）。
+fn builtin_available(server: &BuiltinServer) -> Result<(), String> {
+    if tool_services::is_enabled(server.service, "mcp") {
+        Ok(())
+    } else {
+        Err(format!("内置服务 {} 已在「工具服务」里关闭", server.server_name))
+    }
+}
+
+/// 这个服务名是不是被内置服务占着（`create` / `update` 用来拒绝撞名）。
+pub fn is_builtin_name(server_name: &str) -> bool {
+    BUILTIN_SERVERS.iter().any(|s| s.server_name == server_name)
+}
+
+fn builtin_by_id(id: &str) -> Option<&'static BuiltinServer> {
+    BUILTIN_SERVERS.iter().find(|s| s.id == id)
+}
 
 /// 网关对外暴露的四个工具（渐进式发现，见文件头）。
 pub const TOOL_LIST: &str = "gateway_list_tools";
@@ -109,7 +160,11 @@ pub struct Downstream {
     pub cwd: String,
     pub timeout_seconds: u64,
     pub enabled: bool,
-    /// lazy：第一次真实调用才连；eager：刷新目录时就连。
+    /// 调用时的进程策略（**不影响目录刷新** —— 刷新一律拉全部启用的下游，
+    /// 否则「刷新」就看不到全貌了）：
+    ///   · `lazy`（默认）：每次调用新建进程、用完即退。省内存，适合无状态下游；
+    ///   · `eager`：首次调用后常驻复用，空闲 10 分钟回收。适合有进程内状态的
+    ///     下游（浏览器实例、会话、缓存），或一次会话里会被连续调用的下游。
     pub lifecycle: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -396,6 +451,9 @@ fn build_downstream(input: DownstreamInput, id: String) -> Result<Downstream, St
 pub fn create(input: DownstreamInput) -> Result<Downstream, String> {
     let cfg = load();
     let server_name = validate_server_name(input.server_name.as_deref().unwrap_or(""))?;
+    if is_builtin_name(&server_name) {
+        return Err(format!("服务名 {} 是内置服务占用的，换一个", server_name));
+    }
     if cfg.downstreams.iter().any(|d| d.server_name == server_name) {
         return Err(format!("服务名 {} 已被占用", server_name));
     }
@@ -418,6 +476,12 @@ pub fn update_item(id: &str, input: DownstreamInput) -> Result<Downstream, Strin
     let server_name = validate_server_name(
         input.server_name.as_deref().unwrap_or(&old.server_name)
     )?;
+    // 只拦「改成内置占用的名字」。历史导入的那条同名下游本身（`server_name`
+    // 没变）要放行 —— 否则用户既改不了它、也留不住它，只能删，而它可能还挂着
+    // 一把别人在用的 Key。
+    if is_builtin_name(&server_name) && server_name != old.server_name {
+        return Err(format!("服务名 {} 是内置服务占用的，换一个", server_name));
+    }
     if cfg.downstreams.iter().any(|d| d.id != id && d.server_name == server_name) {
         return Err(format!("服务名 {} 已被占用", server_name));
     }
@@ -526,6 +590,9 @@ pub fn downstream_view(d: &Downstream) -> Value {
         "cwd": d.cwd,
         "timeoutSeconds": d.timeout_seconds,
         "enabled": d.enabled,
+        // 这条下游的服务名已被内置服务占用 → 目录里会忽略它，工具走内置那一份。
+        // 只做提示，不自动删：删用户自己配的条目得他自己点。
+        "shadowedByBuiltin": is_builtin_name(&d.server_name),
         "lifecycle": d.lifecycle,
         "headers": secret_views(&d.headers),
         "env": secret_views(&d.env),
@@ -556,6 +623,11 @@ pub fn overview(port: u16) -> Value {
         // 只给 `/mcp/gateway` 这种半截路径，用户根本不知道该填哪个主机和端口。
         "endpoint": "/mcp/gateway",
         "endpointUrl": format!("http://127.0.0.1:{port}/mcp/gateway"),
+        // 内置服务：装完就有，不占下游配额、没有地址和密钥要填。前端据此在页面上
+        // 说明「这些不是下游」，而不是让用户以为少导入了什么。
+        "builtinServers": BUILTIN_SERVERS.iter()
+            .map(|s| json!({ "serverName": s.server_name, "id": s.id }))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -630,8 +702,10 @@ async fn rpc_sse(d: &Downstream, auth: &DownstreamAuth, payload: &Value) -> Resu
     rpc_http(d, auth, payload).await
 }
 
-/// stdio 下游：spawn 子进程，写一行 JSON-RPC，读一行响应。
-/// 每次调用启一个进程（简单、无状态共享）；lazy 语义天然满足。
+/// stdio 下游（`lifecycle = lazy`，默认）：每次调用启一个进程，写一行、读一行、
+/// 等它退出。无状态共享、省内存；代价是每次调用都要付进程启动开销（Node 类
+/// 下游 0.5–2 秒），且进程内状态（浏览器、会话、缓存）每次都会清零。
+/// 需要复用的下游走 `rpc_stdio_pooled`。
 async fn rpc_stdio(d: &Downstream, auth: &DownstreamAuth, payload: &Value) -> Result<Value, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::process::Command;
@@ -673,12 +747,270 @@ async fn rpc_stdio(d: &Downstream, auth: &DownstreamAuth, payload: &Value) -> Re
     parse_rpc_response(&response_line)
 }
 
+/* ─── stdio 常驻池（lifecycle = eager）────────────────────── */
+
+/// 空闲回收时长。10 分钟覆盖一次典型会话里对同一下游的连续调用（模型往往
+/// 连着调 `memory_core` → `memory_search` → `memory_write`），又不至于让
+/// 「用过一次就再没碰」的进程一直赖着。
+const POOL_IDLE_MS: i64 = 10 * 60 * 1000;
+/// 同时常驻的进程上限。超过按最久未用淘汰 —— 内存占用因此有上界，
+/// 不随用户配了多少下游线性增长。
+const POOL_MAX: usize = 4;
+
+/// 一个常驻 stdio 下游。
+struct PooledStdio {
+    /// 子进程。取走 `None` 表示已交给 `wait()` 收尾。
+    child: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>>,
+    stdin: tokio::process::ChildStdin,
+    /// 请求 id → 等待者。后台读循环按 id 分发响应。
+    ///
+    /// 单独一把锁、而不是嵌在槽位锁里：调用方写完请求就释放槽位锁、只等
+    /// oneshot；若 `pending` 也被槽位锁保护，后台读循环要拿槽位锁才能分发，
+    /// 而调用方正在等它的分发结果 —— 直接死锁。
+    pending: Arc<tokio::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Value>>>>,
+    /// 最近一次使用（unix 毫秒）。回收任务据此判断空闲。
+    last_used: Arc<AtomicI64>,
+    /// 请求 id 自增。原子量取号不需要锁，也就不会跟槽位锁纠缠。
+    next_id: Arc<AtomicU64>,
+}
+
+type Slot = Arc<tokio::sync::Mutex<PooledStdio>>;
+
+static POOL: OnceLock<std::sync::Mutex<HashMap<String, Slot>>> = OnceLock::new();
+static REAPER: OnceLock<()> = OnceLock::new();
+
+fn pool_lock() -> std::sync::MutexGuard<'static, HashMap<String, Slot>> {
+    POOL.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 起一个常驻进程：后台读循环负责把响应按 id 分发给等待者，进程退出时让所有
+/// 在途请求立刻失败（而不是各自挂到超时）。
+fn spawn_pooled(d: &Downstream, auth: &DownstreamAuth) -> Result<Slot, String> {
+    use tokio::io::AsyncBufReadExt;
+
+    let mut cmd = tokio::process::Command::new(&d.command);
+    cmd.args(&d.args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if !d.cwd.is_empty() { cmd.current_dir(&d.cwd); }
+    for (k, v) in &auth.env { cmd.env(k, v); }
+
+    let mut child = cmd.spawn().map_err(|e| format!("启动 stdio 下游失败：{e}"))?;
+    let stdin = child.stdin.take().ok_or_else(|| "无法打开 stdio 下游 stdin".to_string())?;
+    let stdout = child.stdout.take().ok_or_else(|| "无法打开 stdio 下游 stdout".to_string())?;
+
+    let pending: Arc<tokio::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Value>>>> =
+        Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let last_used = Arc::new(AtomicI64::new(crate::server::logging::now_ms()));
+    let next_id = Arc::new(AtomicU64::new(1));
+    let child_slot: Arc<tokio::sync::Mutex<Option<tokio::process::Child>>> =
+        Arc::new(tokio::sync::Mutex::new(Some(child)));
+
+    let pending_reader = pending.clone();
+    let child_reader = child_slot.clone();
+    crate::spawn_task(async move {
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        loop {
+            match lines.next_line().await {
+                Ok(Some(line)) => {
+                    let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
+                    // 通知消息（无 id）不参与配对，直接丢。
+                    let Some(id) = value.get("id").and_then(Value::as_u64) else { continue };
+                    if let Some(tx) = pending_reader.lock().await.remove(&id) {
+                        let _ = tx.send(value);
+                    }
+                }
+                // EOF 或读错误 = 进程结束（崩溃、被 kill、自己退出）。
+                _ => break,
+            }
+        }
+        let waiting: Vec<_> = pending_reader.lock().await.drain().map(|(_, tx)| tx).collect();
+        for tx in waiting {
+            let _ = tx.send(json!({ "error": { "code": -32000, "message": "stdio 下游进程已退出" } }));
+        }
+        let mut child_guard = child_reader.lock().await;
+        if let Some(mut child) = child_guard.take() {
+            let _ = child.wait().await;   // 收僵尸
+        }
+    });
+
+    Ok(Arc::new(tokio::sync::Mutex::new(PooledStdio {
+        child: child_slot,
+        stdin,
+        pending,
+        last_used,
+        next_id,
+    })))
+}
+
+fn parse_rpc_response_value(value: Value) -> Result<Value, String> {
+    if let Some(error) = value.get("error") {
+        return Err(format!("下游报错：{error}"));
+    }
+    value.get("result").cloned().ok_or_else(|| "下游响应缺少 result".to_string())
+}
+
+/// 在常驻进程上发一个请求：写一行、等按 id 路由回来的那一条。
+async fn call_on_slot(slot: &Slot, payload: &Value, timeout_seconds: u64) -> Result<Value, String> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut guard = slot.lock().await;
+    let id = guard.next_id.fetch_add(1, Ordering::Relaxed);
+    guard.last_used.store(crate::server::logging::now_ms(), Ordering::Relaxed);
+
+    // 请求 id 换成我们分配的：调用方给的 id 可能重复（批量、重试），复用它会让
+    // 两个在途请求抢同一个响应。
+    let mut request = payload.clone();
+    if let Some(object) = request.as_object_mut() {
+        object.insert("id".into(), json!(id));
+    }
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    guard.pending.lock().await.insert(id, tx);
+
+    let mut line = serde_json::to_string(&request).map_err(|e| format!("序列化请求失败：{e}"))?;
+    line.push('\n');
+    guard.stdin.write_all(line.as_bytes()).await
+        .map_err(|e| format!("写入 stdio 下游失败：{e}"))?;
+    guard.stdin.flush().await
+        .map_err(|e| format!("刷新 stdio 下游失败：{e}"))?;
+    // 写完就放锁：同一下游的并发请求可以接着写，响应由读循环按 id 分发。
+    drop(guard);
+
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_seconds), rx).await {
+        Ok(Ok(value)) => parse_rpc_response_value(value),
+        Ok(Err(_)) => Err("stdio 下游连接已断开".to_string()),
+        Err(_) => Err(format!("读取 stdio 下游响应超时（{timeout_seconds}s）")),
+    }
+}
+
+async fn kill_slot(slot: Slot) {
+    let guard = slot.lock().await;
+    let mut child_guard = guard.child.lock().await;
+    if let Some(mut child) = child_guard.take() {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    }
+}
+
+async fn remove_slot(downstream_id: &str) {
+    let slot = pool_lock().remove(downstream_id);
+    if let Some(slot) = slot {
+        kill_slot(slot).await;
+    }
+}
+
+/// 停掉全部常驻进程。从**同步上下文**调用（停机路径），杀进程交给后台任务。
+pub fn kill_pool() {
+    let slots: Vec<Slot> = {
+        let mut map = pool_lock();
+        map.drain().map(|(_, slot)| slot).collect()
+    };
+    if slots.is_empty() { return; }
+    crate::spawn_task(async move {
+        for slot in slots {
+            kill_slot(slot).await;
+        }
+    });
+}
+
+async fn reap_idle() {
+    let now = crate::server::logging::now_ms();
+    let expired: Vec<String> = {
+        let map = pool_lock();
+        map.iter()
+            .filter(|(_, slot)| match slot.try_lock() {
+                // 锁被占 = 有请求在途，不回收。
+                Err(_) => false,
+                Ok(guard) => now.saturating_sub(guard.last_used.load(Ordering::Relaxed)) > POOL_IDLE_MS,
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    for id in expired {
+        remove_slot(&id).await;
+    }
+}
+
+fn ensure_reaper() {
+    REAPER.get_or_init(|| {
+        crate::spawn_task(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                reap_idle().await;
+            }
+        });
+    });
+}
+
+/// `lifecycle = eager` 的 stdio 下游：复用常驻进程。
+///
+/// 与 `rpc_stdio` 的差别只在「进程活多久」：这里首次调用拉起后留在池里，
+/// 后续调用复用，空闲 10 分钟或被淘汰时回收。请求/响应仍是一条 JSON-RPC 行。
+async fn rpc_stdio_pooled(
+    d: &Downstream,
+    auth: &DownstreamAuth,
+    payload: &Value,
+) -> Result<Value, String> {
+    ensure_reaper();
+
+    let slot = {
+        let mut map = pool_lock();
+        match map.get(&d.id) {
+            Some(slot) => slot.clone(),
+            None => {
+                // 淘汰放在锁内：两个并发请求同时判定「没超上限」会各建一个，
+                // 上限就形同虚设。
+                while map.len() >= POOL_MAX {
+                    // 找最久未用的；在用的（锁被占）给 i64::MAX，不会被选中。
+                    let victim = map.iter()
+                        .min_by_key(|(_, slot)| match slot.try_lock() {
+                            Ok(guard) => guard.last_used.load(Ordering::Relaxed),
+                            Err(_) => i64::MAX,
+                        })
+                        .map(|(id, _)| id.clone());
+                    let Some(victim) = victim else { break };
+                    if let Some(old) = map.remove(&victim) {
+                        crate::spawn_task(async move { kill_slot(old).await; });
+                    }
+                }
+                let slot = spawn_pooled(d, auth)?;
+                map.insert(d.id.clone(), slot.clone());
+                slot
+            }
+        }
+    };
+
+    match call_on_slot(&slot, payload, d.timeout_seconds).await {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            // 任何失败都丢掉槽位重建：超时说明进程可能卡死，断开说明进程已退出，
+            // 两种情况下请求-响应配对都不可信了 —— 留着只会让后续请求继续失败，
+            // 或收到错位的响应。
+            remove_slot(&d.id).await;
+            Err(error)
+        }
+    }
+}
+
 async fn rpc_call(d: &Downstream, payload: &Value) -> Result<Value, String> {
     let auth = auth_of(d)?;
     match d.transport {
         Transport::Http => rpc_http(d, &auth, payload).await,
         Transport::Sse => rpc_sse(d, &auth, payload).await,
-        Transport::Stdio => rpc_stdio(d, &auth, payload).await,
+        // `eager`：常驻复用（有进程内状态的下游必须这样，否则每次重启等于状态
+        // 清零）；`lazy`：每次新建、用完即退，省内存。
+        Transport::Stdio => {
+            if d.lifecycle == "eager" {
+                rpc_stdio_pooled(d, &auth, payload).await
+            } else {
+                rpc_stdio(d, &auth, payload).await
+            }
+        }
     }
 }
 
@@ -725,6 +1057,8 @@ pub struct AggregatedTool {
     pub description: String,
     /// 完整定义（含 inputSchema 等）
     pub definition: Value,
+    /// 是否内置服务提供的工具（不经下游转发，装完就有）
+    pub builtin: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -758,12 +1092,166 @@ pub fn invalidate_catalog() {
     }
 }
 
-/// 刷新聚合目录：并发拉所有启用的下游 tools/list，按 server_name 加前缀。
+/// 拉一个内置服务的工具清单：进程内直调 `tool_services::mcp_dispatch`，
+/// 不走 HTTP、不需要 Key（调用方的身份由 `ctx` 带进来）。
+async fn fetch_builtin_tools(
+    server: &BuiltinServer,
+    ctx: Option<&McpRequestContext>,
+) -> Result<Vec<Value>, String> {
+    builtin_available(server)?;
+    let Some(ctx) = ctx else {
+        return Err("内置服务需要请求上下文（缺 ctx）".into());
+    };
+    let payload = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+    let resp = tool_services::mcp_dispatch(&payload, server.kind, ctx)
+        .await
+        .ok_or_else(|| "内置服务没有返回 tools/list 结果".to_string())?;
+    if let Some(error) = resp.get("error") {
+        return Err(format!("内置服务 tools/list 报错：{}", error));
+    }
+    resp.get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| "内置服务 tools/list 响应缺少 tools 数组".to_string())
+}
+
+/// 调一个内置服务的工具：进程内直调，不走 HTTP、不查下游条目、不看 `enabled`。
+///
+/// 返回的是 MCP 的 `result` 对象（含 `content` / `isError`），与下游 `rpc_call`
+/// 的返回值同形，所以调用方不必区分工具来自内置还是下游。
+///
+/// `ctx` 不能省：记忆工具靠 `ctx.agent` 决定 `l1/<agent>/` 落哪个目录、心跳记给
+/// 谁。缺 ctx 时宁可报错，也不要用一个空身份把记忆写进 `l1/mcp/` —— 那种数据
+/// 事后分不清来源，比调用失败更难收拾。
+async fn call_builtin(
+    server: &BuiltinServer,
+    tool_name: &str,
+    arguments: &Value,
+    ctx: Option<&McpRequestContext>,
+) -> Result<Value, String> {
+    builtin_available(server)?;
+    let Some(ctx) = ctx else {
+        return Err("内置服务需要请求上下文（缺 ctx）".into());
+    };
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": { "name": tool_name, "arguments": arguments },
+    });
+    let resp = tool_services::mcp_dispatch(&payload, server.kind, ctx)
+        .await
+        .ok_or_else(|| "内置服务没有返回结果".to_string())?;
+    if let Some(error) = resp.get("error") {
+        return Err(format!("内置工具调用失败：{}", error));
+    }
+    Ok(resp.get("result").cloned().unwrap_or(resp))
+}
+
+/// 把一份原始 tools 数组折进目录。
+///
+/// **内置服务用裸名，下游带前缀** —— 这不是随意的区别：
+///   · 内置服务（`agent2api-memory`）的 17 个工具在 `tools/list` 里直接可见
+///     （见 `mcp_dispatch`），与直连 `/mcp/memory` 暴露的名字完全一致。提示词块
+///     （`agents.rs::INSTRUCTION_BLOCK`）按 `memory_core` 这类裸名写，裸名才能让
+///     它继续命中；加前缀就得连提示词一起改，还会让模型多一次「找工具」。
+///   · 下游必须带 `<server_name>__` 前缀：不同下游出现同名工具是常态（`search`、
+///     `create`），不带前缀会互相覆盖，且无法定位该转发给谁。
+///
+/// 下游与内置服务共用这一个函数 —— 两边各写一份映射必然走样（比如一边去重、
+/// 一边不去重，或者 `builtin` 标记只在其中一边写）。
+fn aggregate_into(
+    merged: &mut Vec<AggregatedTool>,
+    server_name: &str,
+    downstream_id: &str,
+    tools: &[Value],
+) {
+    let builtin = builtin_by_id(downstream_id).is_some();
+    let mut names = BTreeSet::new();
+    for raw in tools {
+        let tool_name = raw.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        if tool_name.is_empty() || !names.insert(tool_name.clone()) { continue; }
+        // 裸名会与网关四个 meta 工具同处一个命名空间，撞上就分不清是「调网关
+        // 自己」还是「调内置工具」。目前不可能（`memory_*` vs `gateway_*`），
+        // 但以后加内置服务时这条能挡住手滑。
+        if builtin && gateway_tool_specs().iter().any(|s| s.get("name").and_then(Value::as_str) == Some(tool_name.as_str())) {
+            continue;
+        }
+        let description = raw.get("description").and_then(Value::as_str).unwrap_or("").to_string();
+        let external_name = if builtin {
+            tool_name.clone()
+        } else {
+            format!("{}{}{}", server_name, PREFIX_SEPARATOR, tool_name)
+        };
+        merged.push(AggregatedTool {
+            external_name,
+            tool_name,
+            downstream_id: downstream_id.to_string(),
+            server_name: server_name.to_string(),
+            description,
+            definition: raw.clone(),
+            builtin,
+        });
+    }
+}
+
+/// 内置服务当前目录里的工具定义（原样给 `tools/list` 用）。
+///
+/// 从目录取而不是每次现拉：目录已经由 `refresh_catalog` 维护，重复拉一次只会
+/// 多一次进程内调用，还可能和目录里的版本不一致（一次拉到 17 个、一次 16 个）。
+async fn builtin_tool_defs() -> Vec<Value> {
+    current_tools()
+        .await
+        .iter()
+        .filter(|tool| tool.builtin)
+        .map(|tool| {
+            let mut definition = tool.definition.clone();
+            // `definition` 是下游原始定义，`name` 可能和对外名不一致（内置目前
+            // 一致，但这条保证改名后不会悄悄失效）。
+            if let Some(object) = definition.as_object_mut() {
+                object.insert("name".into(), json!(tool.external_name));
+            }
+            definition
+        })
+        .collect()
+}
+
+/// 判断一个值是否已经是标准 MCP tool result（`content` 数组，元素带 `type`）。
+///
+/// 用来避免把内置服务的返回值再包一层 —— 双重包装会让模型读到一段被 JSON
+/// 转义的字符串，而不是可以直接理解的内容。
+fn is_mcp_tool_result(value: &Value) -> bool {
+    value
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|items| !items.is_empty() && items.iter().all(|item| item.get("type").is_some()))
+        .unwrap_or(false)
+}
+
+/// 刷新聚合目录：内置服务 + 所有启用的下游，按 server_name 加前缀。
+///
+/// 内置服务先折进目录（同名冲突时它们优先 —— 那份才是「装完就有」的），
 /// 单个下游失败不影响其他下游；失败计数达阈值才丢弃该下游上次的工具。
-pub async fn refresh_catalog() -> Value {
+///
+/// `ctx` 只有内置服务用得上；纯下游场景传 `None` 也照常工作。
+pub async fn refresh_catalog(ctx: Option<&McpRequestContext>) -> Value {
     let cfg = load();
+    // 与内置服务同名的下游一律忽略：内置版本不需要 Key、不多一跳，两者并存只会
+    // 产出两份同名工具。用户可自行删掉那条下游（`create` / `update` 已不允许
+    // 再建同名的）。
+    let mut shadowed: Vec<String> = Vec::new();
     let enabled: Vec<Downstream> = cfg.downstreams.into_iter()
-        .filter(|d| d.enabled)
+        // `lifecycle = disabled` 是编辑表单里「停用」那一项。它以前只是存下来、
+        // 没有任何地方读 —— 用户选了停用、工具却照样出现在目录里。与 `enabled`
+        // 同一效果，两个开关都要认。
+        .filter(|d| d.enabled && d.lifecycle != "disabled")
+        .filter(|d| {
+            if is_builtin_name(&d.server_name) {
+                shadowed.push(d.server_name.clone());
+                false
+            } else { true }
+        })
         .collect();
 
     let mut results: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -773,6 +1261,14 @@ pub async fn refresh_catalog() -> Value {
             Ok(tools) => { results.insert(d.id.clone(), tools); }
             Err(error) => { errors.insert(d.id.clone(), error); }
         }
+    }
+
+    // 内置服务也在锁外拉：`fetch_builtin_tools` 是 async，持着写锁等它会把整条
+    // 网关的 tools/call 一起卡住（写锁是全局的）。
+    let mut builtins: Vec<(&'static BuiltinServer, Result<Vec<Value>, String>)> =
+        Vec::with_capacity(BUILTIN_SERVERS.len());
+    for server in BUILTIN_SERVERS {
+        builtins.push((server, fetch_builtin_tools(server, ctx).await));
     }
 
     let mut state = catalog_lock().write().await;
@@ -788,26 +1284,36 @@ pub async fn refresh_catalog() -> Value {
         m
     };
 
+    // ① 内置服务先折进目录 —— 排在前面，后面同名的下游条目会在 ③ 的去重里让位。
+    //    它们**不吃** `FAILURE_THRESHOLD`：进程内直调失败只有「缺 ctx」和「服务被
+    //    关掉」两种，都不是临时故障，重试三次也不会变好。
+    //      · 被关掉 → 直接从目录里去掉（「关掉了却还能调」比关不掉更让人困惑）；
+    //      · 其它失败 → 沿用上次清单，绝不清空 —— 否则后台一次无 ctx 的刷新就能
+    //        让「装完就有」的工具凭空消失。
+    let mut builtin_ok = 0usize;
+    for (server, outcome) in builtins {
+        let switched_off = !tool_services::is_enabled(server.service, "mcp");
+        match outcome {
+            Ok(tools) => {
+                builtin_ok += 1;
+                aggregate_into(&mut merged, server.server_name, server.id, &tools);
+            }
+            Err(error) => {
+                errors.insert(server.id.to_string(), error);
+                if !switched_off {
+                    if let Some(prior) = prior_by_downstream.get(server.id) {
+                        merged.extend(prior.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // ② 下游
     for d in &enabled {
         if let Some(tools) = results.get(&d.id) {
             state.failures.insert(d.id.clone(), 0);
-            let mut names = BTreeSet::new();
-            for raw in tools {
-                let tool_name = raw.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                if tool_name.is_empty() { continue; }
-                let external_name = format!("{}{}{}", d.server_name, PREFIX_SEPARATOR, tool_name);
-                if names.contains(&tool_name) { continue; }
-                names.insert(tool_name.clone());
-                let description = raw.get("description").and_then(Value::as_str).unwrap_or("").to_string();
-                let entry = AggregatedTool {
-                    external_name, tool_name,
-                    downstream_id: d.id.clone(),
-                    server_name: d.server_name.clone(),
-                    description,
-                    definition: raw.clone(),
-                };
-                merged.push(entry);
-            }
+            aggregate_into(&mut merged, &d.server_name, &d.id, tools);
         } else {
             // 拉失败：连续失败未达阈值时保留该下游上次成功的工具。
             let count = state.failures.entry(d.id.clone()).or_insert(0);
@@ -820,7 +1326,8 @@ pub async fn refresh_catalog() -> Value {
         }
     }
 
-    // 去掉同名前缀冲突（不同下游 server_name 被用户配成一样时，后者让位）
+    // ③ 去掉同名前缀冲突：不同下游把 server_name 配成一样时后者让位；与内置同名
+    //    的下游在 ① 已排前面，所以留下来的永远是内置那一份。
     merged.retain(|tool| {
         let count = seen_names.entry(tool.external_name.clone()).or_insert(0);
         *count += 1;
@@ -829,7 +1336,7 @@ pub async fn refresh_catalog() -> Value {
 
     state.tools = merged;
     let ok_count = results.len();
-    if ok_count > 0 || enabled.is_empty() {
+    if ok_count > 0 || builtin_ok > 0 || enabled.is_empty() {
         state.ever_ok = true;
         state.refreshed_at = now_secs();
     }
@@ -841,9 +1348,14 @@ pub async fn refresh_catalog() -> Value {
         "ok": true,
         "downstreamCount": enabled.len(),
         "reachedCount": ok_count,
+        // 内置服务数（当前恒为 1：agent2api-memory）。前端据此说明「装完就有」，
+        // 不把它算进下游数 —— 它不占用户的下游配额，也没有地址/密钥要填。
+        "builtinCount": builtin_ok,
         "toolCount": total,
         "failures": failures,
         "errors": errors,
+        // 被内置服务取代、因而被忽略的同名下游。只报告不自动删：删用户数据得他自己点。
+        "shadowed": shadowed,
         "refreshedAt": now_secs(),
     })
 }
@@ -910,21 +1422,34 @@ fn gateway_tool_specs() -> Vec<Value> {
 }
 
 /// 处理网关工具调用，返回 JSON-RPC result（不含 jsonrpc/id 外壳，由调用方包）。
-async fn dispatch_gateway_tool(name: &str, arguments: &Value, limit: usize) -> Result<Value, String> {
+async fn dispatch_gateway_tool(
+    name: &str,
+    arguments: &Value,
+    limit: usize,
+    ctx: Option<&McpRequestContext>,
+) -> Result<Value, String> {
     match name {
         TOOL_LIST => {
             let tools = current_tools().await;
-            let mut by_server: BTreeMap<String, usize> = BTreeMap::new();
+            let mut by_server: BTreeMap<String, (usize, bool)> = BTreeMap::new();
             for t in &tools {
-                *by_server.entry(t.server_name.clone()).or_insert(0) += 1;
+                let entry = by_server.entry(t.server_name.clone()).or_insert((0, t.builtin));
+                entry.0 += 1;
             }
             let servers: Vec<Value> = by_server.iter()
-                .map(|(k, v)| json!({ "server": k, "toolCount": v }))
+                .map(|(name, (count, builtin))| json!({
+                    "server": name,
+                    "toolCount": count,
+                    "builtin": builtin,
+                    // 内置工具已经在 `tools/list` 里直接可见，这里提示一句，
+                    // 免得模型为它们白跑一次 search。
+                    "note": if *builtin { "工具已在 tools/list 直接可见，无需搜索" } else { "" },
+                }))
                 .collect();
             Ok(json!({
                 "downstreams": servers,
                 "totalTools": tools.len(),
-                "hint": "用 gateway_search_tools 搜索具体工具，或列出后用 gateway_get_tool 取定义。",
+                "hint": "内置服务的工具已直接可见；其余用 gateway_search_tools 搜索，再用 gateway_get_tool 取定义。",
             }))
         }
         TOOL_SEARCH => {
@@ -973,6 +1498,11 @@ async fn dispatch_gateway_tool(name: &str, arguments: &Value, limit: usize) -> R
             let Some(tool) = tools.iter().find(|t| t.external_name == name) else {
                 return Err(format!("未找到工具 {}，请先用 list/search 确认对外名", name));
             };
+            // 内置服务先分流：它没有下游条目可查，也没有 enabled 开关 ——
+            // 登记表里有就是可用，登记表里没有就不是内置工具。
+            if let Some(server) = builtin_by_id(&tool.downstream_id) {
+                return call_builtin(server, &tool.tool_name, &args, ctx).await;
+            }
             let cfg = load();
             let Some(d) = cfg.downstreams.iter().find(|d| d.id == tool.downstream_id) else {
                 return Err("工具对应的下游已不存在，请刷新目录".into());
@@ -995,7 +1525,10 @@ async fn dispatch_gateway_tool(name: &str, arguments: &Value, limit: usize) -> R
 }
 
 /// 对外 MCP 端点的 JSON-RPC 分发（tools/list / tools/call / initialize / ping）。
-pub async fn mcp_dispatch(payload: &Value) -> Option<Value> {
+///
+/// `ctx` 由 HTTP 层按本次请求的头构造（API Key 的 scope、`X-Agent`、`base_url`…）。
+/// 只有内置服务的调用用得上它；纯下游场景传 `None` 也能工作。
+pub async fn mcp_dispatch(payload: &Value, ctx: Option<&McpRequestContext>) -> Option<Value> {
     let id = payload.get("id").cloned().unwrap_or(Value::Null);
     let method = payload.get("method").and_then(Value::as_str).unwrap_or("");
     let cfg = load();
@@ -1012,23 +1545,51 @@ pub async fn mcp_dispatch(payload: &Value) -> Option<Value> {
                 "protocolVersion": "2025-06-18",
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "agent2api-mcp-gateway", "version": "1.0.0" },
-                "instructions": "这是一个 MCP 聚合网关。先用 gateway_list_tools / gateway_search_tools 发现能力，再用 gateway_get_tool 取参数，最后用 gateway_call_tool 调用。",
+                "instructions": "这是一个 MCP 聚合网关。内置服务的工具（如 agent2api-memory 的记忆工具）已直接列在 tools/list 里，可直接调用；其余下游工具先用 gateway_list_tools / gateway_search_tools 发现，再用 gateway_get_tool 取参数，最后用 gateway_call_tool 调用。",
             },
         })),
         "notifications/initialized" | "ping" => None,
-        "tools/list" => Some(json!({
-            "jsonrpc": "2.0", "id": id,
-            "result": { "tools": gateway_tool_specs() },
-        })),
+        "tools/list" => {
+            let mut tools = gateway_tool_specs();
+            // 内置服务的工具直接列出，不走渐进式发现：数量固定（记忆 17 个）、
+            // 调用高频，模型一眼看到就能一步调 —— 与直连 `/mcp/memory` 的体验
+            // 一致。外部下游仍走「list/search → get → call」，避免几百个工具
+            // 一次灌进上下文。
+            let mut builtin = builtin_tool_defs().await;
+            if builtin.is_empty() {
+                // 目录还没建过（首次连接、用户没点过「刷新」）：就地拉一次。
+                // 只拉内置服务 —— 进程内直调，不碰网络，毫秒级返回。
+                for server in BUILTIN_SERVERS {
+                    if let Ok(list) = fetch_builtin_tools(server, ctx).await {
+                        builtin.extend(list);
+                    }
+                }
+            }
+            tools.extend(builtin);
+            Some(json!({
+                "jsonrpc": "2.0", "id": id,
+                "result": { "tools": tools },
+            }))
+        }
         "tools/call" => {
             let params = payload.get("params").unwrap_or(&Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            match dispatch_gateway_tool(name, &args, cfg.discovery_limit).await {
-                Ok(result) => Some(json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "result": { "content": [{ "type": "text", "text": serde_json::to_string(&result).unwrap_or_default() }], "structuredContent": result },
-                })),
+            match dispatch_gateway_tool(name, &args, cfg.discovery_limit, ctx).await {
+                Ok(result) => {
+                    // 内置服务返回的已经是标准 MCP tool result（`content` 数组 +
+                    // `structuredContent`）。再包一层会让模型读到一段被 JSON 转义
+                    // 的字符串，而不是能直接理解的内容 —— 原样透传。
+                    let body = if is_mcp_tool_result(&result) {
+                        result
+                    } else {
+                        json!({
+                            "content": [{ "type": "text", "text": serde_json::to_string(&result).unwrap_or_default() }],
+                            "structuredContent": result,
+                        })
+                    };
+                    Some(json!({ "jsonrpc": "2.0", "id": id, "result": body }))
+                }
                 Err(error) => Some(json!({
                     "jsonrpc": "2.0", "id": id,
                     "result": { "content": [{ "type": "text", "text": error }], "isError": true },
@@ -1043,11 +1604,19 @@ pub async fn mcp_dispatch(payload: &Value) -> Option<Value> {
 }
 
 /// 管理台试调用：直接按对外名调一个下游工具（不走网关四工具封装）。
-pub async fn try_call(name: &str, arguments: &Value) -> Result<Value, String> {
+pub async fn try_call(
+    name: &str,
+    arguments: &Value,
+    ctx: Option<&McpRequestContext>,
+) -> Result<Value, String> {
     let tools = current_tools().await;
     let Some(tool) = tools.iter().find(|t| t.external_name == name) else {
         return Err(format!("未找到工具 {}", name));
     };
+    // 与 `dispatch_gateway_tool` 同一套分流：内置的不查下游表。
+    if let Some(server) = builtin_by_id(&tool.downstream_id) {
+        return call_builtin(server, &tool.tool_name, arguments, ctx).await;
+    }
     let cfg = load();
     let Some(d) = cfg.downstreams.iter().find(|d| d.id == tool.downstream_id) else {
         return Err("下游已不存在".into());

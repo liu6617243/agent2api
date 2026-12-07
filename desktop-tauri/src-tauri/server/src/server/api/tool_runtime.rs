@@ -380,13 +380,21 @@ pub async fn mcp_image_generation(
 ///
 /// 与其余 /mcp/* 端点同一鉴权口径：handler 内部用网关 Key 自己校验
 /// （`/mcp` 前缀不在 `require_api_key` 的强制范围里，见 http.rs 注释）。
-pub async fn mcp_gateway(headers: HeaderMap, body: Bytes) -> Response {
-    if model_access::authenticate(&headers, "tool").is_err() {
+///
+/// 网关会把请求上下文一路带进内置服务（`agent2api-memory` 等）：记忆要靠
+/// `ctx.agent` 决定 `l1/<agent>/` 落哪、心跳记给谁。所以这里必须按 `mcp_post`
+/// 同一套口径构造 `McpRequestContext` —— 统一入口不等于「身份丢掉」。
+pub async fn mcp_gateway(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Ok(access) = model_access::authenticate(&headers, "tool") else {
         return json_response(
             StatusCode::UNAUTHORIZED,
             json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32600, "message": "Unauthorized" } }),
         );
-    }
+    };
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(value) => value,
         Err(_) => {
@@ -396,7 +404,12 @@ pub async fn mcp_gateway(headers: HeaderMap, body: Bytes) -> Response {
             )
         }
     };
-    match crate::server::core::mcp_gateway::mcp_dispatch(&payload).await {
+    let owner = super::tool_images::owner(&headers);
+    let agent = request_agent(&headers);
+    let context = McpRequestContext { base_url: base_url(&headers, &state), store: state.store().clone(),
+        scope: access.scope, key_source: access.key_source, state: state.clone(), source: access.source,
+        owner, agent };
+    match crate::server::core::mcp_gateway::mcp_dispatch(&payload, Some(&context)).await {
         Some(response) => json_response(StatusCode::OK, response),
         None => StatusCode::ACCEPTED.into_response(),
     }

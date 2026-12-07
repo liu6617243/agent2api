@@ -38,6 +38,9 @@ function GatewayPage(): React.JSX.Element {
   const [loading, setLoading] = React.useState(true)
   const [busy, setBusy] = React.useState(false)
 
+  // 内置服务名（装完就有，不是下游）。只在卡片头做说明用。
+  const builtinNames = (overview?.builtinServers ?? []).map(server => server.serverName)
+
   // 弹窗与草稿
   const [editor, setEditor] = React.useState<{ id: string | null; draft: MgDownstreamInput } | null>(null)
   const [callTarget, setCallTarget] = React.useState<MgTool | null>(null)
@@ -220,7 +223,7 @@ function GatewayPage(): React.JSX.Element {
     const snippet = g.clientConfigSnippet(endpointUrl)
     try {
       await navigator.clipboard.writeText(snippet)
-      toast(t('已复制单入口配置，把 <你的 API Key> 换成实际 Key 即可'), 'ok')
+      toast(t('已复制单入口配置，把 <你的 API Key> 和 X-Agent 换成实际值即可'), 'ok')
     } catch {
       toast(t('复制失败，请手动复制'), 'err')
     }
@@ -286,7 +289,10 @@ function GatewayPage(): React.JSX.Element {
             <Button variant='ghost' size='sm' onClick={() => void copyEndpoint()}>{t('复制地址')}</Button>
             <Button variant='outline' size='sm' onClick={() => void copySnippet()}>{t('复制单入口配置')}</Button>
           </div>
-          <span className='mg-endpoint-hint'>{t('配到 AI 工具时要带 API Key（Authorization: Bearer）；Key 在「密钥」页创建，需选不受限的那种。')}</span>
+          <span className='mg-endpoint-hint'>{t('配到 AI 工具时要带 API Key（Authorization: Bearer）；Key 在「密钥」页创建，用一把启用的即可。')}</span>
+          {/* 这条只对内置的记忆中枢生效：`X-Agent` 决定记忆落 `l1/<agent>/` 哪个
+              目录、心跳记给谁。不填照样能调，只是各客户端的记忆会混在一起。 */}
+          <span className='mg-endpoint-hint'>{t('再带上 X-Agent（填客户端 id，如 workbuddy / claude-code）：记忆靠它区分是哪个客户端写的。不填也能用，但所有客户端的记忆会混在一起。')}</span>
         </div>
       </section>
 
@@ -295,7 +301,12 @@ function GatewayPage(): React.JSX.Element {
         <div className='mg-card-head mg-card-head-row'>
           <div>
             <h2>{t('下游 MCP')}</h2>
-            <p>{t('发现时不连接下游；调用时才连接（按需加载），失败未达阈值前保留上次成功的目录。')}</p>
+            <p>{t('发现时不连接下游；调用时才连接。每次调用新建进程适合无状态下游，常驻复用适合有状态或高频的下游（空闲 10 分钟回收）。失败未达阈值前保留上次成功的目录。')}</p>
+            {/* 内置服务不是下游：它不占配额、没有地址和密钥要填。写在卡片头，
+                免得用户以为「少导入了什么」而去找它。 */}
+            {builtinNames.length > 0 ? <p className='mg-builtin-hint'>
+              {t('内置服务（装完就有，不用导入）：{names}', { names: builtinNames.join('、') })}
+            </p> : null}
           </div>
           <div className='mg-inline-actions'>
             <Button variant='outline' onClick={() => void openImport()}>{t('导入已有的 MCP')}</Button>
@@ -313,7 +324,12 @@ function GatewayPage(): React.JSX.Element {
               </tr></thead>
               <tbody>
                 {downstreams.map(item => <tr key={item.id}>
-                  <td><span className='mg-name'>{item.serverName || '—'}</span></td>
+                  <td><div className='mg-name-cell'>
+                    <span className='mg-name'>{item.serverName || '—'}</span>
+                    {/* 这条被内置服务顶掉了：目录里用的是内置那份（不额外要 Key、
+                        不多一跳）。只提示，删除仍由用户自己点。 */}
+                    {item.shadowedByBuiltin ? <Badge variant='outline'>{t('已被内置取代')}</Badge> : null}
+                  </div></td>
                   <td><Badge variant='secondary'>{g.transportLabel(item.transport)}</Badge></td>
                   <td className='mg-target' title={g.targetOf(item)}>{g.targetOf(item)}</td>
                   <td><label className='mg-switch-row'>
@@ -345,7 +361,10 @@ function GatewayPage(): React.JSX.Element {
             <tbody>
               {tools.map(tool => <tr key={tool.externalName}>
                 <td><code className='mg-tool-name'>{tool.externalName}</code></td>
-                <td>{tool.serverName}</td>
+                <td><div className='mg-name-cell'>
+                  <span>{tool.serverName}</span>
+                  {tool.builtin ? <Badge variant='outline'>{t('内置')}</Badge> : null}
+                </div></td>
                 <td className='mg-desc-cell'>{tool.description || '—'}</td>
                 <td><Button variant='ghost' size='sm' onClick={() => setCallTarget(tool)}>{t('试调用')}</Button></td>
               </tr>)}
@@ -440,8 +459,8 @@ function DownstreamEditor({ draft, id, busy, onChange, onClose, onSave }: {
               <Select value={draft.lifecycle} onValueChange={v => set('lifecycle', v as MgLifecycle)}>
                 <SelectTrigger id='mg-lifecycle'><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='lazy'>{t('按需加载')}</SelectItem>
-                  <SelectItem value='eager'>{t('启动时加载')}</SelectItem>
+                  <SelectItem value='lazy'>{t('每次调用新建进程')}</SelectItem>
+                  <SelectItem value='eager'>{t('常驻复用进程')}</SelectItem>
                   <SelectItem value='disabled'>{t('停用')}</SelectItem>
                 </SelectContent>
               </Select></Field>

@@ -18,13 +18,14 @@
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
 use crate::server::core::mcp_gateway as gw;
-use crate::server::core::tool_services::custom_mcp;
+use crate::server::core::tool_services::{custom_mcp, McpRequestContext};
 use crate::server::errors;
 use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
@@ -35,6 +36,33 @@ fn bad(error: String) -> Response {
 
 fn not_found() -> Response {
     errors::management_error(404, "未找到该下游 MCP")
+}
+
+/// 管理台的请求上下文。
+///
+/// 管理面走管理员会话鉴权，没有 API Key、通常也没有 `X-Agent`。内置服务只要有
+/// ctx 就能跑 `tools/list`；`agent` 为空只影响管理台「试调用」写记忆的落点
+/// （会进 `l1/mcp/`）—— 正常客户端经 `/mcp/gateway` 调用时那个头是安装器写进
+/// 配置的，不经过这里。
+///
+/// `scope: None` 表示不受限，与管理员权限一致；`key_source: None` 同理。
+fn admin_context(state: &ServerState, headers: &HeaderMap) -> McpRequestContext {
+    let agent = headers
+        .get("x-agent")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    McpRequestContext {
+        base_url: format!("http://127.0.0.1:{}", state.port),
+        store: state.store().clone(),
+        scope: None,
+        key_source: None,
+        state: state.clone(),
+        source: crate::server::request_stats::RequestSource::default(),
+        owner: String::new(),
+        agent,
+    }
 }
 
 /* ─── 概览 / 配置 ─────────────────────────────────────────── */
@@ -130,8 +158,11 @@ pub async fn toggle_downstream(Path(id): Path<String>, body: Bytes) -> Response 
 
 /* ─── 目录 / 试调用 ───────────────────────────────────────── */
 
-pub async fn refresh() -> Response {
-    ok_json(gw::refresh_catalog().await)
+pub async fn refresh(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+    // 必须带 ctx：内置服务（记忆中枢）要靠它在进程内拉 tools/list。没有 ctx 时
+    // 内置那份拉不到，目录里就只剩下游工具 —— 用户会以为「装完就有」的那份丢了。
+    let context = admin_context(&state, &headers);
+    ok_json(gw::refresh_catalog(Some(&context)).await)
 }
 
 pub async fn list_tools() -> Response {
@@ -140,14 +171,19 @@ pub async fn list_tools() -> Response {
     ok_json(json!({ "tools": tools }))
 }
 
-pub async fn call_tool(body: Bytes) -> Response {
+pub async fn call_tool(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let payload = match parse_body(&body) {
         Ok(v) => v,
         Err(e) => return bad(e.message),
     };
     let name = payload.get("name").and_then(Value::as_str).unwrap_or("");
     let args = payload.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    match gw::try_call(name, &args).await {
+    let context = admin_context(&state, &headers);
+    match gw::try_call(name, &args, Some(&context)).await {
         Ok(result) => ok_json(json!({ "ok": true, "result": result })),
         Err(e) => ok_json(json!({ "ok": false, "error": e })),
     }

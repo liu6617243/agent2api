@@ -41,10 +41,18 @@ export type MgDownstream = {
   timeoutSeconds: number
   enabled: boolean
   lifecycle: MgLifecycle
+  /** 服务名被内置服务占着 → 目录里会忽略这条，工具走内置那一份。 */
+  shadowedByBuiltin: boolean
   headers: MgSecretView[]
   env: MgSecretView[]
   createdAt: number
   updatedAt: number
+}
+
+/** 一条内置服务（装完就有，不是下游）。 */
+export type MgBuiltinServer = {
+  serverName: string
+  id: string
 }
 
 /** 概览（`overview`）。 */
@@ -58,6 +66,8 @@ export type MgOverview = {
   endpoint: string
   /** 完整地址（`http://127.0.0.1:3065/mcp/gateway`），可直接粘进 AI 工具配置。 */
   endpointUrl: string
+  /** 内置服务清单：不占下游配额、没有地址和密钥要填。 */
+  builtinServers: MgBuiltinServer[]
 }
 
 /** 聚合工具目录里的一条（`AggregatedTool`）。 */
@@ -68,6 +78,8 @@ export type MgTool = {
   serverName: string
   description: string
   definition: Record<string, unknown>
+  /** 由内置服务提供（不经下游转发）。 */
+  builtin: boolean
 }
 
 /** `GET /api/mcp-gateway/tools`。 */
@@ -255,11 +267,16 @@ export function inputFrom(item: MgDownstream): MgDownstreamInput {
 /**
  * 给 AI 工具复制的单入口配置（`mcpServers` 形状，WorkBuddy / Claude / Cursor 通用）。
  *
- * 两处刻意写死：
+ * 三处刻意写死：
  *   · 键名是 `type` 不是 `transport` —— 各家读的都是 `type`（本仓 `discover.rs`
  *     也只认 `type` / 推断），写 `transport` 会被当成没写；
  *   · 必须带鉴权头 —— `/mcp/gateway` 走 `require_api_key`，不带 Key 一律 401，
- *     光有地址粘过去只会看到「Unauthorized」。
+ *     光有地址粘过去只会看到「Unauthorized」；
+ *   · 必须带 `X-Agent` —— 网关内置的记忆中枢靠它决定记忆落
+ *     `l1/<agent>/` 哪个目录、心跳记给谁。少了它工具照样能调，但所有客户端的
+ *     记忆会混进同一个 `l1/mcp/`，接入页的「最近活跃」也永远是空的
+ *     （老版本安装器就踩过这个坑，见 `memory/agents.rs` 里 `agentHeader` 的注释）。
+ *     一键接入那条路是安装器自动写的，只有手抄这段才需要自己填。
  */
 export function clientConfigSnippet(endpointUrl: string): string {
   return JSON.stringify({
@@ -267,7 +284,10 @@ export function clientConfigSnippet(endpointUrl: string): string {
       'agent2api-gateway': {
         type: 'http',
         url: endpointUrl,
-        headers: { Authorization: 'Bearer <你的 API Key>' },
+        headers: {
+          Authorization: 'Bearer <你的 API Key>',
+          'X-Agent': '<客户端 id，如 workbuddy / claude-code / codex>',
+        },
       },
     },
   }, null, 2)
