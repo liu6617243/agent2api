@@ -289,9 +289,7 @@ function GatewayPage(): React.JSX.Element {
               </tr></thead>
               <tbody>
                 {downstreams.map(item => <tr key={item.id}>
-                  <td><span className='mg-name'>{item.serverName || '—'}</span>
-                    {item.name && item.name !== item.serverName ? <span className='mg-desc'>{t('原名：{name}', { name: item.name })}</span> : null}
-                    {item.description ? <span className='mg-desc'>{item.description}</span> : null}</td>
+                  <td><span className='mg-name'>{item.serverName || '—'}</span></td>
                   <td><Badge variant='secondary'>{g.transportLabel(item.transport)}</Badge></td>
                   <td className='mg-target' title={g.targetOf(item)}>{g.targetOf(item)}</td>
                   <td>{g.lifecycleLabel(item.lifecycle)}</td>

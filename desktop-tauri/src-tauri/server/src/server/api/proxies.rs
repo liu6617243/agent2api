@@ -479,8 +479,24 @@ async fn fast_test(id: &str, target: &proxy_pool::TestTarget) -> Response {
                 duration_ms: probe.delay_ms.unwrap_or_else(|| logging::now_ms() - started),
                 error: probe.error,
             },
-            // 内核没装 / 手动停着 / 节点不在订阅里 —— 压根没测成，不写历史
-            Err(message) => return management_error(400, message),
+            // 「节点不在订阅里 / 内核里没有这个节点」是**该节点本身**的问题
+            // （机场把广告/失效节点从订阅移除了，但池里还留着镜像条目）：写一条
+            // 失败记录，界面显示「失败 · 原因」，而不是留空成「未检测」——否则
+            // 用户一键测速后看到一批「没测过」，会以为测速没生效。
+            // 其余错误（内核没装 / 手动停着 / 控制器没监听）是**全局**问题，
+            // 整批都测不了，仍按 400 返回、由前端统一报错，不逐条写失败污染历史。
+            Err(message) => {
+                let node_level = message.contains("不在订阅") || message.contains("没有这个节点");
+                if !node_level {
+                    return management_error(400, message);
+                }
+                proxy_pool::TestOutcome {
+                    success: false,
+                    ip: String::new(),
+                    duration_ms: logging::now_ms().saturating_sub(started),
+                    error: Some(message),
+                }
+            }
         }
     } else {
         let proxy = match proxy_pool::resolve_for_test(id) {
