@@ -677,18 +677,41 @@ function scanDuplicateFns(files) {
       const found = []
       let k = at - 1
       let guard = 0
-      while (k >= 0 && guard < 60) {
-        const text = lines[k].trim()
-        if (text === '') {
-          k -= 1
-          guard += 1
-          continue
-        }
-        const attr = /^#\[[^\]]*\]/.exec(text)
-        if (!attr) break
-        if (/^#\[cfg(?:_attr)?\s*\(/.test(attr[0])) found.push(attr[0])
+      // 往上跳过空白行（文档注释在 mask 里已抹成空白，不会越过属性）。
+      while (k >= 0 && guard < 60 && lines[k].trim() === '') {
         k -= 1
         guard += 1
+      }
+      // 收集紧邻 fn 的属性块。单行 `#[cfg(...)]` 与多行 `#[cfg(all(\n...\n))]`
+      // 都要认 —— 后者的问题是 fn 上一行是闭合行 `))]`，旧的单行正则在此
+      // 直接 break，cfg 读成空，把合法的互斥平台实现误判成 E0428。
+      while (k >= 0 && guard < 120) {
+        const text = lines[k].trim()
+        const single = /^#\[[^\]]*\]/.exec(text)
+        if (single) {
+          if (/^#\[cfg(?:_attr)?\s*\(/.test(single[0])) found.push(single[0])
+          k -= 1
+          guard += 1
+          while (k >= 0 && lines[k].trim() === '') { k -= 1; guard += 1 }
+          continue
+        }
+        // 多行属性闭合行（如 `))]` / `)]`）：往上找到 `#[` 起始行，整段拼起来判 cfg。
+        if (/[\)\]]\s*$/.test(text)) {
+          let j = k
+          const buf = []
+          while (j >= 0 && guard < 120) {
+            buf.unshift(lines[j].trim())
+            if (/^#\[/.test(lines[j].trim())) break
+            j -= 1
+            guard += 1
+          }
+          const joined = buf.join(' ')
+          if (/^#\[cfg(?:_attr)?\s*\(/.test(joined)) found.push(joined)
+          k = j - 1
+          while (k >= 0 && lines[k].trim() === '') { k -= 1; guard += 1 }
+          continue
+        }
+        break
       }
       return found
     }

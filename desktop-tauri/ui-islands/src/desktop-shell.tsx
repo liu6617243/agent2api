@@ -8,6 +8,7 @@ import { BrandLogo } from '../../ui-shared/brand-logo'
 import { CheckinVerificationNotice } from './islands/checkin-verification-notice'
 import { ConnectionBanner } from './connection-banner'
 import { setConnectionRecoveredHandler } from './connection-status'
+import { RemoteCompatBanner, RemoteCompatBlockDialog } from './remote-compat-notice'
 
 type Menu = { key: string; label: string; icon: string }
 type Group = { label: string; items: Menu[] }
@@ -122,6 +123,7 @@ function Frame() {
         <div className='topbar-actions' id='topbar-status' title={title}><TopbarStatus /></div>
         <div id='page-refresh-actions' />
       </PageHeader>
+      <RemoteCompatBanner />
       <div className='content'><div className='content-inner'>
         {/* 页面挂载点：**这份数组就是「有哪些页」的事实来源**，与
             `sidebar-layout.js` 的 MENUS、`app.js` 的 PAGES 必须逐字一致
@@ -135,6 +137,7 @@ function Frame() {
       </div></div>
     </main>
     <ConnectionBanner />
+    <RemoteCompatBlockDialog />
     <CheckinVerificationNotice />
   </AppFrame>
 }

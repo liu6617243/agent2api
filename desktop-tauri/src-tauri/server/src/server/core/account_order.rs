@@ -53,7 +53,13 @@ fn amount_bearing_credit_pack(pack: &Value) -> bool {
 /// 两端口径一旦分叉，「桌面端显示已用完、手机端显示还有余额」这种矛盾
 /// 就会在真机上出现，而且两边都各自「看着对」。
 fn is_spent_credit_pack(pack: &Value) -> bool {
-    if pack.get("remain").and_then(number).is_some_and(|remain| remain <= 0.0) {
+    // 上游兼容 `remaining` 别名（与 `expireAt`/`expiresAt` 同一套宽容口径）。
+    if pack
+        .get("remain")
+        .or_else(|| pack.get("remaining"))
+        .and_then(number)
+        .is_some_and(|remain| remain <= 0.0)
+    {
         return true;
     }
     if pack
@@ -72,7 +78,13 @@ fn is_spent_credit_pack(pack: &Value) -> bool {
 fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
     let mut expiries = Vec::new();
     let mut declared = false;
-    for pack in usage.get("credits").and_then(Value::as_array).into_iter().flatten() {
+    // 上游兼容：`credits` 为空时回退到 `packages` 数组。
+    let packs = usage
+        .get("credits")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty())
+        .or_else(|| usage.get("packages").and_then(Value::as_array));
+    for pack in packs.into_iter().flatten() {
         // 标记位：快照 / 流水 / 按日额度 / 滚动额度 / 无限量都不是「一包会过期
         // 的积分」，没有排队先烧的意义。
         if ["snapshot", "record", "daily", "rolling", "unlimited"]
@@ -89,12 +101,18 @@ fn credit_expiry_facts(usage: &Value) -> (Vec<i64>, bool) {
         // 没有金额字段 → 它的 expireAt 只是规则到期，不是可烧余额。
         // 按名字判（含「免费」）会误伤正常赠送包，按字段判才是事实。
         if !amount_bearing_credit_pack(pack) { continue; }
-        let Some(expiry) = pack.get("expireAt").and_then(number).filter(|value| *value > 0.0) else { continue; };
+        // 上游兼容：到期字段 accept `expireAt` / `expiresAt` 两种写法。
+        let Some(expiry) = pack
+            .get("expireAt")
+            .or_else(|| pack.get("expiresAt"))
+            .and_then(number)
+            .filter(|value| *value > 0.0)
+        else { continue; };
         declared = true;
         // 已用完的判定不能只认 `remain`：各家字段不全，`used >= total` 与
-        // `remainingPercent <= 0` 同样是「没得烧」。这三条判据与下面
-        // `quotaSources` / `windows` 两支完全同一口径 —— 只改一支会让
-        // 「同一条积分包换个来源字段就混进到期表」。
+        // `remainingPercent <= 0` 同样是「没得烧」；上游还兼容 `remaining` 别名。
+        // 这三条判据与下面 `quotaSources` / `windows` 两支完全同一口径 ——
+        // 只改一支会让「同一条积分包换个来源字段就混进到期表」。
         if is_spent_credit_pack(pack) { continue; }
         expiries.push(expiry as i64);
     }

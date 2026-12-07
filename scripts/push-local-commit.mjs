@@ -137,6 +137,10 @@ export async function pushViaApi({ token, repo, branch, localSha, cwd = process.
   const raw = git('cat-file', '-p', localSha)
   const treeSha = /^tree ([0-9a-f]{40})$/m.exec(raw)?.[1]
   const parentSha = /^parent ([0-9a-f]{40})$/m.exec(raw)?.[1]
+  // 合并提交有多个 parent：必须全部传给 commit API，否则 GitHub 重建出的
+  // commit 只有一个父、sha 必然不同，align 阶段会误判失败（2026-12-07
+  // 合并 v3.6.3 时踩过）。第一父仍用于 base_tree / changedSet / deleted。
+  const parentShas = [...raw.matchAll(/^parent ([0-9a-f]{40})$/gm)].map((m) => m[1])
   const authorLine = /^author (.+) <(.+)> (\d+) ([+-]\d{4})$/m.exec(raw)
   const committerLine = /^committer (.+) <(.+)> (\d+) ([+-]\d{4})$/m.exec(raw)
   const message = raw.slice(raw.indexOf('\n\n') + 2)
@@ -281,7 +285,7 @@ export async function pushViaApi({ token, repo, branch, localSha, cwd = process.
   const commit = await call(token, 'POST', `/repos/${repo}/git/commits`, {
     message: messageForApi,
     tree: treeSha,
-    parents: [parentSha],
+    parents: parentShas,
     author,
     committer,
   })
