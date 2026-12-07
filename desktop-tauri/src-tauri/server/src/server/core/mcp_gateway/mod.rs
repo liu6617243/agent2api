@@ -646,6 +646,90 @@ fn auth_of(d: &Downstream) -> Result<DownstreamAuth, String> {
     })
 }
 
+/* ─── HTTP session 缓存（Streamable HTTP 的 initialize 握手）──── */
+
+/// 一个 HTTP 下游的 session 状态。
+struct HttpSession {
+    /// `Mcp-Session-Id` 响应头。`None` 表示服务端是无状态模式、不认 initialize
+    /// 或初始化失败 —— 后续请求不带这个头（保持旧行为）。
+    id: Option<String>,
+    /// 握手时的 URL。用户在配置里改了地址就重新握手。
+    url: String,
+}
+
+static HTTP_SESSIONS: OnceLock<std::sync::Mutex<HashMap<String, HttpSession>>> = OnceLock::new();
+
+fn http_session_lock() -> std::sync::MutexGuard<'static, HashMap<String, HttpSession>> {
+    HTTP_SESSIONS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 清空 HTTP session 缓存（停机时调用；MCP 规范里另有 DELETE 终止，但服务端
+/// session 都有 TTL，进程退出后留着也会自然过期，这里只清内存）。
+pub fn clear_http_sessions() {
+    http_session_lock().clear();
+}
+
+/// 向 Streamable HTTP 下游发 `initialize`，取回 `Mcp-Session-Id`。
+///
+/// 这是 **best-effort**：老服务端可能不认 initialize（METHOD_NOT_FOUND），或无
+/// 状态模式根本不发 session id。两种都缓存成 `None`（= 无需 session），后续调用
+/// 照旧单次 POST —— 保证加握手不会让原本能用的下游坏掉。
+async fn http_initialize(
+    client: &reqwest::Client,
+    d: &Downstream,
+    auth: &DownstreamAuth,
+) -> HttpSession {
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "agent2api-mcp-gateway", "version": "1.0.0" },
+        },
+    });
+    let mut req = client
+        .post(&d.url)
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream");
+    for (k, v) in &auth.headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let sid = match req.json(&payload).send().await {
+        Ok(resp) => {
+            let id = resp
+                .headers()
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            // 规范要求 initialize 之后发一条 initialized 通知。best-effort：
+            // 有些服务端不认它（400/405），忽略即可，不阻塞后续调用。
+            if id.is_some() {
+                let notification = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+                let mut nreq = client
+                    .post(&d.url)
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream");
+                for (k, v) in &auth.headers {
+                    nreq = nreq.header(k.as_str(), v.as_str());
+                }
+                if let Some(ref sid) = id {
+                    nreq = nreq.header("mcp-session-id", sid.as_str());
+                }
+                let _ = nreq.json(&notification).send().await;
+            }
+            id
+        }
+        // 握手失败当作无状态：后续请求照旧发，让真正的业务调用去报告错误。
+        Err(_) => None,
+    };
+    HttpSession { id: sid, url: d.url.clone() }
+}
+
 /// 解析下游返回的 JSON-RPC 响应：兼容纯 JSON 与 SSE `data:` 帧。
 fn parse_rpc_response(body: &str) -> Result<Value, String> {
     let trimmed = body.trim();
@@ -672,11 +756,80 @@ fn parse_rpc_response(body: &str) -> Result<Value, String> {
 }
 
 /// 向 HTTP / Streamable HTTP 下游发一次 JSON-RPC 调用。
-async fn rpc_http(d: &Downstream, auth: &DownstreamAuth, payload: &Value) -> Result<Value, String> {
+///
+/// Streamable HTTP 规范要求先 `initialize` 拿 `Mcp-Session-Id`，后续请求带上。
+/// 这里做一次握手并缓存；session 失效（404 / 400 且正文提到 session）时清缓存、
+/// 重握手、重试一次。无状态服务端（initialize 没给 session id）保持旧的
+/// 单次 POST 行为。
+async fn rpc_http(
+    d: &Downstream,
+    auth: &DownstreamAuth,
+    payload: &Value,
+    handshake: bool,
+) -> Result<Value, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(d.timeout_seconds))
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
+
+    // `handshake = false`（传统 SSE 端点）直接单次 POST —— 它没有 session 概念，
+    // 白做一次 initialize 只会多一个必然失败的请求。
+    if !handshake {
+        return rpc_http_once(&client, d, auth, payload, None).await;
+    }
+
+    // 缓存命中且 URL 没变就直接用；握手放在锁外做，避免 await 时把其他下游
+    // 的 session 读写一起卡住。
+    let mut session = {
+        let guard = http_session_lock();
+        guard.get(&d.id).filter(|s| s.url == d.url).cloned()
+    };
+    if session.is_none() {
+        let fresh = http_initialize(&client, d, auth).await;
+        http_session_lock().insert(d.id.clone(), fresh.clone());
+        session = Some(fresh);
+    }
+    let mut session = session.expect("缓存刚写入");
+
+    // 最多两次：第一次正常发；session 失效时重握手后再试一次。
+    for attempt in 0..2 {
+        let result = rpc_http_once(&client, d, auth, payload, session.id.as_deref()).await;
+        match result {
+            Ok(value) => return Ok(value),
+            Err(HttpCallError::Transport(e)) => return Err(e),
+            Err(HttpCallError::Http { status, body }) => {
+                // session 失效指纹：404（服务端已忘掉这个 session），或 400 且
+                // 正文提到 session（有些实现回 400 而不是 404）。`session.id`
+                // 为 None 时本来就没带头，重试无意义，直接把错误抛给调用方。
+                let session_lost = status == 404
+                    || (status == 400 && body.to_ascii_lowercase().contains("session"));
+                if session_lost && attempt == 0 && session.id.is_some() {
+                    http_session_lock().remove(&d.id);
+                    let fresh = http_initialize(&client, d, auth).await;
+                    http_session_lock().insert(d.id.clone(), fresh.clone());
+                    session = fresh;
+                    continue;
+                }
+                return Err(format!("下游返回 HTTP {status}：{}", truncate(&body, 200)));
+            }
+        }
+    }
+    unreachable!("循环最多两次，第二次无论成败都会 return")
+}
+
+/// 一次 HTTP POST 的结果。`Http` 分支保留状态码与正文，供上层判断是否 session 失效。
+enum HttpCallError {
+    Transport(String),
+    Http { status: u16, body: String },
+}
+
+async fn rpc_http_once(
+    client: &reqwest::Client,
+    d: &Downstream,
+    auth: &DownstreamAuth,
+    payload: &Value,
+    session_id: Option<&str>,
+) -> Result<Value, HttpCallError> {
     let mut req = client
         .post(&d.url)
         .header("content-type", "application/json")
@@ -684,22 +837,27 @@ async fn rpc_http(d: &Downstream, auth: &DownstreamAuth, payload: &Value) -> Res
     for (k, v) in &auth.headers {
         req = req.header(k.as_str(), v.as_str());
     }
-    let resp = req.json(payload).send().await
-        .map_err(|e| format!("下游请求失败：{e}"))?;
-    let status = resp.status();
-    let body = resp.text().await
-        .map_err(|e| format!("读取下游响应失败：{e}"))?;
-    if !status.is_success() {
-        return Err(format!("下游返回 HTTP {}：{}", status.as_u16(), truncate(&body, 200)));
+    if let Some(id) = session_id {
+        req = req.header("mcp-session-id", id);
     }
-    parse_rpc_response(&body)
+    let resp = req.json(payload).send().await
+        .map_err(|e| HttpCallError::Transport(format!("下游请求失败：{e}")))?;
+    let status = resp.status().as_u16();
+    let body = resp.text().await
+        .map_err(|e| HttpCallError::Transport(format!("读取下游响应失败：{e}")))?;
+    if status >= 200 && status < 300 {
+        parse_rpc_response(&body).map_err(HttpCallError::Transport)
+    } else {
+        Err(HttpCallError::Http { status, body })
+    }
 }
 
 /// 传统 SSE 下游：先 POST 消息端点，响应体里通常直接带 JSON-RPC 结果。
 /// 与 Streamable HTTP 的差异在 transport 标记；请求形态一致，差异留给
 /// 只实现 legacy SSE 的服务端在 URL 里体现（用户填 /messages 端点）。
+/// legacy SSE 没有 `Mcp-Session-Id` 概念，不做 initialize 握手。
 async fn rpc_sse(d: &Downstream, auth: &DownstreamAuth, payload: &Value) -> Result<Value, String> {
-    rpc_http(d, auth, payload).await
+    rpc_http(d, auth, payload, false).await
 }
 
 /// stdio 下游（`lifecycle = lazy`，默认）：每次调用启一个进程，写一行、读一行、
@@ -910,6 +1068,9 @@ pub fn kill_pool() {
         let mut map = pool_lock();
         map.drain().map(|(_, slot)| slot).collect()
     };
+    // HTTP 下游的 session 也要清：留着不会杀任何进程，但会让下次启动后的
+    // 第一次调用带一个已经过期的 id，白跑一次「404 → 重握手 → 重试」。
+    clear_http_sessions();
     if slots.is_empty() { return; }
     crate::spawn_task(async move {
         for slot in slots {
@@ -1000,7 +1161,8 @@ async fn rpc_stdio_pooled(
 async fn rpc_call(d: &Downstream, payload: &Value) -> Result<Value, String> {
     let auth = auth_of(d)?;
     match d.transport {
-        Transport::Http => rpc_http(d, &auth, payload).await,
+        // Streamable HTTP 才握手拿 session；legacy SSE 没有 session 概念。
+        Transport::Http => rpc_http(d, &auth, payload, true).await,
         Transport::Sse => rpc_sse(d, &auth, payload).await,
         // `eager`：常驻复用（有进程内状态的下游必须这样，否则每次重启等于状态
         // 清零）；`lazy`：每次新建、用完即退，省内存。
