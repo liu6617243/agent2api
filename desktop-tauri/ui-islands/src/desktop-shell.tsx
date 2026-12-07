@@ -128,8 +128,8 @@ function Frame() {
             （三处都少一个，页签就点出一个空 section —— 岛找不到挂载点会静默
             不渲染，界面上看起来「点了没反应」）。
             顺序按侧边栏实际分组：转发链路 → 资源库（memory / skills-hub /
-            webdav-sync / mcp-gateway）→ 其它。`scheduled` 是上游 v3.6 新增的定时任务页。 */}
-        {['assistant', 'overview', 'accounts', 'checkin', 'routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs', 'requests', 'logs', 'scheduled', 'tasks', 'memory', 'skills-hub', 'webdav-sync', 'mcp-gateway', 'plugins', 'settings'].map(key =>
+            webdav-sync）→ 其它。`scheduled` 是上游 v3.6 新增的定时任务页。 */}
+        {['assistant', 'overview', 'accounts', 'checkin', 'routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs', 'requests', 'logs', 'scheduled', 'tasks', 'memory', 'skills-hub', 'webdav-sync', 'plugins', 'settings'].map(key =>
           <section key={key} className={`page${page === key ? ' active' : ''}`} data-page={key} />)}
         <section className={`page${page.startsWith('plugin:') ? ' active' : ''}`} data-page='__plugin__' id='plugin-page-host' />
       </div></div>

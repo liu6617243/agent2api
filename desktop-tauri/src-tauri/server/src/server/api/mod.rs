@@ -131,8 +131,6 @@ pub mod keys_api;
 pub mod keepalive;
 pub mod logs_api;
 pub mod maintenance;
-// MCP 网关（`/api/mcp-gateway/*`）：聚合下游 MCP 的管理接口，见该文件模块头。
-pub mod mcp_gateway;
 // 记忆中枢（`/api/memory/*`）：长期记忆的读写、检索、演化链与注入开关。
 // 全部端点挂 protected —— 记忆正文的敏感度与管理面同级，见该文件模块头
 pub mod memory;

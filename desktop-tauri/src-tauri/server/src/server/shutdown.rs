@@ -456,9 +456,6 @@ async fn coordinate(shared: Arc<Shared>, mut guard: CoordinatorGuard) {
     shared.spawn_plugins(deadline);
     // 保留已有签到停止动作，不增加普通调度或原生会话清理的范围。
     core::auto_checkin::stop_global();
-    // 网关的常驻 stdio 下游（`lifecycle = eager`）必须在这里收掉：它们不在
-    // 监听器/插件的任务表里，漏掉就会在进程退出后留一批孤儿进程。
-    core::mcp_gateway::kill_pool();
     shared.maybe_flush();
     let mut listener_joins_checked = false;
     loop {

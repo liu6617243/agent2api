@@ -622,25 +622,6 @@ pub fn panel_router(state: ServerState) -> Router {
         // 上游提供商密钥、服务开关与超时、本机接入都要管理员权限，全部挂
         // protected。运行时端点（/skill、/mcp、/api/web-search）在网关面，
         // 见 `gateway_router` 的说明。
-        // ── MCP 网关（资源库 → MCP 网关页）──
-        // 管理面要管理员权限，挂 protected。对外统一入口 `/mcp/gateway`
-        // 在 gateway_router（网关面），handler 自己用网关 Key 鉴权。
-        .route("/api/mcp-gateway/overview", get(api::mcp_gateway::get_overview))
-        .route("/api/mcp-gateway/config", get(api::mcp_gateway::get_config).put(api::mcp_gateway::put_config))
-        .route("/api/mcp-gateway/downstreams", get(api::mcp_gateway::list_downstreams).post(api::mcp_gateway::create_downstream))
-        .route(
-            "/api/mcp-gateway/downstream/{id}",
-            get(api::mcp_gateway::get_downstream)
-                .put(api::mcp_gateway::update_downstream)
-                .delete(api::mcp_gateway::delete_downstream),
-        )
-        .route("/api/mcp-gateway/downstream/{id}/toggle", post(api::mcp_gateway::toggle_downstream))
-        .route("/api/mcp-gateway/refresh", post(api::mcp_gateway::refresh))
-        .route("/api/mcp-gateway/tools", get(api::mcp_gateway::list_tools))
-        .route("/api/mcp-gateway/call", post(api::mcp_gateway::call_tool))
-        .route("/api/mcp-gateway/import", post(api::mcp_gateway::import_from_custom))
-        .route("/api/mcp-gateway/discover", get(api::mcp_gateway::discover))
-        .route("/api/mcp-gateway/import/discovered", post(api::mcp_gateway::import_discovered))
         .route("/api/tools/servers", get(api::tools::get_servers))
         .route("/api/tools/servers/{id}", axum::routing::patch(api::tools::patch_server))
         .route("/api/tools/custom-mcps", post(api::tools_custom::create_mcp))
@@ -1440,10 +1421,6 @@ pub fn gateway_router(state: ServerState) -> Router {
         //
         // 只挂 POST：这几个客户端都走 POST；GET 由 `mcp_unsupported` 兜底。
         .route("/mcp", post(api::tool_runtime::mcp_memory))
-        // MCP 聚合网关统一入口：AI 工具只配这一个地址即可调所有下游 MCP。
-        // 鉴权口径与其余 /mcp/* 一致（handler 内部用网关 Key 校验）。
-        .route("/mcp/gateway", post(api::tool_runtime::mcp_gateway)
-            .get(api::tool_runtime::mcp_unsupported))
         .route("/mcp/image-generation", post(api::tool_runtime::mcp_image_generation)
             .get(api::tool_runtime::mcp_unsupported).delete(api::tool_runtime::mcp_unsupported))
         .route("/mcp/image-generation/files/{id}", get(api::tool_images::download))

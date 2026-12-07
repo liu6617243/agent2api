@@ -120,13 +120,6 @@
     // 说清通道与动作：WebDAV 协议 + 同步动作。设置页「数据同步」传的是应用数据
     // （账号 / 网关配置 / 提供商 / 代理池 / 签到记录），两处各写各的包，互不影响。
     { key: 'webdav-sync', label: wbI18n.t('WebDAV 同步'), icon: 'refresh' },
-    // MCP 网关：同样归「资源库」组，排在 WebDAV 同步下面。
-    //
-    // 它管的是「Agent 能调用的外部工具」：把多个下游 MCP 聚合成一个统一入口，
-    // AI 工具只配这一个地址，按需发现并调用各下游能力。与技能仓库（Agent 能用
-    // 的本地技能）、记忆中枢（Agent 该记住什么）同属「本机攒下来的资料」，所以
-    // 放同一组。老用户布局里没有这一项，由 normalizeLayout 的补位落到 g-res。
-    { key: 'mcp-gateway', label: wbI18n.t('MCP 网关'), icon: 'globe' },
     // 提供商插件：各家 provider 的转发与账号实现都在插件包里，这一页是装插件的
     // 唯一入口。排在「设置」上面 —— 它是「让软件能用起来」的前置步骤，与设置同级
     // 但更靠前（没装插件时账号页与模型页都是空的）。
@@ -275,12 +268,12 @@
           items: ['routing', 'gateway', 'agent', 'tools', 'proxies', 'keys', 'docs'] },
         { id: 'g-diag', label: '诊断', custom: false, hidden: false,
           items: ['requests', 'logs', 'scheduled', 'tasks'] },
-        // 记忆中枢与技能仓库的家，WebDAV 同步与 MCP 网关也在这里（都是「本机攒下来的资料」）。
+        // 记忆中枢与技能仓库的家，WebDAV 同步也在这里（都是「本机攒下来的资料」）。
         // 老用户布局里没有这一组，由 `normalizeLayout` 里的「资源库迁移」一次性
-        // 建组并把 memory 搬进来（见那里的注释）；WebDAV 同步、技能仓库与 MCP 网关
+        // 建组并把 memory 搬进来（见那里的注释）；WebDAV 同步、技能仓库
         // 是后加的，走「新菜单补位」自动落到这里。
         { id: 'g-res', label: '资源库', custom: false, hidden: false,
-          items: ['memory', 'skills-hub', 'webdav-sync', 'mcp-gateway'] },
+          items: ['memory', 'skills-hub', 'webdav-sync'] },
         { id: 'g-system', label: '系统', custom: false, hidden: false,
           items: ['plugins', 'settings'] },
       ],
