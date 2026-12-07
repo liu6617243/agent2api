@@ -17,7 +17,7 @@
 //! POST /api/mcp-gateway/import/discovered  从扫描结果导入一个 server
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::response::Response;
 use std::collections::HashMap;
 
@@ -27,6 +27,7 @@ use crate::server::core::mcp_gateway as gw;
 use crate::server::core::tool_services::custom_mcp;
 use crate::server::errors;
 use crate::server::http::{ok_json, parse_body};
+use crate::server::ServerState;
 
 fn bad(error: String) -> Response {
     errors::management_error(400, error)
@@ -38,8 +39,10 @@ fn not_found() -> Response {
 
 /* ─── 概览 / 配置 ─────────────────────────────────────────── */
 
-pub async fn get_overview() -> Response {
-    ok_json(gw::overview())
+pub async fn get_overview(State(state): State<ServerState>) -> Response {
+    // 端口要带上：前端那张「统一入口」卡片要显示能直接粘进 AI 工具的完整地址，
+    // 只给 `/mcp/gateway` 用户不知道该配哪个主机和端口。
+    ok_json(gw::overview(state.port))
 }
 
 pub async fn get_config() -> Response {

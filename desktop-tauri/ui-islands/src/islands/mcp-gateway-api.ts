@@ -54,7 +54,10 @@ export type MgOverview = {
   enabledCount: number
   byTransport: Record<string, number>
   discoveryLimit: number
+  /** 路由路径（`/mcp/gateway`）。只用于展示「挂在哪个路径」，不能直接配进 AI 工具。 */
   endpoint: string
+  /** 完整地址（`http://127.0.0.1:3065/mcp/gateway`），可直接粘进 AI 工具配置。 */
+  endpointUrl: string
 }
 
 /** 聚合工具目录里的一条（`AggregatedTool`）。 */
@@ -249,13 +252,22 @@ export function inputFrom(item: MgDownstream): MgDownstreamInput {
   }
 }
 
-/** 给 AI 工具复制的单入口配置（mcpServers 形状，各家工具通用）。 */
-export function clientConfigSnippet(endpoint: string): string {
+/**
+ * 给 AI 工具复制的单入口配置（`mcpServers` 形状，WorkBuddy / Claude / Cursor 通用）。
+ *
+ * 两处刻意写死：
+ *   · 键名是 `type` 不是 `transport` —— 各家读的都是 `type`（本仓 `discover.rs`
+ *     也只认 `type` / 推断），写 `transport` 会被当成没写；
+ *   · 必须带鉴权头 —— `/mcp/gateway` 走 `require_api_key`，不带 Key 一律 401，
+ *     光有地址粘过去只会看到「Unauthorized」。
+ */
+export function clientConfigSnippet(endpointUrl: string): string {
   return JSON.stringify({
     mcpServers: {
       'agent2api-gateway': {
-        url: endpoint,
-        transport: 'streamable-http',
+        type: 'http',
+        url: endpointUrl,
+        headers: { Authorization: 'Bearer <你的 API Key>' },
       },
     },
   }, null, 2)

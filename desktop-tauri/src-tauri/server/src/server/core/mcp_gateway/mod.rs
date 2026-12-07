@@ -534,7 +534,7 @@ pub fn downstream_view(d: &Downstream) -> Value {
     })
 }
 
-pub fn overview() -> Value {
+pub fn overview(port: u16) -> Value {
     let cfg = load();
     let total = cfg.downstreams.len();
     let enabled = cfg.downstreams.iter().filter(|d| d.enabled).count();
@@ -551,7 +551,11 @@ pub fn overview() -> Value {
         "enabledCount": enabled,
         "byTransport": by_transport,
         "discoveryLimit": cfg.discovery_limit,
+        // `endpoint` 是路由路径（挂载点，给内部判断用）；
+        // `endpointUrl` 才是**能直接粘进 AI 工具配置**的完整地址 ——
+        // 只给 `/mcp/gateway` 这种半截路径，用户根本不知道该填哪个主机和端口。
         "endpoint": "/mcp/gateway",
+        "endpointUrl": format!("http://127.0.0.1:{port}/mcp/gateway"),
     })
 }
 

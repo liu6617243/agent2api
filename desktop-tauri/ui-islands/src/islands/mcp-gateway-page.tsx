@@ -200,12 +200,27 @@ function GatewayPage(): React.JSX.Element {
   }
 
   /* ── 复制单入口配置 ───────────────────────────────────────── */
+  /**
+   * 完整地址：`overview.endpointUrl` 由后端按实际监听端口拼好。
+   * 老版本只回 `/mcp/gateway` 这种半截路径，用户不知道该配哪个主机和端口，
+   * 所以这里不再自己拼，缺失时也退到同形状的默认端口地址而不是裸路径。
+   */
+  const endpointUrl = overview?.endpointUrl || 'http://127.0.0.1:3065/mcp/gateway'
+
+  const copyEndpoint = async () => {
+    try {
+      await navigator.clipboard.writeText(endpointUrl)
+      toast(t('已复制入口地址'), 'ok')
+    } catch {
+      toast(t('复制失败，请手动复制'), 'err')
+    }
+  }
+
   const copySnippet = async () => {
-    const endpoint = overview?.endpoint || '/mcp/gateway'
-    const snippet = g.clientConfigSnippet(`<你的网关地址>${endpoint}`)
+    const snippet = g.clientConfigSnippet(endpointUrl)
     try {
       await navigator.clipboard.writeText(snippet)
-      toast(t('已复制单入口配置，把 <你的网关地址> 换成实际地址即可'), 'ok')
+      toast(t('已复制单入口配置，把 <你的 API Key> 换成实际 Key 即可'), 'ok')
     } catch {
       toast(t('复制失败，请手动复制'), 'err')
     }
@@ -234,8 +249,6 @@ function GatewayPage(): React.JSX.Element {
           <span className='mg-stat-v'>{overview?.downstreamCount ?? '—'} <small>{t('（启用 {n}）', { n: overview?.enabledCount ?? 0 })}</small></span></div>
         <div className='mg-stat'><span className='mg-stat-k'>{t('可用工具')}</span>
           <span className='mg-stat-v'>{tools.length}</span></div>
-        <div className='mg-stat mg-stat-wide'><span className='mg-stat-k'>{t('统一入口')}</span>
-          <code className='mg-endpoint'>{overview?.endpoint || '/mcp/gateway'}</code></div>
       </section>
 
       {/* 配置 */}
@@ -262,7 +275,18 @@ function GatewayPage(): React.JSX.Element {
             />
             <FieldDescription>{t('gateway_search_tools 未指定条数时的默认上限（1–200）。')}</FieldDescription>
           </Field>
-          <Button variant='outline' onClick={() => void copySnippet()}>{t('复制单入口配置')}</Button>
+        </div>
+        {/* 接入地址：唯一一处给出完整地址的地方 —— 上面那张统计卡原来只显示
+            `/mcp/gateway` 这种半截路径，用户不知道该配哪个主机和端口；而复制
+            出来的配置里又写着 `<你的网关地址>`，等于让用户自己拼一个已知的值。 */}
+        <div className='mg-endpoint-block'>
+          <span className='mg-stat-k'>{t('统一入口')}</span>
+          <div className='mg-endpoint-row'>
+            <code className='mg-endpoint' title={endpointUrl}>{endpointUrl}</code>
+            <Button variant='ghost' size='sm' onClick={() => void copyEndpoint()}>{t('复制地址')}</Button>
+            <Button variant='outline' size='sm' onClick={() => void copySnippet()}>{t('复制单入口配置')}</Button>
+          </div>
+          <span className='mg-endpoint-hint'>{t('配到 AI 工具时要带 API Key（Authorization: Bearer）；Key 在「密钥」页创建，需选不受限的那种。')}</span>
         </div>
       </section>
 
