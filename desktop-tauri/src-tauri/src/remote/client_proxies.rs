@@ -36,6 +36,12 @@ const TEST_TIMEOUT_MS: u64 = 15_000;
 
 const CLASH_READONLY_HINT: &str =
     "该代理来自 EasyClash 同步，请到 EasyClash 中修改名称或端口；本页可启停和测试";
+// 「本机代理池」只承载手动 HTTP/SOCKS5 与 EasyClash 同步两类条目：订阅节点属于
+// 网关侧代理池（在「网络代理 → 远程服务器」里管理），不能放进本机池。
+// 上游 v3.6.4 用 `proxy_pool::RETIRED_HINT`（订阅已下线）当兜底文案，本 fork 保留了
+// 订阅功能（§3.8 自研），所以这里用各自的语义，避免提示「功能已下线」误导用户。
+const UNSUPPORTED_SOURCE_HINT: &str =
+    "本机代理只支持手动添加的 HTTP / SOCKS5 地址与 EasyClash 同步的端点；订阅节点请在「网络代理 → 远程服务器」里管理";
 const CLASH_SYNCING_REMOVE_HINT: &str =
     "该代理正在与 EasyClash 同步，不能删除（请到 EasyClash 里删；也可在本页关闭启用）";
 
@@ -177,7 +183,7 @@ fn normalize_item(input: &Value, existing: Option<&Value>) -> Result<Value, Stri
         return Err("EasyClash 出口由「同步 EasyClash」自动导入，不能手工新建".to_string());
     }
     if !is_manual(input) {
-        return Err(proxy_pool::RETIRED_HINT.to_string());
+        return Err(UNSUPPORTED_SOURCE_HINT.to_string());
     }
     let name = clean_string(object.get("name"), MAX_NAME_LENGTH);
     if name.is_empty() {
@@ -254,7 +260,7 @@ fn resolve_item(item: &Value) -> Option<ProxyResolution> {
     }
     if !is_manual(item) {
         return Some(ProxyResolution::Failed(
-            proxy_pool::RETIRED_HINT.to_string(),
+            UNSUPPORTED_SOURCE_HINT.to_string(),
         ));
     }
     resolve_account_proxy(Some(&json!({
@@ -400,7 +406,7 @@ fn supported_index(items: &[Value], id: &str) -> Result<usize, String> {
         .position(|item| item.get("id").and_then(Value::as_str) == Some(id))
         .ok_or_else(|| format!("本机代理「{id}」不存在"))?;
     if !is_supported(&items[index]) {
-        return Err(proxy_pool::RETIRED_HINT.to_string());
+        return Err(UNSUPPORTED_SOURCE_HINT.to_string());
     }
     Ok(index)
 }
@@ -706,7 +712,7 @@ fn resolve_launch_proxy_at(
         return ProxyResolution::Failed(format!("本机代理「{proxy_id}」不存在或已被删除"));
     };
     if !is_supported(item) {
-        return ProxyResolution::Failed(proxy_pool::RETIRED_HINT.to_string());
+        return ProxyResolution::Failed(UNSUPPORTED_SOURCE_HINT.to_string());
     }
     if !is_enabled(item) {
         return ProxyResolution::Failed(format!(
