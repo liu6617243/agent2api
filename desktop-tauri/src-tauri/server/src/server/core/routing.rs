@@ -1638,6 +1638,7 @@ mod tests {
         let counts: HashMap<String, usize> = HashMap::new();
         let rpm_used: HashMap<String, usize> = HashMap::from([("a1".to_string(), 2usize)]);
         let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_expiries: HashMap<String, Option<i64>> = HashMap::new();
         let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         let meta = PlanMeta {
             strategy: RouteStrategy::Order,
@@ -1648,7 +1649,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: None,
-            credit_expires_at: &empty_numbers,
+            credit_expires_at: &empty_expiries,
             sticky_beats_order: true,
             rpm_used: Some(&rpm_used),
         };

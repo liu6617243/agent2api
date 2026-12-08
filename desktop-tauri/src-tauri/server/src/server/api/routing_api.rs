@@ -251,7 +251,6 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
     // 面板只**看**当前状态，不做粘性查找、不前进轮转游标 —— 预演不该刷新
     // 任何会话的计时，也不该消耗下一次轮转。家内轮询的各家游标同理，所以
     // 两种轮转策略都传 `None`：面板看到的是「各家都从第 0 位起」的静态序。
-    let (sunk, resting, open) = state.upstream().route_queue_facts(now);
     // 面板同样按真实事实画「积分到期优先」的档位（否则预览顺序与实际转发分叉）。
     // 取的是同一份内存快照，只是这里**不推进**轮转游标（预演不该消耗位次），
     // 所以「测不出有效期」那一档在面板里从按优先级排的第一个开始展示。
