@@ -47,6 +47,27 @@ const EDITION_INTL: EditionInfo = EditionInfo {
 /// 全部版本，顺序与界面上两家的先后一致（cn → intl）
 pub const EDITIONS: &[EditionInfo] = &[EDITION_CN, EDITION_INTL];
 
+/// 国际版的**别名写法**：兼容性契约，只有这一份。
+///
+/// 这些写法在存量记录、手写导入文件、以及同类工具（magpie / OpenCode 的
+/// `workbuddy-ai`）的导出里都出现过，因此 `resolve_edition` 一律认。
+///
+/// **不要**把本表直接拿来判 provider 字段：`ai` / `en` / `global` 这类宽泛词
+/// 只是客户端自己写的 `edition` 值，当成 provider id 收下会把拼错的 id
+/// 静默解释成国际版。provider 侧用 `Region::from_provider_alias`
+/// （它自己维护一张只含 `workbuddy-ai` / `workbuddyai` 的窄表）。
+pub const INTL_ALIASES: &[&str] = &[
+    "international",
+    "global",
+    "ai",
+    "workbuddy-ai",
+    "workbuddyai",
+    "en",
+];
+
+/// 国内版的别名写法（同样只有这一份）
+pub const CN_ALIASES: &[&str] = &["china", "mainland", "workbuddy", "zh", "cn-intl"];
+
 /// 宽松解析版本 id：接受 `cn` / `intl` 及若干常见写法，未知值回落国内版。
 ///
 /// 别名表是**兼容性契约**（存量记录、导入文件、旧配置里都出现过这些写法），
@@ -56,19 +77,10 @@ pub fn resolve_edition(value: Option<&str>) -> &'static EditionInfo {
     if id.is_empty() || id == "cn" {
         return &EDITION_CN;
     }
-    if id == "intl" {
+    if id == "intl" || INTL_ALIASES.contains(&id.as_str()) {
         return &EDITION_INTL;
     }
-    if matches!(
-        id.as_str(),
-        "international" | "global" | "ai" | "workbuddy-ai" | "workbuddyai" | "en"
-    ) {
-        return &EDITION_INTL;
-    }
-    if matches!(
-        id.as_str(),
-        "china" | "mainland" | "workbuddy" | "zh" | "cn-intl"
-    ) {
+    if CN_ALIASES.contains(&id.as_str()) {
         return &EDITION_CN;
     }
     &EDITION_CN

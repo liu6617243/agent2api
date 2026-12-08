@@ -10,6 +10,7 @@ use crate::server::core::account_store::priority::{
     normalize_priority_value, DEFAULT_PRIORITY, MAX_PRIORITY, MIN_PRIORITY,
 };
 use crate::server::core::account_store::state::StoredAccount;
+use crate::server::core::providers::workbuddy::Region;
 use crate::server::core::providers::{
     is_known_provider_id, kind_id, ProviderKind, DEFAULT_PROVIDER_ID,
 };
@@ -103,6 +104,21 @@ pub(crate) fn resolve_provider(item: &Map<String, Value>) -> Result<String, Stri
             if trimmed.is_empty() {
                 return Ok(DEFAULT_PROVIDER_ID.to_string());
             }
+            // ── 国际版别名写法（`workbuddy-ai` / `workbuddyai`）────────
+            // 别名表本来就存在，但只被 `edition` 字段消费：于是同一份记录里
+            // `edition: "workbuddy-ai"` 认得出国际版，`provider: "workbuddy-ai"`
+            // 却因为不在注册表里被整条拒掉。同类工具（magpie / OpenCode）正是
+            // 用这个 id 导出的 —— 从那边搬账号过来会撞上这条自相矛盾的校验。
+            //
+            // 落盘一律写规范 id（`workbuddy-intl`）：别名只是**输入口径**，
+            // 存量迁移、报表聚合、目录缓存槽都按规范 id 走。
+            if !is_known_provider_id(trimmed) {
+                if let Some(region) = Region::from_provider_alias(trimmed) {
+                    if !trimmed.starts_with(crate::server::core::custom_providers::ID_PREFIX) {
+                        return Ok(region.provider_id().to_string());
+                    }
+                }
+            }
             if !trimmed.starts_with(crate::server::core::custom_providers::ID_PREFIX)
                 && !is_known_provider_id(trimmed)
             {
@@ -111,8 +127,11 @@ pub(crate) fn resolve_provider(item: &Map<String, Value>) -> Result<String, Stri
                 ));
             }
             if trimmed == DEFAULT_PROVIDER_ID && !item.get("pluginSecret").is_some_and(|value| !value.is_null()) {
-                let region = crate::server::core::providers::workbuddy::Region::from_edition_id(
-                    item.get("edition").and_then(Value::as_str),
+                // 拆家前的旧导出：`provider` 描述的是「旧版本里唯一的那一家」，
+                // 真正决定地区的是记录自己声明的 `edition`；`edition` 没写时
+                // 退到登录态里的 `domain`（见 `declared_region`）。
+                let region = declared_region(item).unwrap_or(
+                    crate::server::core::providers::workbuddy::Region::Cn,
                 );
                 return Ok(region.provider_id().to_string());
             }
@@ -128,6 +147,44 @@ pub(crate) fn resolve_provider(item: &Map<String, Value>) -> Result<String, Stri
     }
 }
 
+
+/// 记录自己声明的地区：`edition` 字段优先，缺失时按登录态 `domain` 反查。
+///
+/// ── 为什么需要第二档（不是「顺手多认一个字段」）──────────────
+/// `edition` 是拆家（2026-10）时才成为落盘契约的，此前「账号属于哪个地区」
+/// 靠端点 / 登录站点隐式表达。因此**拆家前导出的文件、以及手写的迁移文件**
+/// 完全可能只有 `domain` 没有 `edition`。只看 `edition` 的话，这些记录会被
+/// 一律判成国内版 —— 而它们的凭证是国际站的，导入后转发稳定打错站点，
+/// 症状是「刚导进来的账号 401」，与真实原因（归属判错）毫无关联。
+///
+/// `domain` 判不出（空 / 未知域名）时返回 `None`，由调用方回落到国内版
+/// （历史默认）。**不在这里猜**：`from_domain` 只认公开的后缀特征，
+/// 猜错会把一条本来没有归属断言的记录扣上假帽子。
+///
+/// 优先 `edition` 是刻意的：它是显式声明，比域名可靠（企业域名可能被
+/// 用户手改成任意值，而 `edition` 是客户端自己写的）。
+pub(crate) fn declared_region(item: &Map<String, Value>) -> Option<Region> {
+    // ① 显式 `edition`
+    if let Some(value) = item.get("edition").and_then(Value::as_str) {
+        if !value.trim().is_empty() {
+            return Some(Region::from_edition_id(Some(value)));
+        }
+    }
+    // ② 登录态里的 `domain`：`auth.domain` 嵌套形（客户端凭证文件）优先，
+    //    其次顶层扁平形（旧手写 / 同类工具的导出）。
+    let domain = item
+        .get("auth")
+        .and_then(Value::as_object)
+        .and_then(|auth| auth.get("domain"))
+        .or_else(|| item.get("domain"))
+        .and_then(Value::as_str);
+    if let Some(domain) = domain {
+        if let Some(region) = Region::from_domain(domain) {
+            return Some(region);
+        }
+    }
+    None
+}
 
 /// 导入记录的业务身份；无法确定身份时 Err（该条失败，不做猜测性匹配）。
 pub(super) fn identity_of_item(provider: &str, item: &Map<String, Value>) -> Result<String, String> {
@@ -313,6 +370,83 @@ mod tests {
                 "provider={provider}：导入条目与本机记录算出的身份必须一致"
             );
         }
+    }
+
+    /// 拆家前的旧导出要按地区纠正（2026-10），并补上 `domain` 这一档（2026-12）。
+    #[test]
+    fn legacy_exports_are_corrected_by_declared_region() {
+        // ① 显式 edition（拆家前紧邻的导出形态）
+        assert_eq!(
+            "workbuddy-intl",
+            resolve_provider(&item(json!({"provider": "workbuddy", "edition": "intl"})))
+                .expect("应归位国际版")
+        );
+        // ② 拆家前的国际版导出：只有 domain，没有 edition
+        assert_eq!(
+            "workbuddy-intl",
+            resolve_provider(&item(json!({
+                "provider": "workbuddy",
+                "auth": { "accessToken": "at", "domain": "www.workbuddy.ai" }
+            })))
+            .expect("domain 应归位国际版"),
+            "只有 domain 的国际站记录必须归位国际版，否则导入后转发稳定 401"
+        );
+        // ③ 国内站域名 → 国内版（行为不变）
+        assert_eq!(
+            "workbuddy",
+            resolve_provider(&item(json!({
+                "provider": "workbuddy",
+                "auth": { "domain": "www.codebuddy.cn" }
+            })))
+            .expect("domain 归位国内版")
+        );
+        // ④ 认不出的域名回落历史默认（国内版），不制造假归属
+        assert_eq!(
+            "workbuddy",
+            resolve_provider(&item(json!({
+                "provider": "workbuddy",
+                "auth": { "domain": "example.com" }
+            })))
+            .expect("未知域名回落国内版")
+        );
+        // ⑤ 同类工具的 provider id（magpie / OpenCode 用这个）
+        assert_eq!(
+            "workbuddy-intl",
+            resolve_provider(&item(json!({"provider": "workbuddy-ai", "accessToken": "at"})))
+                .expect("workbuddy-ai 应收下并落规范 id")
+        );
+        // ⑥ 真的拼错仍要报错（不能被别名表吞掉）
+        assert!(
+            resolve_provider(&item(json!({"provider": "workbudy", "accessToken": "at"}))).is_err(),
+            "拼错的 provider id 必须报错，不能静默当成某一家"
+        );
+        assert!(
+            resolve_provider(&item(json!({"provider": "ai", "accessToken": "at"}))).is_err(),
+            "宽泛词不能当 provider id 收下"
+        );
+    }
+
+    /// `declared_region`：`edition` 优先于 `domain`（显式声明比域名可靠）。
+    #[test]
+    fn declared_region_prefers_edition_over_domain() {
+        assert_eq!(
+            Some(Region::Cn),
+            declared_region(&item(json!({
+                "edition": "cn",
+                "auth": { "domain": "www.workbuddy.ai" }
+            }))),
+            "edition 是客户端自己写的，优先于可被手改的 domain"
+        );
+        assert_eq!(
+            Some(Region::Intl),
+            declared_region(&item(json!({"auth": {"domain": "www.workbuddy.ai"}})))
+        );
+        assert_eq!(
+            Some(Region::Intl),
+            declared_region(&item(json!({"domain": "www.workbuddy.ai"}))),
+            "顶层扁平形（旧手写文件）也要认"
+        );
+        assert_eq!(None, declared_region(&item(json!({"name": "什么都没有"}))));
     }
 
     /// 特殊家仍走专属分支（通用链不能替代它们）。

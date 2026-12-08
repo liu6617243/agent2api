@@ -238,6 +238,14 @@ impl AccountStore {
         // `workbuddy-intl` → 国际版，其余 → 国内版（历史默认）。
         // 这一步不能省：给国际版账号落一个国内版的端点/prefixPath/platform，
         // 等于拿国际版凭证去打国内站，必然 401，而症状是「刚加的账号不能用」。
+        //
+        // ── 第三档：登录态里的 `domain`（2026-12）──────────────────────
+        // 请求体里可能只有 `auth.domain` 而没有 `edition`（旧导出文件、手写
+        // 迁移文件、同类工具导出的账号）。这条链原来会直接落到「按 provider
+        // 推」，于是 `provider: "workbuddy"` + `domain: "www.workbuddy.ai"` 的
+        // 国际站账号被判成国内版 —— 与导入侧的 `declared_region` 同一处判据。
+        // 放在 provider 推断**之前**：域名比归属 id 更接近真相（id 可能是
+        // 拆家前的旧值），而 provider 那一档本身就是历史默认。
         let edition = {
             let explicit = payload_object
                 .get("edition")
@@ -246,11 +254,24 @@ impl AccountStore {
                 .or_else(|| existing.as_ref().and_then(StoredAccount::edition));
             match explicit {
                 Some(value) => resolve_edition(Some(value.as_str())),
-                None => crate::server::core::providers::workbuddy::Region::from_provider_id(
-                    requested_provider,
-                )
-                .map(|region| region.edition())
-                .unwrap_or_else(|| resolve_edition(None)),
+                None => {
+                    let declared = auth
+                        .get("domain")
+                        .or_else(|| payload_object.get("domain"))
+                        .and_then(Value::as_str)
+                        .and_then(crate::server::core::providers::workbuddy::Region::from_domain)
+                        .or_else(|| existing.as_ref().and_then(|record| {
+                            crate::server::core::providers::workbuddy::Region::from_domain(&record.domain())
+                        }));
+                    match declared {
+                        Some(region) => region.edition(),
+                        None => crate::server::core::providers::workbuddy::Region::from_provider_id(
+                            requested_provider,
+                        )
+                        .map(|region| region.edition())
+                        .unwrap_or_else(|| resolve_edition(None)),
+                    }
+                }
             }
         };
         // 新账号默认排在末尾，避免凭空插队改变现有转发顺序；显式指定则校验唯一。
