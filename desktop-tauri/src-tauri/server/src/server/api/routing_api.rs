@@ -261,6 +261,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         HashMap::new()
     };
     let (sunk, resting, open) = state.upstream().route_queue_facts_for(&scoped, &keys, now);
+    let rpm_used = state.upstream().rate_limiter().used_snapshot();
     let meta = routing::PlanMeta {
         strategy: settings.strategy,
         sunk: &sunk,
@@ -272,6 +273,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         sticky_account: None,
         credit_expires_at: &credit_expires_at,
         sticky_beats_order: settings.priority.sticky_beats_order(),
+        rpm_used: Some(&rpm_used),
     };
     let plan = routing::plan_route(&scoped, &keys, &counts, &[], now, &meta);
     let entry_json = |entry: &routing::PlanEntry| {

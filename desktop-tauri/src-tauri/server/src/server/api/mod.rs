@@ -142,6 +142,7 @@ pub mod model_meta;
 pub mod model_pricing;
 // 模型测试（模型管理页操作列的「测试」）：挂管理面、走真实转发链路，
 // 只把候选收窄到「这一家 × 这一个账号」并把流量标成测试，见该文件模块头
+pub mod model_fingerprint;
 pub mod model_test;
 pub mod models;
 pub mod notifications;
@@ -226,13 +227,13 @@ pub mod sidebar_layout;
 pub mod skills_hub;
 pub mod stats_api;
 pub mod storage_api;
-// 「WebDAV 同步」页的四个模块根目录（/api/sync-modules/*）：技能仓库 / 用量
-// 统计 / 号池管家 / 记忆中枢各传一个远端目录。全部挂 protected —— 它会改数据
-// 落点并真的往网盘传账号表，见该文件模块头
 pub mod sync_modules;
+pub mod stream_keepalive;
 pub mod timeouts_api;
 pub mod update;
 pub mod upgrade_api;
+// 余额自动查询全局调度策略（GET/PUT /api/usage-schedule）
+pub mod usage_schedule;
 // 活动套餐通道的人机验证令牌池（界面铸造 → 网关消费），见该文件模块头
 pub mod zcode_captcha;
 // 令牌池的**补货节奏**设置（目标 / 轮询间隔 / 单轮上限），见该文件模块头

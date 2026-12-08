@@ -129,17 +129,18 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
     let mut free_cache = crate::server::core::limiter::evaluate::FreeModelCache::default();
     let limiter = candidates.iter().filter(|account| crate::server::core::limiter::evaluate::blocked_cached(account, &keys.for_account(account), &facts, &counters, now, &mut free_cache))
         .map(routing_groups::attempt_key).collect();
-    // 积分到期快照：与 routing_api 的预演同一口径 —— 只有 Credit 策略才读，
+// 积分到期快照：与 routing_api 的预演同一口径 —— 只有 Credit 策略才读，
     // 其余策略传空表（这里不推进轮转游标，预演不该消耗位次）。
     let credit_expires_at = if settings.strategy == config::RouteStrategy::Credit {
         crate::server::core::account_order::credit_expiries_at(now)
     } else {
         std::collections::HashMap::new()
     };
+    let rpm_used = state.upstream().rate_limiter().used_snapshot();
     let meta = routing::PlanMeta { strategy: settings.strategy, sunk: &sunk, resting: &resting, open: &open,
         limiter_blocked: &limiter, cursor: None, provider_cursors: None, sticky_account: None,
         credit_expires_at: &credit_expires_at,
-        sticky_beats_order: settings.priority.sticky_beats_order() };
+        sticky_beats_order: settings.priority.sticky_beats_order(), rpm_used: Some(&rpm_used) };
     let mut plan = routing::plan_route(&candidates, &keys, &counts, &[], now, &meta);
     if payload.fail_first {
         if let Some(first) = plan.ordered.first() {

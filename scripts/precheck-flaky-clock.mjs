@@ -65,7 +65,10 @@ const CLOCK_RE = /\b(?:now_ms\s*\(\s*\)|SystemTime::now\s*\(\s*\)|Instant::now\s
 // 时间单位词：出现在被断言对象的标识符里，就说明这个数字是时长/时刻。
 // ⚠ `ms` 必须有词首边界（`^` 或 `_`）—— 否则 `items.len()` 结尾的 "ms" 会被当成
 //   毫秒单位，把「数组长度 == 1」误报成 flaky（2026-12-04 beta.3 合并实测）。
-const UNIT_RE = /(?:secs|sec\b|(?:^|_)ms\b|_at\b|duration|elapsed|expire|ttl|wait|millis)/i
+// ⚠ 不要放 `wait` —— `max_rpm_wait_seconds` 之类是**配置量**（读 `rpmWaitSeconds`），
+//   与时钟无关；上游 v3.6.4 的 `rpm_limited_account_reports_earliest_release_and_wait_budget`
+//   因 `wait` 被误报（2026-12-08 实测）。真正「时刻差」的单位是 secs/elapsed/_at/expire/ttl。
+const UNIT_RE = /(?:secs|sec\b|(?:^|_)ms\b|_at\b|duration|elapsed|expire|ttl|millis)/i
 
 // 含数字字面量的断言形态：
 //   assert_eq!(Some(90), x)   assert_eq!(90, x)
