@@ -13,12 +13,6 @@
       "default_enabled": true
     },
     {
-      "id": "atomcode",
-      "label": "AtomCode",
-      "order": 8,
-      "default_enabled": true
-    },
-    {
       "id": "autoclaw",
       "label": "AutoClaw 国内版",
       "order": 10,
@@ -43,18 +37,6 @@
       "default_enabled": true
     },
     {
-      "id": "kuku",
-      "label": "KukuAI 库库",
-      "order": 19,
-      "default_enabled": true
-    },
-    {
-      "id": "monkeycode",
-      "label": "MonkeyCode 国内版",
-      "order": 20,
-      "default_enabled": true
-    },
-    {
       "id": "qwenwork",
       "label": "千问办公 国内版",
       "order": 24,
@@ -67,33 +49,9 @@
       "default_enabled": true
     },
     {
-      "id": "catpaw",
-      "label": "CatPaw",
-      "order": 25,
-      "default_enabled": true
-    },
-    {
-      "id": "accio-cn",
-      "label": "Accio 国内版",
-      "order": 27,
-      "default_enabled": true
-    },
-    {
       "id": "codearts",
       "label": "CodeArts",
       "order": 28,
-      "default_enabled": true
-    },
-    {
-      "id": "astudio",
-      "label": "AStudio",
-      "order": 32,
-      "default_enabled": true
-    },
-    {
-      "id": "quwork",
-      "label": "QuWork",
-      "order": 33,
       "default_enabled": true
     },
     {

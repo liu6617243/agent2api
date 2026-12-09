@@ -1,6 +1,8 @@
 //! 提供商声明的额度来源；字段独立于余额展示文案，宿主不按提供商猜计费口径。
 //!
-//! `zcode` 子模块已随该 provider 一起删除（2026-12-09）。
+//! 2026-12-09：`zcode` 子模块随该 provider 一起删除，`"zcode"` 分支同批去掉。
+//! 2026-12-10：`atomcode` / `accio-cn` 两个分支随各自的 provider 下线一并删除
+//! （用户界面里这两家未启用）。
 
 use serde_json::{json, Value};
 
@@ -33,8 +35,6 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
     }
     match provider {
         "codearts" => codearts(provider, report, &mut sources),
-        "atomcode" => atomcode(provider, report, &mut sources),
-        "accio-cn" => accio(provider, report, &mut sources),
         // Qoder 中国版 / 国际版已下线（2026-12-05），不再有实例走到这里。
         // 千问办公的额度文档与 Qoder 是同一个形状（逐桶明细在 `credits` 里，
         // 见 `qoder/balance.rs` 的 `qwenwork_document`）；单位固定 credits。
@@ -100,26 +100,5 @@ fn codearts(provider: &str, report: &Value, output: &mut Vec<Value>) {
         let source = source(provider, kind, text(row, "displayName"), "积分",
             number(row.get("creditRemaining")), number(row.get("creditTotal")), number(row.get("creditUsed")));
         if number(source.get("remaining")).is_some() || number(source.get("used")).is_some() { output.push(source); }
-    }
-}
-
-fn atomcode(provider: &str, report: &Value, output: &mut Vec<Value>) {
-    for row in report.get("wallets").and_then(Value::as_array).into_iter().flatten() {
-        let hours = number(row.get("windowHours")).unwrap_or(0.0);
-        let mut source = source(provider, &format!("calls:{hours}"), text(row, "displayName"), "次",
-            number(row.get("remaining")), number(row.get("limit")), number(row.get("used")));
-        if hours > 0.0 { source["window"] = json!({ "reset": "rolling", "seconds": (hours * 3600.0) as i64 }); }
-        output.push(source);
-    }
-}
-
-fn accio(provider: &str, report: &Value, output: &mut Vec<Value>) {
-    for row in report.get("wallets").and_then(Value::as_array).into_iter().flatten() {
-        let mut source = source(provider, "entitlement", text(row, "displayName"), "%", None, None, None);
-        source["remainingPercent"] = row.get("balance").cloned().unwrap_or(Value::Null);
-        let seconds = number(report.pointer("/raw/quota/refreshCountdownSeconds"))
-            .or_else(|| number(report.pointer("/raw/quota/refresh_countdown_seconds")));
-        if let Some(seconds) = seconds { source["resetsAt"] = json!(crate::logging::now_ms() + (seconds * 1000.0) as i64); }
-        output.push(source);
     }
 }

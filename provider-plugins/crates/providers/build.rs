@@ -2,13 +2,17 @@ use std::path::Path;
 
 use syn::visit::{self, Visit};
 
+// 流式出口的构建闸门：这些函数里**不许**用控制面客户端、也不许设响应体总超时。
+//
+// ⚠️ 这张表是**硬编码路径**，删掉/改名 provider 时必须同步维护，否则
+// `read_to_string` 会失败、整个 crate 编译不过（2026-12-10 删 atomcode /
+// kuku / catpaw 时就撞上：三个已删文件还留在这里）。
+//
+// 只列**还在注册**的家 —— 已下线的家不再需要闸门（它们连编译都不参与）。
 const STREAM_FUNCTIONS: &[(&str, &str)] = &[
     ("src/providers/codearts/adapter.rs", "conversation"),
     ("src/providers/trae/forward.rs", "send"),
-    ("src/providers/accio/chat.rs", "send"),
     ("src/providers/qoder/chat.rs", "send"),
-    ("src/providers/kuku/http.rs", "sse_post"),
-    ("src/providers/catpaw/upstream_http.rs", "turn_request"),
 ];
 
 #[derive(Default)]

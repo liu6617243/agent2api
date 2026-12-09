@@ -14,21 +14,26 @@
 //! `orcaterm`、`loomy`、`lobsterai` 六份实现已从本包移除，对应的
 //! `providers[]` 条目也从 `pack.json` 删掉 —— 插件页不再列出这几家。
 //! 实现目录与 feature 一并删除，避免「编译进去了但界面没有」的半死状态。
+//!
+//! ── 已下线（2026-12-09 / 12-10，按用户要求）─────────────────
+//! `zcode`、`qwenwork-intl`、`cline-pass`，以及用户界面里**未启用**的七家：
+//! `atomcode`、`kuku`、`monkeycode`、`catpaw`、`accio`（`accio-cn`）、
+//! `astudio`、`quwork`。
+//!
+//! 判据是用户截图里那几个**灰色开关**，与 `plugins.json` 的 `providers{}`
+//! 逐条核对一致（关闭的正好是这七家）。留下的十家全部是绿色开关：
+//! `raccoon` / `autoclaw` / `officeace` / `workbuddy` / `workbuddy-intl` /
+//! `qwenwork` / `trae` / `codearts` / `dumate` / `minimax`。
+//!
+//! 同样**实现 + feature + 注册 + pack.json 条目 + 文档 + 图标**一起删，
+//! 不留「注册了但界面没有」的死实现。要恢复某一家：把目录放回来、加回
+//! feature、加回 `registry()` 这行、补 `pack.json` 与 `provider-docs.json`
+//! 条目、放回 `assets/<id>.png` —— 缺任何一项都是半死状态。
 
-#[cfg(feature = "accio")]
-pub mod accio;
 #[cfg(feature = "codearts")]
 pub mod codearts;
-#[cfg(feature = "atomcode")]
-pub mod atomcode;
 #[cfg(feature = "autoclaw")]
 pub mod autoclaw;
-#[cfg(feature = "catpaw")]
-pub mod catpaw;
-#[cfg(feature = "kuku")]
-pub mod kuku;
-#[cfg(feature = "monkeycode")]
-pub mod monkeycode;
 #[cfg(feature = "officeace")]
 pub mod officeace;
 #[cfg(feature = "qoder")]
@@ -43,13 +48,9 @@ pub mod workbuddy;
 // 用了很久，2026-12-09 删除 zcode 时搬到这里 —— 它从来就不属于任何一家。
 // 不带 `#[cfg(feature)]`：minimax 需要它，而 minimax 是独立 feature。
 pub mod anthropic;
-#[cfg(feature = "astudio")]
-pub mod astudio;
 // 本地新增（非上游）：MiniMax 国内站（账号 / 登录续期 / 签到 / 余额 / 转发）
 #[cfg(feature = "minimax")]
 pub mod minimax;
-#[cfg(feature = "quwork")]
-pub mod quwork;
 #[cfg(feature = "dumate")]
 pub mod dumate;
 
@@ -64,40 +65,23 @@ use agent2api_provider_sdk::BoxProvider;
 pub fn registry() -> Vec<BoxProvider> {
     let mut list: Vec<BoxProvider> = Vec::new();
 
-    // Cline 已于 2026-12-09 从本插件移除（整个 `providers/cline/` 目录 +
-    // `cline` feature + `pack.json` 条目 + `assets/cline-pass.png` + 文档条目）。
+    // ── 2026-12-10：只保留用户界面里**开着**的十家 ────────────────
+    // 用户截图里灰色（未启用）的七家已连实现一起删除：
+    // atomcode / kuku / monkeycode / catpaw / accio / astudio / quwork。
+    // 判据与 `plugins.json` 的 `providers{}` 逐条核对一致。
     //
-    // 起因是用户发现「界面只有 17 家、`pack.json` 却声明 18 条」：差额就是
-    // `cline-pass` —— 它早就被**主包**的 `SUSPENDED_IDS`
-    // （`server/core/providers/availability.rs`）判为停用，`serves()` 恒返回
-    // false，插件再怎么声明也装不上。既然声明与实现都对不上，索性两头一起删，
-    // 让「声明数 == 可见数 == 注册数」。
-    //
-    // 注意 `cline-free` 更早（2026-12-02）就已下线，所以本模块实际只剩
-    // `PASS` 一个实例 —— 删掉它之后 cline 一家都不剩，整个目录才整体移除。
-    // **不要只把 `pub mod cline;` 加回来**：还要恢复 feature、pack.json 条目、
-    // 文档条目与图标，否则是「编译进去了但界面没有」的半死状态。
-
-    #[cfg(feature = "kuku")]
-    list.push(Box::new(kuku::KukuProvider));
-
-    // MonkeyCode 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
-    // 2026-12-02 起只保留国内版（`monkeycode-intl` 已下线）。
-    #[cfg(feature = "monkeycode")]
-    {
-        list.push(Box::new(monkeycode::MONKEYCODE_CN));
-    }
+    // 已删除的历史段落（保留结论，别照着旧代码找）：
+    // · Cline（2026-12-09）：`cline-pass` 早被主包 `SUSPENDED_IDS` 判停用，
+    //   声明与实现对不上，两头一起删。
+    // · ZCode（2026-12-09）：用户不用，要装请装上游 zcode 插件；它的三份
+    //   Anthropic 通用转换实际归 minimax 用，已搬到 `providers/anthropic/`。
 
     // Qoder 中国版 / 国际版已下线（2026-12-05）。`qoder` 模块**保留** ——
-    // 千问办公与它是同一套协议栈，实现共用（见下一条与 `qoder/endpoints.rs`
-    // 的模块头）；`QODER_CN` / `QODER_INTL` 两个静态也留着，只是不再注册。
+    // 千问办公与它是同一套协议栈，实现共用（见 `qoder/endpoints.rs` 的模块头）；
+    // `QODER_CN` / `QODER_INTL` 两个静态也留着，只是不再注册。
     // 以后要恢复，就在这里加回 `#[cfg(feature = "qoder")] { push(CN); push(INTL); }`。
     //
-    // 千问办公与 Qoder 是同一套协议栈，实现共用 `qoder` 模块（见
-    // `qoder/endpoints.rs` 的模块头）；两版同样是两个 provider、两个实例。
-    //
-    // 2026-12-09：只注册**国内版**（`qwenwork`）。国际版（`qwenwork-intl`）
-    // 按用户要求下线 —— 这里不再 push，`pack.json` 条目与 quota 分支一并去掉。
+    // 2026-12-09：`qwenwork-intl` 下线，这里只注册国内版。
     // `Site::QwenworkIntl` 枚举变体**保留**：`provider_id()` 是落盘契约，
     // 存量账号记录里可能还写着 `qwenwork-intl`，删掉变体会让那些账号在
     // `from_provider_id` 上取不到站点（读不出来比读出来但没有界面更糟）。
@@ -109,9 +93,6 @@ pub fn registry() -> Vec<BoxProvider> {
     #[cfg(feature = "raccoon")]
     list.push(Box::new(raccoon::RaccoonProvider));
 
-    #[cfg(feature = "atomcode")]
-    list.push(Box::new(atomcode::AtomcodeProvider));
-
     // AutoClaw 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
     // 2026-12-02 起只保留国内版（`autoclaw-intl` 已下线）。
     #[cfg(feature = "autoclaw")]
@@ -121,13 +102,6 @@ pub fn registry() -> Vec<BoxProvider> {
 
     #[cfg(feature = "officeace")]
     list.push(Box::new(officeace::OfficeAceProvider));
-
-    // ZCode 已于 2026-12-09 从本插件移除（用户不用；要 ZCode 请直接装上游
-    // `ProvidersPlugin/Agent2Providers` 的 zcode 插件）。移除原因与迁移细节：
-    // 那三个 Anthropic 通用转换文件实际被 minimax 使用，已搬到
-    // `providers/anthropic/`；`quota/zcode.rs` 与 `quota.rs` 的 `"zcode"` 分支
-    // 一并删除。**不要为了"恢复"而只把目录放回来** —— 还要恢复 feature、
-    // pack.json 条目与 quota 分支三处。
 
     // WorkBuddy 的两个地区同样是两个 provider、两个实例
     #[cfg(feature = "workbuddy")]
@@ -139,27 +113,12 @@ pub fn registry() -> Vec<BoxProvider> {
     #[cfg(feature = "trae")]
     list.push(Box::new(trae::adapter::TraeProvider));
 
-    #[cfg(feature = "catpaw")]
-    list.push(Box::new(catpaw::adapter::CatPawProvider));
-
-    // Accio 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
-    // 2026-12-02 起只保留国内版（国际版 `accio` 已下线）。
-    #[cfg(feature = "accio")]
-    {
-        list.push(Box::new(accio::adapter::ACCIO_CN));
-    }
-
     #[cfg(feature = "codearts")]
     list.push(Box::new(codearts::adapter::CODEARTS));
-
-    #[cfg(feature = "astudio")]
-    list.push(Box::new(astudio::AStudioProvider));
 
     // 本地新增（非上游）
     #[cfg(feature = "minimax")]
     list.push(Box::new(minimax::MiniMaxProvider));
-    #[cfg(feature = "quwork")]
-    list.push(Box::new(quwork::QuWorkProvider));
     #[cfg(feature = "dumate")]
     list.push(Box::new(dumate::DumateProvider));
 

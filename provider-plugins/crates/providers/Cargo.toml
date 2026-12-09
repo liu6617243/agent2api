@@ -22,24 +22,22 @@ path = "src/main.rs"
 # 国际版（`qwenwork-intl`）同批下线，但它本来就没有独立 feature。
 # 同日 `cline` feature 也删除：`cline-pass` 被主包 `SUSPENDED_IDS` 判停用、
 # 界面本来就看不到，删掉实现与声明让「声明数 == 可见数」。
+#
+# 2026-12-10：用户界面里未启用的七家 feature 一并删除 ——
+# atomcode / kuku / monkeycode / catpaw / accio / astudio / quwork。
+# 留下的十家：raccoon / autoclaw / officeace / workbuddy / qwenwork /
+# trae / codearts / dumate / minimax（+ qoder 仅作为 qwenwork 的共用实现）。
 [features]
 default = ["all"]
-all = ["raccoon", "atomcode", "autoclaw", "officeace", "workbuddy", "kuku", "monkeycode", "qoder", "qwenwork", "trae", "catpaw", "accio", "codearts", "astudio", "quwork", "minimax", "dumate"]
+all = ["raccoon", "autoclaw", "officeace", "workbuddy", "qoder", "qwenwork", "trae", "codearts", "minimax", "dumate"]
 raccoon = []
-atomcode = []
 autoclaw = []
 officeace = []
 workbuddy = []
-kuku = []
-monkeycode = []
 qoder = []
 qwenwork = []
 trae = []
-catpaw = []
-accio = []
 codearts = []
-astudio = []
-quwork = []
 dumate = []
 # minimax 是本 fork 新增的国内站 provider（上游 v3.5.0-beta.1 里还没有），
 # 重放时这条 feature 与 `all` 名单里的 "minimax" 都不能丢。
@@ -93,21 +91,15 @@ aes-gcm = { version = "0.11", default-features = false, features = ["aes", "allo
 # Qoder 的 COSY 签名要 AES-128 单块加密 + 大整数取模（见 `qoder/cosy.rs`）
 aes = "0.9"
 num-bigint = "0.4"
-# Qoder 的风控身份组件是 tar.gz 分发包（见 `qoder/risk.rs`）
+# Qoder 之风控身份组件是 tar.gz 分发包（见 `qoder/risk.rs`）
 flate2 = "1"
-# CatPaw 的入站图片压缩（>60KB 时最长边 1568 / JPEG 质量 80→55，见
-# `catpaw/image_compress.rs`）。与网关同一条栈与同一组特性。
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # Trae 登录的设备密钥对是 EC P-256（SPKI / PKCS#8 PEM，见 `trae/device.rs`）
 p256 = { version = "0.13", features = ["ecdsa", "pem", "pkcs8"] }
-# Cookies SQLite（kuku 的「文件导入」读用户手选的 Cookies 数据库）。
-# `bundled` 与网关同一条栈：不依赖用户机器上的 sqlite3.dll。
-#
-# ⚠ 这是**全平台**依赖，不能放进下面的 `cfg(windows)` 段：kuku 的文件导入
-# （`read_credentials_from_path`）在三个平台上都走这条路，只在 Windows 声明
-# 会让 Linux / macOS 编译直接报「找不到 rusqlite」—— 而 CI 矩阵正是三平台
-# 各编一次，第一次跑就会撞上。
-rusqlite = { version = "0.40", features = ["bundled"] }
+
+# ⚠️ 2026-12-10：`image` 与 `rusqlite` 随 provider 下线一并移除，别照着旧提交加回来。
+# · `image`：只被 catpaw 的入站图片压缩（`catpaw/image_compress.rs`）用。
+# · `rusqlite`：只被 kuku 的「文件导入」读 Cookies 数据库用。它原本是全平台依赖，
+#   注释里还特意写过「不能放进 `cfg(windows)`」—— 现在整条链路都不存在了。
 
 # DPAPI（`CryptUnprotectData`）只有 Windows 有；非 Windows 编译到一份返回
 # 中文错误的桩（见 `crypto.rs` 的 `dpapi` 子模块）。
