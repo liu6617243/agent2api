@@ -69,6 +69,16 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
       <RoutingProviderMark id={member.provider} label={label} />
       <CollapsibleTrigger className='routing-provider-toggle'><span className='routing-provider-name'><b title={name}>{name}</b>
         <small title={`${label} · ${member.model}`}>{label} · {member.model}</small></span><RouteIcon name='chevronDown' size={13} /></CollapsibleTrigger>
+      {/* ── 「已参与但没有账号」必须在折叠态就看得见（2026-12-09 修）──────
+          账号数摘要在 `CollapsibleContent` 里，折叠时整块不渲染。于是这种成员
+          在列表里和正常成员长得一模一样：蓝开关亮着、顺位编号有、消耗顺序有，
+          唯独没有账号——而选路侧 `project_with_vision` 正是按账号为空把它判成
+          `excluded`，永不出现在候选里。用户看不到任何异常。
+          这里把这条状态提到 header，折叠也可见。 */}
+      {member.included && member.accounts.length === 0
+        ? <small className='routing-member-hint' title={t('本成员已参与，但没有绑定任何账号，请求不会路由到它')}>
+            {t('未绑定账号')}</small>
+        : null}
       <Switch checked={member.included} disabled={locked} onCheckedChange={onJoin} aria-label={t('{model} 参与本路由', { model: name })}
         title={member.included ? t('移出本路由') : t('加入路由')} />
       <Button variant='ghost' size='icon-sm' className='routing-settings-button' disabled={locked}
