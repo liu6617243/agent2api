@@ -1967,8 +1967,8 @@ mod usage_sniffer {
     }
 }
 
-/// 「客户端额度撑不下思考」时的抬额度规则（阈值与形状照 `zcode::reasoning`，
-/// 那条通道上游自己就是这么做的，两处保持一致）。
+/// 「客户端额度撑不下思考」时的抬额度规则（阈值与形状照已下线的 ZCode 通道，
+/// 那条通道上游自己就是这么做的；ZCode 插件于 2026-12-09 移除，此处规则保留）。
 pub const SHORT_OUTPUT_TOKENS: i64 = 1024;
 pub const THINKING_RESERVE: i64 = 1024;
 

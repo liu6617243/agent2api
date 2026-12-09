@@ -151,7 +151,7 @@ fn correlation_headers() -> Vec<(String, String)> {
 
 /// 16 字节随机数的十六进制串（`Chat-Id` / `Session-Id` 的形态）。
 ///
-/// 随机源用 `getrandom`（与 `access::random_hex`、`zcode::credentials` 同一处依赖，
+/// 随机源用 `getrandom`（与 `access::random_hex` 同一处依赖，
 /// 不引入新 crate）。取不到随机源时退化成时间戳（这两个头只是关联 id，
 /// 不与任何上游状态绑定；报错让请求发不出去反而是更坏的结果）。
 fn random_hex(bytes: usize) -> String {

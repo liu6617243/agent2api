@@ -16,14 +16,17 @@ path = "src/main.rs"
 # `all` 打一个包含全部提供商的包（默认发布形态）。
 # 单家 feature 留给将来「按需出小包」用 —— 现在都还没实现，所以它们
 # 只控制「编不编进二进制」，不改变任何行为。
+#
+# 2026-12-09：`zcode` feature 已删除（provider 整个从本插件移除，要 ZCode
+# 请直接装上游的 zcode 插件）。`qwenwork` 保留 —— 只注册国内版，
+# 国际版（`qwenwork-intl`）同批下线，但它本来就没有独立 feature。
 [features]
 default = ["all"]
-all = ["raccoon", "atomcode", "autoclaw", "officeace", "zcode", "workbuddy", "cline", "kuku", "monkeycode", "qoder", "qwenwork", "trae", "catpaw", "accio", "codearts", "astudio", "quwork", "minimax", "dumate"]
+all = ["raccoon", "atomcode", "autoclaw", "officeace", "workbuddy", "cline", "kuku", "monkeycode", "qoder", "qwenwork", "trae", "catpaw", "accio", "codearts", "astudio", "quwork", "minimax", "dumate"]
 raccoon = []
 atomcode = []
 autoclaw = []
 officeace = []
-zcode = []
 workbuddy = []
 cline = []
 kuku = []
@@ -39,6 +42,9 @@ quwork = []
 dumate = []
 # minimax 是本 fork 新增的国内站 provider（上游 v3.5.0-beta.1 里还没有），
 # 重放时这条 feature 与 `all` 名单里的 "minimax" 都不能丢。
+# ⚠️ minimax 依赖 `providers/anthropic/`（通用 Anthropic 转换），那份代码
+# 原先挂在 zcode 目录下、并被 `#[cfg(feature = "zcode")]` 门控着 —— 现在
+# 已经解耦，关掉任何一家都不会连带它。
 minimax = []
 
 [build-dependencies]

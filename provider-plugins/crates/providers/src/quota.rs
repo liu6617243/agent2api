@@ -1,6 +1,6 @@
 //! 提供商声明的额度来源；字段独立于余额展示文案，宿主不按提供商猜计费口径。
-
-mod zcode;
+//!
+//! `zcode` 子模块已随该 provider 一起删除（2026-12-09）。
 
 use serde_json::{json, Value};
 
@@ -32,13 +32,15 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
         sources.push(account);
     }
     match provider {
-        "zcode" => zcode::append(provider, report, &mut sources),
         "codearts" => codearts(provider, report, &mut sources),
         "atomcode" => atomcode(provider, report, &mut sources),
         "accio-cn" => accio(provider, report, &mut sources),
         // Qoder 中国版 / 国际版已下线（2026-12-05），不再有实例走到这里。
         // 千问办公的额度文档与 Qoder 是同一个形状（逐桶明细在 `credits` 里，
         // 见 `qoder/balance.rs` 的 `qwenwork_document`）；单位固定 credits。
+        // 2026-12-09：`qwenwork-intl` 已随该 provider 下线（不再注册，不会有
+        // 记录走到这里），但**保留这个 id 的匹配**——存量账号若还在库里，
+        // 额度仍应算得出来，不该因为「界面入口没了」就变成空白。
         "qwenwork" | "qwenwork-intl" => credits(provider, report, "credits", &mut sources),
         "workbuddy" | "workbuddy-intl" => credits(provider, report, "积分", &mut sources),
         "trae" | "officeace" => credits(provider, report, unit, &mut sources),

@@ -31,12 +31,6 @@
       "default_enabled": true
     },
     {
-      "id": "zcode",
-      "label": "ZCode 国内版",
-      "order": 13,
-      "default_enabled": true
-    },
-    {
       "id": "workbuddy",
       "label": "WorkBuddy 国内版",
       "order": 15,
@@ -64,12 +58,6 @@
       "id": "qwenwork",
       "label": "千问办公 国内版",
       "order": 24,
-      "default_enabled": true
-    },
-    {
-      "id": "qwenwork-intl",
-      "label": "千问办公 国际版",
-      "order": 25,
       "default_enabled": true
     },
     {

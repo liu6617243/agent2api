@@ -3,7 +3,7 @@
 //! ── 落点 ────────────────────────────────────────────────────
 //! `POST {api_base}/mavis/api/v1/llm/v1/messages`，说的是 **Anthropic Messages**：
 //! 实测只认 `Authorization: Bearer <OAuth access token>`，不认 `x-api-key`。
-//! 请求体复用同 crate 里 `zcode::anthropic_outbound` 的共用转换（system 折顶、
+//! 请求体复用同 crate 里 `anthropic::anthropic_outbound` 的共用转换（system 折顶、
 //! tool 消息拆块、reasoning 折 thinking 预算）；响应由网关按
 //! `UpstreamKind::Anthropic` 翻回 chat SSE —— 账号轮换 / 限额冷却 / 退避重试 /
 //! usage 记账全部留在编排层，插件只负责「怎么发」。
@@ -20,7 +20,9 @@ use agent2api_provider_sdk::ChatPlan;
 use serde_json::Value;
 
 use crate::errors::GatewayError;
-use crate::providers::zcode::anthropic_outbound;
+// 这三份 Anthropic 转换原本住在 `providers/zcode/` 下（2026-12-09 删除 zcode
+// 时搬到 `providers/anthropic/`）。本家是它们的真实消费者，路径跟着搬。
+use crate::providers::anthropic::anthropic_outbound;
 
 use super::oauth::Credentials;
 use super::{endpoints, models};

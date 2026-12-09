@@ -36,8 +36,12 @@
 // 连 `unwrap` 都不允许（网关只是「尽量不写」，这里是编译期禁止）。
 // 确实需要的地方用 `guard()` 显式兜住并记日志。
 
-#[cfg(feature = "zcode")]
-mod anthropic;
+// 顶层 `mod anthropic;` 已于 2026-12-09 删除。
+// 原本这里有个 `#[cfg(feature = "zcode")] mod anthropic;`，指向 `src/anthropic.rs`
+// —— 那个文件只是三份实现的 `#[path]` 中转站，本身不含逻辑。三份实现搬到
+// `providers/anthropic/` 之后（minimax 是真实消费者），中转站就没有存在意义了，
+// 顶层模块一并去掉。**不要为了「恢复原样」把 `src/anthropic.rs` 放回来**：
+// 它一旦存在且被 `mod` 声明，就容易又变成 zcode 的附属品。
 mod beijing;
 mod catalog_backoff;
 mod catalog_ledger;

@@ -41,8 +41,10 @@ pub mod raccoon;
 pub mod trae;
 #[cfg(feature = "workbuddy")]
 pub mod workbuddy;
-#[cfg(feature = "zcode")]
-pub mod zcode;
+// 通用 Anthropic 出站转换（minimax 在用）。原本挂在 `providers/zcode/` 下
+// 用了很久，2026-12-09 删除 zcode 时搬到这里 —— 它从来就不属于任何一家。
+// 不带 `#[cfg(feature)]`：minimax 需要它，而 minimax 是独立 feature。
+pub mod anthropic;
 #[cfg(feature = "astudio")]
 pub mod astudio;
 // 本地新增（非上游）：MiniMax 国内站（账号 / 登录续期 / 签到 / 余额 / 转发）
@@ -88,10 +90,15 @@ pub fn registry() -> Vec<BoxProvider> {
     //
     // 千问办公与 Qoder 是同一套协议栈，实现共用 `qoder` 模块（见
     // `qoder/endpoints.rs` 的模块头）；两版同样是两个 provider、两个实例。
+    //
+    // 2026-12-09：只注册**国内版**（`qwenwork`）。国际版（`qwenwork-intl`）
+    // 按用户要求下线 —— 这里不再 push，`pack.json` 条目与 quota 分支一并去掉。
+    // `Site::QwenworkIntl` 枚举变体**保留**：`provider_id()` 是落盘契约，
+    // 存量账号记录里可能还写着 `qwenwork-intl`，删掉变体会让那些账号在
+    // `from_provider_id` 上取不到站点（读不出来比读出来但没有界面更糟）。
     #[cfg(feature = "qwenwork")]
     {
         list.push(Box::new(qoder::QWENWORK_CN));
-        list.push(Box::new(qoder::QWENWORK_INTL));
     }
 
     #[cfg(feature = "raccoon")]
@@ -110,12 +117,12 @@ pub fn registry() -> Vec<BoxProvider> {
     #[cfg(feature = "officeace")]
     list.push(Box::new(officeace::OfficeAceProvider));
 
-    // ZCode 的两个地区是两个 provider、两个实例（同一份实现按地区参数化）；
-    // 2026-12-02 起只保留国内版（`zcode-intl` 已下线）。
-    #[cfg(feature = "zcode")]
-    {
-        list.push(Box::new(zcode::ZcodeProvider::CN));
-    }
+    // ZCode 已于 2026-12-09 从本插件移除（用户不用；要 ZCode 请直接装上游
+    // `ProvidersPlugin/Agent2Providers` 的 zcode 插件）。移除原因与迁移细节：
+    // 那三个 Anthropic 通用转换文件实际被 minimax 使用，已搬到
+    // `providers/anthropic/`；`quota/zcode.rs` 与 `quota.rs` 的 `"zcode"` 分支
+    // 一并删除。**不要为了"恢复"而只把目录放回来** —— 还要恢复 feature、
+    // pack.json 条目与 quota 分支三处。
 
     // WorkBuddy 的两个地区同样是两个 provider、两个实例
     #[cfg(feature = "workbuddy")]

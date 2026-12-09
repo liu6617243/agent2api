@@ -232,8 +232,8 @@ fn raw_has_code(raw: &str, code: &str) -> bool {
 /// `to_ascii_lowercase` 只动 ASCII 字节、长度恒定，下标对 `raw` 恒有效；而要匹配
 /// 的 `http` / `/pricing` 都是 ASCII，非 ASCII 字符的每个字节都 >= 0x80、折叠后
 /// 不可能等于 ASCII 字节，所以只折叠 ASCII 与源实现正则的 `/i` 等价。
-/// （同款坑的既有正确写法：`autoclaw/prompt.rs` 的 `find_ignore_ascii_case`、
-/// `zcode/reasoning.rs` 的 `to_ascii_lowercase`。）
+/// （同款坑的既有正确写法：`autoclaw/prompt.rs` 的 `find_ignore_ascii_case`
+/// 用 `to_ascii_lowercase` 折叠。）
 fn pricing_url_of(raw: &str) -> Option<String> {
     let lowered = raw.to_ascii_lowercase();
     let mut search_from = 0usize;

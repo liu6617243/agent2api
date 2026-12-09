@@ -23,21 +23,6 @@
     "autoclaw": {
       "capabilities": { "claims": { "status": "not_applicable" } }
     },
-    "zcode": {
-      "capabilities": {
-        "refresh": { "status": "unsupported" },
-        "model_refresh": { "status": "unsupported" },
-        "checkin": { "status": "not_applicable" }
-      },
-      "notes": [{
-        "zh-CN": "仅有静态模型清单，没有凭证续期接口。活动套餐领取与每日签到是不同能力。",
-        "zh-Hant": "僅有靜態模型清單，沒有憑證續期介面。活動套餐領取與每日簽到是不同能力。",
-        "en": "Only a static model list is available, with no credential renewal endpoint. Promotional plan claims are separate from daily check-in.",
-        "ja": "モデル一覧は固定で、認証情報の更新 API はありません。キャンペーンプランの取得は毎日のチェックインとは別機能です。",
-        "ko": "정적 모델 목록만 있으며 인증 정보 갱신 API가 없습니다. 이벤트 요금제 수령은 일일 체크인과 별개 기능입니다.",
-        "pt-BR": "Há apenas uma lista estática de modelos, sem endpoint de renovação de credenciais. Resgates de planos promocionais são separados do check-in diário."
-      }]
-    },
     "raccoon": {
       "capabilities": { "claims": { "status": "supported" } },
       "notes": [{
@@ -117,19 +102,6 @@
         "ja": "ログインは公式のデバイス認可ページを使用します。ブラウザでログインして承認すると、プラグインがポーリングしてアカウントを追加します（ローカルコールバックは不要）。個人アクセストークンはなく、毎日のチェックインや受け取り型キャンペーンもありません。個人アカウントの残高は「残り」のみで、3 つのクレジットプール（毎日 / 毎月 / 長期）は wallets エンドポイントから取得します。",
         "ko": "로그인은 공식 기기 인가 페이지를 사용합니다. 브라우저에서 로그인하고 승인하면 플러그인이 폴링하여 계정을 추가하며, 로컬 콜백이 필요 없습니다. 개인 액세스 토큰이 없고, 일일 체크인과 수령형 캠페인도 없습니다. 개인 계정의 사용량은 남은 양만 제공되며, 세 가지 크레딧 풀(일일 / 월간 / 장기)은 wallets 엔드포인트에서 읽습니다.",
         "pt-BR": "O login usa a página oficial de autorização de dispositivo: depois de entrar e aprovar no navegador, o plugin consulta e adiciona a conta, sem callback local. Não há token de acesso pessoal, nem check-in diário, nem campanhas resgatáveis. Uma conta pessoal informa apenas o saldo restante; os três pools de créditos (diário / mensal / de longo prazo) vêm do endpoint de carteiras."
-      }
-      ]
-    },
-    "qwenwork-intl": {
-      "capabilities": { "claims": { "status": "not_applicable" } },
-      "notes": [
-      {
-        "zh-CN": "国际版与国内版同一套登录方式（官方设备授权页）。对话、余额与模型目录走 gateway.qwenwork.ai，其余说明同国内版。",
-        "zh-Hant": "國際版與國內版同一套登入方式（官方裝置授權頁）。對話、餘額與模型目錄走 gateway.qwenwork.ai，其餘說明同國內版。",
-        "en": "The international edition signs in the same way as the China edition (the official device-authorization page). Chat, usage and the model catalog go through gateway.qwenwork.ai; the rest matches the China edition.",
-        "ja": "国際版も中国版と同じログイン方法（公式のデバイス認可ページ）です。会話・残高・モデル一覧は gateway.qwenwork.ai を使用し、その他は中国版と同じです。",
-        "ko": "국제판도 중국판과 같은 로그인 방식(공식 기기 인가 페이지)을 사용합니다. 대화, 잔액, 모델 목록은 gateway.qwenwork.ai를 사용하며 나머지는 중국판과 같습니다.",
-        "pt-BR": "A edição internacional entra da mesma forma que a edição da China (a página oficial de autorização de dispositivo). Chat, saldo e catálogo de modelos passam por gateway.qwenwork.ai; o restante é igual à edição da China."
       }
       ]
     },

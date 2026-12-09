@@ -99,8 +99,14 @@ pub static QODER_CN: QoderProvider = QoderProvider { site: Site::QoderCn };
 pub static QODER_INTL: QoderProvider = QoderProvider { site: Site::QoderIntl };
 /// 千问办公国内版实例（`qwenwork`）
 pub static QWENWORK_CN: QoderProvider = QoderProvider { site: Site::QwenworkCn };
-/// 千问办公国际版实例（`qwenwork-intl`）
-pub static QWENWORK_INTL: QoderProvider = QoderProvider { site: Site::QwenworkIntl };
+// 千问办公国际版实例（`qwenwork-intl`）已于 2026-12-09 按用户要求下线，
+// 不在 `providers::list()` 里注册，`pack.json` 条目也已移除。
+// 要恢复就在这里加回来：
+//   pub static QWENWORK_INTL: QoderProvider = QoderProvider { site: Site::QwenworkIntl };
+// 并在 `providers/mod.rs` 的 `qwenwork` 分支里 push、在 `pack.json` 补条目、
+// 在 `quota.rs` 的 `"qwenwork" | "qwenwork-intl"` 分支里认回这个 id。
+// ⚠️ `Site::QwenworkIntl` 枚举变体**必须留着**：`provider_id()` 是落盘契约，
+// 存量账号记录里可能还有 `qwenwork-intl`，删掉会让它们读不出站点。
 
 /// Qoder / 千问办公提供商：**按站点参数化**（与 ZCode / Accio / ModelScope 同款）。
 ///
