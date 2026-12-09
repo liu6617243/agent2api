@@ -59,6 +59,7 @@ pub mod balance;
 pub mod callback_server;
 pub mod catalog;
 pub mod checkin;
+pub mod checkin_card;
 pub mod credentials;
 pub mod login;
 pub mod models;
@@ -1067,40 +1068,65 @@ async fn from_payload(
 
 /// 把 `{success, msg, reward_points, promotionReward}` 翻成协议档位。
 fn checkin_report_of(claim: &Value) -> proto::CheckinReport {
-    let success = claim
-        .get("success")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let message = claim
         .get("msg")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_string);
-    let credit = claim
-        .get("rewardPoints")
-        .or_else(|| claim.get("reward_points"))
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0)
-        .map(|value| format!("{value} 积分"));
+    // 连签天数：`checkin.rs::merge` 从卡片或旧链路的 `continuous_days` 里取，
+    // 卡片接口不可用的地区也能拿到。`0` 与缺失都当作「没读到」。
+    let streak = claim
+        .get("streak")
+        .and_then(Value::as_u64)
+        .and_then(|days| u32::try_from(days).ok())
+        .filter(|days| *days > 0);
+
+    // ── 结构化 outcome 优先，文案兜底 ──────────────────────────
+    // `checkin.rs::merge` 产出的 `outcome` 已经做过六档归一（`pending` →
+    // `inactive`、`DayNotTurned` → `inactive` 并带 `retryAt`），直接映射即可。
+    // 下面的文案分支只服务两种情况：没有 `outcome` 的旧返回体，以及将来
+    // 别的链路复用这个函数。
     let text = message.clone().unwrap_or_default();
     let already = claim
         .get("alreadyCompleted")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let outcome = if success {
-        proto::CheckinOutcome::Claimed
-    } else if already || text.contains("已签") || text.contains("已领") {
-        proto::CheckinOutcome::Done
-    } else if text.contains("没有可") || text.contains("活动未") {
-        proto::CheckinOutcome::Inactive
-    } else {
-        proto::CheckinOutcome::Failed
+    let success = claim
+        .get("success")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let outcome = match claim.get("outcome").and_then(Value::as_str) {
+        Some("claimed") => proto::CheckinOutcome::Claimed,
+        Some("done") => proto::CheckinOutcome::Done,
+        Some("ineligible") => proto::CheckinOutcome::Ineligible,
+        Some("inactive") => proto::CheckinOutcome::Inactive,
+        Some("captcha") => proto::CheckinOutcome::Captcha,
+        Some("failed") => proto::CheckinOutcome::Failed,
+        _ if success => proto::CheckinOutcome::Claimed,
+        _ if already || text.contains("已签") || text.contains("已领") => {
+            proto::CheckinOutcome::Done
+        }
+        _ if text.contains("没有可") || text.contains("活动未") => proto::CheckinOutcome::Inactive,
+        _ => proto::CheckinOutcome::Failed,
+    };
+    // 只在「整体成功」时向界面展示积分。`rewardPoints` 在「一条领到一条失败」
+    // 时仍是非零（台账需要真实值），但那一刻 `outcome` 是 `Failed` ——
+    // 界面显示「签到失败（400 积分）」会让人以为矛盾，所以这里压掉。
+    // 真实明细在 `claim["card"]` / `claim["task"]` 里，需要精确值时读那里。
+    let credit = match outcome {
+        proto::CheckinOutcome::Claimed | proto::CheckinOutcome::Done => claim
+            .get("rewardPoints")
+            .or_else(|| claim.get("reward_points"))
+            .and_then(Value::as_i64)
+            .filter(|value| *value > 0)
+            .map(|value| format!("{value} 积分")),
+        _ => None,
     };
     proto::CheckinReport {
         outcome,
         credit,
-        streak: None,
+        streak,
         message,
     }
 }
