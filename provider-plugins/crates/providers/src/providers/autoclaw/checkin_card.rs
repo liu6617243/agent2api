@@ -454,6 +454,11 @@ fn parse_card(payload: &Value, today: &str) -> Result<CardRead, GatewayError> {
 
 /// 读一次卡。网络/格式问题**降级成 `CardRead::Failed`**（不抛错），
 /// 只有 401/403 才上抛 —— 那两种换多少种读法都没用，必须让用户重新登录。
+///
+/// **404 单独处理成 `Hidden`**：某些地区（或上游还没放量的账号）根本没有
+/// 这个路由，nginx 会回 404 HTML。若按 `Failed` 走，合并时会以「更差状态」
+/// 压过旧链路的成功，用户看到「签到失败」而实际每日积分已经领到了 ——
+/// 一条不存在的链路不该拖累一条存在的。
 async fn fetch_card(
     credentials: &AutoClawCredentials,
     today: &str,
@@ -461,6 +466,7 @@ async fn fetch_card(
     let payload = match userapi_get(credentials, CARD_PATH, "读取连续签到卡片").await {
         Ok(payload) => payload,
         Err(error) if is_fatal(&error) => return Err(error),
+        Err(error) if error.status_code == 404 => return Ok(CardRead::Hidden),
         Err(error) => {
             return Ok(CardRead::Failed(format!(
                 "连续签到卡片无响应（{}）",
