@@ -299,6 +299,34 @@ pub async fn checkin_for(
                     .checkin_claim_with_options(store, &id, manual)
                     .await
                     .map_err(|error| error.message);
+                // 插件报的连签天数落账号记录。签到中心（`api/checkin_center.rs`）
+                // 读的是 `account["streakDays"]`，只有 `mark_streak_days` 会写它
+                // —— 不在这里落，插件返回的 `streak` 到不了界面，永远显示 0。
+                //
+                // 只认 `> 0`：与下面 WorkBuddy 的 `attach_growth` 同一判据。
+                // 刚上报后的 0 可能是「尚未结算」的旧读数，覆盖会把已有连签抹掉。
+                //
+                // 排除 WorkBuddy 国内版：它的连签有更权威的来源（`growth.daily`
+                // 的 `streakDays`），由下面的 `attach_growth` 落盘；这里抢先写一份
+                // 会让同一个数字有两个出处，日后对不上时不知道该信谁。
+                //
+                // 为什么放在 `claim_result` 之前：那个函数按值消费 `claim`。
+                if provider_id != crate::server::core::providers::DEFAULT_PROVIDER_ID {
+                    if let Ok(value) = &claim {
+                        if let Some(days) = value
+                            .get("streak")
+                            .and_then(Value::as_i64)
+                            .filter(|days| *days > 0)
+                        {
+                            if !store.mark_streak_days(&id, days) {
+                                logging::verbose(
+                                    "[Accounts]",
+                                    &format!("账号 {id} 的连签天数未能落盘"),
+                                );
+                            }
+                        }
+                    }
+                }
                 let mut row = claim_result(id.clone(), name, &display, true, claim);
                 if provider_id == crate::server::core::providers::DEFAULT_PROVIDER_ID {
                     if let Some(entry) = store.get_session_by_id(&id) {
