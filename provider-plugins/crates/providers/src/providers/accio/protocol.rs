@@ -144,6 +144,25 @@ pub fn resolve_effort(level: &str, efforts: &[String]) -> Option<String> {
         .or_else(|| efforts.first().cloned())
 }
 
+/// 请求侧的思考签名。
+///
+/// 四种来源都认：`extra_content.google.thought_signature` 是本网关自己下发时
+/// 用的位置（Gemini 官方 OpenAI 兼容层同款），其余三种是直连客户端与历史形态。
+/// 只接受非空字符串且不超过 64 KB —— 超长只可能是别的东西被塞进来。
+fn thought_signature(value: &Value) -> Option<&str> {
+    [
+        "/extra_content/google/thought_signature",
+        "/thought_signature",
+        "/thoughtSignature",
+        "/signature",
+    ]
+    .iter()
+    .find_map(|pointer| value.pointer(pointer))
+    .and_then(Value::as_str)
+    .map(str::trim)
+    .filter(|text| !text.is_empty() && text.len() <= 64 * 1024)
+}
+
 /// 一个 OpenAI content（字符串或分块数组）→ ADK parts。
 fn content_to_parts(content: &Value, parts: &mut Vec<Value>) {
     match content {
@@ -158,7 +177,27 @@ fn content_to_parts(content: &Value, parts: &mut Vec<Value>) {
                     Some("text") | Some("input_text") | Some("output_text") => {
                         if let Some(text) = item.get("text").and_then(Value::as_str) {
                             if !text.is_empty() {
-                                parts.push(json!({ "text": text }));
+                                let mut part = json!({ "text": text });
+                                if item.get("thought").and_then(Value::as_bool) == Some(true) {
+                                    part["thought"] = json!(true);
+                                }
+                                // 思考签名是 part 的属性，必须随正文一起带回
+                                if let Some(signature) = thought_signature(item) {
+                                    part["thought_signature"] = json!(signature);
+                                }
+                                parts.push(part);
+                            }
+                        }
+                    }
+                    // Anthropic / Gemini 兼容层的思考块形态：`{type:"thinking", thinking:"…"}`
+                    Some("thinking") => {
+                        if let Some(text) = item.get("thinking").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                let mut part = json!({ "text": text, "thought": true });
+                                if let Some(signature) = thought_signature(item) {
+                                    part["thought_signature"] = json!(signature);
+                                }
+                                parts.push(part);
                             }
                         }
                     }
@@ -216,11 +255,17 @@ fn assistant_tool_calls_parts(tool_calls: &Value) -> Vec<Value> {
             let function = call.get("function").cloned().unwrap_or(Value::Null);
             let name = function.get("name").and_then(Value::as_str).unwrap_or("").to_string();
             let args = function.get("arguments").and_then(Value::as_str).unwrap_or("{}");
-            json!({ "function_call": {
+            let mut part = json!({ "function_call": {
                 "id": id,
                 "name": name,
                 "args_json": args,
-            }})
+            }});
+            // 签名是 part 的属性（与 function_call 平级，不是它内部的字段）。
+            // 丢了它，Gemini 系的第二轮工具调用会被上游直接拒收。
+            if let Some(signature) = thought_signature(call) {
+                part["thought_signature"] = json!(signature);
+            }
+            part
         })
         .collect()
 }

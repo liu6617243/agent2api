@@ -6,6 +6,11 @@ use super::{captcha, claim_verification, plan, OFFICIAL_PROMPT_NOTE};
 
 pub(super) fn machine_action(action: &str, payload: &Value) -> Option<Result<Value, String>> {
     let outcome = match action {
+        // 告诉界面「本网关的领取验证已按账号/地区隔离」。新版面板看到它就带上
+        // accountId + provider 一起 poll；老面板不查这个动作，行为不变。
+        "claim.verification.capabilities" => {
+            return Some(Ok(json!({ "accountScoped": true, "schema": 1 })))
+        }
         "claim.verification.poll" => return Some(claim_verification::poll(payload)),
         "claim.verification.complete" => return Some(claim_verification::complete(payload)),
         "captcha.stats" => captcha::stats(),

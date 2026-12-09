@@ -41,7 +41,18 @@ pub enum Part {
     /// 思考（`thought: true` 的文本 part）
     Thought(String),
     /// 工具调用（参数是字符串，可能分片）
-    FunctionCall { id: String, name: String, args: String },
+    FunctionCall {
+        id: String,
+        name: String,
+        args: String,
+        /// Gemini 系的思考签名（part 上的 `thoughtSignature`）。
+        ///
+        /// 上游要求**多轮工具调用原样带回**，否则第二轮回 400（签名与那次
+        /// 思考/工具调用绑定）。OpenAI 协议没有对应字段，只能落在
+        /// `tool_calls[].extra_content.google.thought_signature` —— 与 Gemini
+        /// 官方 OpenAI 兼容层同一位置（见 `chat.rs` 的下发与 `protocol.rs` 的回传）。
+        signature: Option<String>,
+    },
     /// 其它（内联数据、函数结果回显等）：转发热路径不消费
     Other,
 }
@@ -57,6 +68,11 @@ pub struct Frame {
     pub usage: Option<Value>,
     pub error_code: String,
     pub error_message: String,
+    /// 本帧里出现、但还没归属任何工具调用的签名（落在正文 / 思考 part 上）。
+    ///
+    /// 上游的签名是**顺序绑定**的：签名 part 之后的下一条 `functionCall` 才是
+    /// 它的主人。帧内先攒在这里，帧尾还有剩余就交给 `Translator` 留到下一帧。
+    pub signature: Option<String>,
 }
 
 impl Frame {
@@ -106,6 +122,22 @@ fn bool_field(value: &Value, camel: &str, snake: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 思考签名的长度上限。上游一个签名是几 KB 的 base64，超过这个数只可能是
+/// 上游给了别的东西（或污染），按「没有签名」处理比透传一个巨型字符串安全。
+const SIGNATURE_MAX: usize = 64 * 1024;
+
+/// part 上的思考签名。
+///
+/// 只读 `thoughtSignature` / `thought_signature` 两种写法，**只认非空字符串**：
+/// 上游在不需要签名的模型上会省略这个键，也可能给 `null`。
+fn part_signature(part: &Value) -> Option<String> {
+    field(part, "thoughtSignature", "thought_signature")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && text.len() <= SIGNATURE_MAX)
+        .map(str::to_string)
+}
+
 /// 单个 part → `Part`
 fn parse_part(part: &Value) -> Part {
     let thought = part.get("thought").and_then(Value::as_bool).unwrap_or(false);
@@ -125,7 +157,7 @@ fn parse_part(part: &Value) -> Part {
         } else {
             String::new()
         };
-        return Part::FunctionCall { id, name, args };
+        return Part::FunctionCall { id, name, args, signature: part_signature(part) };
     }
     if let Some(text) = part.get("text").and_then(Value::as_str) {
         if thought {
@@ -193,7 +225,20 @@ pub fn parse_frame(data: &str) -> Option<Frame> {
     if let Some(content) = object.get("content") {
         if let Some(parts) = content.get("parts").and_then(Value::as_array) {
             for part in parts {
-                frame.parts.push(parse_part(part));
+                let mut parsed = parse_part(part);
+                if let Part::FunctionCall { signature, .. } = &mut parsed {
+                    if signature.is_some() {
+                        // 该 part 自带签名 —— 攒着的那条已经被上一条调用用掉了，
+                        // 清掉以免误配给下一条
+                        frame.signature = None;
+                    } else if let Some(pending) = frame.signature.take() {
+                        *signature = Some(pending);
+                    }
+                } else if let Some(signature) = part_signature(part) {
+                    // 正文 / 思考 / 其它 part 上的签名：攒给下一条工具调用
+                    frame.signature = Some(signature);
+                }
+                frame.parts.push(parsed);
             }
         }
     }
@@ -332,7 +377,15 @@ impl FrameStream {
 pub enum Delta {
     Content(String),
     Reasoning(String),
-    ToolCall { index: i64, id: Option<String>, name: Option<String>, arguments: Option<String> },
+    ToolCall {
+        index: i64,
+        id: Option<String>,
+        name: Option<String>,
+        arguments: Option<String>,
+        /// 思考签名：只在首次声明那一帧带出（与 id / name 同一时机），
+        /// 后续分片帧不重复发。
+        signature: Option<String>,
+    },
 }
 
 /// 累积中的工具调用
@@ -341,6 +394,8 @@ struct ToolAccum {
     id: String,
     name: String,
     args: String,
+    /// 这次工具调用绑定的思考签名（可能为 None：非 Gemini 模型不给）
+    signature: Option<String>,
     /// 已经下发过 id/name（OpenAI 的下发规则是首帧带 id 与 name，之后只带参数）
     announced: bool,
 }
@@ -361,6 +416,8 @@ pub struct Translator {
     reasoning: String,
     /// 收到过任何工具调用（决定收尾的 finish_reason 是 tool_calls 还是 stop）
     saw_tool_call: bool,
+    /// 上一帧遗留、尚未归属工具调用的签名（见 `Frame::signature`）
+    pending_signature: Option<String>,
 }
 
 impl Translator {
@@ -376,6 +433,7 @@ impl Translator {
             content: String::new(),
             reasoning: String::new(),
             saw_tool_call: false,
+            pending_signature: None,
         }
     }
 
@@ -409,13 +467,22 @@ impl Translator {
                         out.push(Delta::Reasoning(text.clone()));
                     }
                 }
-                Part::FunctionCall { id, name, args } => {
-                    let index = self.accumulate_call(id, name, args);
+                Part::FunctionCall { id, name, args, signature } => {
+                    // part 自带的优先；没有就取上一帧遗留的那条（签名绑定跨帧不丢）
+                    let signature = signature.clone().or_else(|| self.pending_signature.take());
+                    let index = self.accumulate_call(id, name, args, signature.as_deref());
                     // 先取快照再改标记：借用与可变借用分开，避免交叉持有
-                    let (announce, call_id, call_name, call_args) = match self.tool_state.get(index as usize) {
-                        Some(entry) => (!entry.announced, entry.id.clone(), entry.name.clone(), entry.args.clone()),
-                        None => (false, String::new(), String::new(), String::new()),
-                    };
+                    let (announce, call_id, call_name, call_args, call_signature) =
+                        match self.tool_state.get(index as usize) {
+                            Some(entry) => (
+                                !entry.announced,
+                                entry.id.clone(),
+                                entry.name.clone(),
+                                entry.args.clone(),
+                                entry.signature.clone(),
+                            ),
+                            None => (false, String::new(), String::new(), String::new(), None),
+                        };
                     if announce && call_name.trim().is_empty() {
                         continue;
                     }
@@ -430,11 +497,17 @@ impl Translator {
                             id: announce.then(|| call_id.clone()).filter(|value| !value.is_empty()),
                             name: announce.then(|| call_name.clone()).filter(|value| !value.is_empty()),
                             arguments: Some(if announce { call_args } else { args.clone() }),
+                            // 签名与 id/name 同帧带出：客户端要拿它随这次工具调用一起回传
+                            signature: if announce { call_signature } else { None },
                         });
                     }
                 }
                 Part::Other => {}
             }
+        }
+        // 帧尾还有没归属的签名 → 留给下一帧的第一条工具调用
+        if let Some(signature) = &frame.signature {
+            self.pending_signature = Some(signature.clone());
         }
         out
     }
@@ -446,7 +519,7 @@ impl Translator {
     /// 多个 part 各带一段）。但也可能一次给全（多个同名调用的完整 JSON）。
     /// 判据：**已有内容仍是合法 JSON 且新来的也是完整 JSON → 那是新调用**；
     /// 否则按续写拼上去。这样两种形态都能正确聚合（详见模块头要点 2）。
-    fn accumulate_call(&mut self, id: &str, name: &str, args: &str) -> i64 {
+    fn accumulate_call(&mut self, id: &str, name: &str, args: &str, signature: Option<&str>) -> i64 {
         let can_extend = self.tool_state.last().is_some_and(|entry| {
             if !id.is_empty() && !entry.id.is_empty() && id != entry.id {
                 return false;
@@ -467,6 +540,12 @@ impl Translator {
                 if entry.name.is_empty() && !name.is_empty() {
                     entry.name = name.to_string();
                 }
+                // 签名可能落在首片，也可能落在后续分片上：只补不覆盖
+                if entry.signature.is_none() {
+                    if let Some(signature) = signature {
+                        entry.signature = Some(signature.to_string());
+                    }
+                }
                 entry.args.push_str(args);
                 return (self.tool_state.len() - 1) as i64;
             }
@@ -475,6 +554,7 @@ impl Translator {
             id: id.to_string(),
             name: name.to_string(),
             args: args.to_string(),
+            signature: signature.map(str::to_string),
             announced: false,
         });
         (self.tool_state.len() - 1) as i64
@@ -517,12 +597,17 @@ impl Translator {
             .filter(|(_, entry)| !entry.name.is_empty())
             .map(|(index, entry)| {
                 let arguments = if entry.args.is_empty() { "{}".to_string() } else { entry.args.clone() };
-                json!({
+                let mut call = json!({
                     "index": index,
                     "id": if entry.id.is_empty() { format!("call_{index}") } else { entry.id.clone() },
                     "type": "function",
                     "function": { "name": entry.name, "arguments": arguments },
-                })
+                });
+                // 非流式也必须带签名，否则客户端回传时拿不到、第二轮上游拒收
+                if let Some(signature) = &entry.signature {
+                    call["extra_content"] = json!({ "google": { "thought_signature": signature } });
+                }
+                call
             })
             .collect()
     }

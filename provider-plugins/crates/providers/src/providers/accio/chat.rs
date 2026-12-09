@@ -298,7 +298,7 @@ fn frames_for_deltas(translator: &mut Translator, deltas: &[Delta]) -> Option<St
         let payload = match delta {
             Delta::Content(text) => json!({ "content": text }),
             Delta::Reasoning(text) => json!({ "reasoning_content": text }),
-            Delta::ToolCall { index, id, name, arguments } => {
+            Delta::ToolCall { index, id, name, arguments, signature } => {
                 let mut function = serde_json::Map::new();
                 if let Some(name) = name {
                     function.insert("name".to_string(), Value::String(name.clone()));
@@ -311,6 +311,13 @@ fn frames_for_deltas(translator: &mut Translator, deltas: &[Delta]) -> Option<St
                 if let Some(id) = id {
                     call.insert("id".to_string(), Value::String(id.clone()));
                     call.insert("type".to_string(), Value::String("function".to_string()));
+                }
+                // 思考签名放 Gemini 官方 OpenAI 兼容层同一个位置：
+                // 客户端把这一整条 tool_call 回传时，`protocol.rs` 从这里取回。
+                if let Some(signature) = signature {
+                    call.insert("extra_content".to_string(), json!({
+                        "google": { "thought_signature": signature },
+                    }));
                 }
                 call.insert("function".to_string(), Value::Object(function));
                 json!({ "tool_calls": [Value::Object(call)] })
@@ -389,7 +396,9 @@ pub(super) async fn prefetch_stream_head(
         if !frame.parts.is_empty() {
             tool_bytes = frame.parts.iter().fold(tool_bytes, |size, part| {
                 match part {
-                    stream::Part::FunctionCall { id, name, args } => size.saturating_add(id.len() + name.len() + args.len()),
+                    stream::Part::FunctionCall { id, name, args, .. } => {
+                        size.saturating_add(id.len() + name.len() + args.len())
+                    }
                     _ => size,
                 }
             });

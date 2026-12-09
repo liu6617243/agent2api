@@ -21,6 +21,11 @@ const POLL_MS: u64 = 5_000;
 struct Client {
     seen_at: Instant,
     ready: bool,
+    /// 这个验证界面自报属于哪个 provider（国内版 / 国际版）。
+    /// 空串 = 老界面没报，按「不限定」处理（向后兼容）。
+    provider: String,
+    /// 自报的账号 id。空串 = 不限定。
+    account: String,
 }
 
 struct Request {
@@ -103,7 +108,17 @@ async fn request(
     {
         let mut broker = broker().lock().map_err(|_| "领取验证服务暂不可用")?;
         prune(&mut broker);
-        if !broker.clients.values().any(|client| client.ready) {
+        // 只认**同 provider 同账号**的界面，或老界面（account 为空 = 不限定）。
+        //
+        // 国内版与国际版是两个 provider id，共用本进程的 broker。此前这里只判
+        // `ready`，结果国际版的验证任务会被推到打开的国内版面板上：面板按自己
+        // 的 region 跑 SDK，验证码对不上，用户看到的是「验证失败」而不是
+        // 「请打开对应版本的界面」。
+        if !broker.clients.values().any(|client| {
+            client.ready
+                && (client.account.is_empty()
+                    || client.account == account && client.provider == region.provider_id())
+        }) {
             return Err("没有可用的验证界面，请打开管理面板后重新领取；若界面正忙，请先完成当前验证".to_string());
         }
         if broker.requests.len() >= MAX_PENDING {
@@ -132,23 +147,50 @@ async fn request(
 /// 心跳与领取任务同一个短请求，不查询上游、不读取账号凭证。
 pub(super) fn poll(payload: &Value) -> Result<Value, String> {
     let client_id = text(payload, "clientId");
-    if client_id.is_empty() || client_id.len() > 128 {
+    if client_id.is_empty() || client_id.len() > 128 || client_id.chars().any(char::is_control) {
         return Err("验证界面标识不完整".to_string());
     }
+    // 界面自报 scope：accountId + provider 一起报或一起不报。只报一半无法判断
+    // 它到底在替哪个账号验证，直接拒掉比猜安全。
+    let account = text(payload, "accountId");
+    let provider = text(payload, "provider");
+    if account.len() > 512
+        || account.chars().any(char::is_control)
+        || !account.is_empty() && Region::from_provider_id(provider).is_none()
+        || account.is_empty() && !provider.is_empty()
+    {
+        return Err("领取验证账号或提供商无效".to_string());
+    }
+    // 任务与界面的 scope 匹配：界面不报账号（老面板）= 不限定，任何任务都能接。
+    let matches_scope = |request: &Request| {
+        account.is_empty() || request.account == account && request.provider == provider
+    };
     let ready = payload.get("ready").and_then(Value::as_bool) == Some(true);
     let mut broker = broker().lock().map_err(|_| "领取验证服务暂不可用")?;
     prune(&mut broker);
     if !broker.clients.contains_key(client_id) && broker.clients.len() >= MAX_CLIENTS {
         return Err("连接的验证界面过多，请关闭多余面板".to_string());
     }
-    broker.clients.insert(client_id.to_string(), Client { seen_at: Instant::now(), ready });
-    let owned = broker.requests.iter().find_map(|(id, request)| {
-        (request.client_id.as_deref() == Some(client_id)).then(|| id.clone())
+    broker.clients.insert(client_id.to_string(), Client {
+        seen_at: Instant::now(),
+        ready,
+        provider: provider.to_string(),
+        account: account.to_string(),
     });
-    let active = owned.is_some();
-    let selected = owned.or_else(|| ready.then(|| {
-        broker.requests.iter().find_map(|(id, request)| request.client_id.is_none().then(|| id.clone()))
-    }).flatten());
+    // 已归属本界面的任务：scope 不符时**不能**继续交给它（那是别的账号/版本的任务）
+    let owned = broker.requests.iter().find_map(|(id, request)| {
+        (request.client_id.as_deref() == Some(client_id))
+            .then(|| (id.clone(), matches_scope(request)))
+    });
+    let selected = match owned {
+        Some((id, true)) => Some(id),
+        Some((_, false)) => None,
+        None if ready => broker.requests.iter().find_map(|(id, request)| {
+            (request.client_id.is_none() && matches_scope(request)).then(|| id.clone())
+        }),
+        None => None,
+    };
+    let active = selected.is_some();
     let mut task = Value::Null;
     if let Some(id) = selected {
         if let Some(request) = broker.requests.get_mut(&id) {
@@ -184,13 +226,15 @@ pub(super) fn complete(payload: &Value) -> Result<Value, String> {
     if request.client_id.as_deref() != Some(text(payload, "clientId"))
         || request.account != text(payload, "accountId")
         || request.plan_id != text(payload, "planId")
+        // provider 只有回传时才比对（老面板不回传，不能因此判不匹配）
+        || !text(payload, "provider").is_empty() && request.provider != text(payload, "provider")
     {
         return Err("验证结果与领取任务不匹配".to_string());
     }
     let result = match text(payload, "status") {
         "verified" => {
             let param = text(payload, "param");
-            if param.is_empty() || param.len() > 16_384 || param.contains(['\r', '\n']) {
+            if param.is_empty() || param.len() > 16_384 || param.contains(['\r', '\n', '\0']) {
                 return Err("领取验证凭据不完整".to_string());
             }
             Ok(Verification { param: param.to_string(), region: request.config.region.clone() })
