@@ -765,8 +765,19 @@ async function runBatchTest(targets: ProxyPoolItem[], summaryKey: 'batch' | 'all
     toast(t('当前环境不支持代理测试（桥接方法缺失）'), 'err')
     return
   }
-  if (state.batchBusy || state.testing) return
-  if (!targets.length) return
+  if (state.batchBusy || state.testing) {
+    /* 静默 return 是「点了没反应」最典型的来源：上一轮还在跑时再点一次，界面
+       什么都不说，用户会以为按钮坏了（2026-12-09 排查「测速后仍显示未检测」
+       时就撞在这类无反馈分支上）。 */
+    toast(t('正在测试中，等这一轮跑完再点'), 'err')
+    return
+  }
+  if (!targets.length) {
+    /* 同理：一键测速只测**当前筛选出的条目**，筛选到空集时（比如搜索框里还
+       留着上一次的关键字）原来直接 return，看上去就是「一键测速不生效」。 */
+    toast(t('当前筛选条件下没有可测试的节点'), 'err')
+    return
+  }
   const total = targets.length
   patch({ batchBusy: true, batchProgress: { done: 0, total }, batchKind: 'test' })
   let done = 0

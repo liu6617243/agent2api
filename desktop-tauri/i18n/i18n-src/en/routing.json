@@ -1415,6 +1415,7 @@
   "（不补位）": " (no refill)",
   "先烧 7 天内到期的积分（越早到期越先用）；没有临期的先摊在测不出有效期的账号上，最后才用 7 天以外到期的。": "Burn credits expiring within 7 days first (soonest expiry first). With no near-term credits, spread load over accounts whose expiry cannot be measured; only then use credits expiring beyond 7 days.",
   "积分到期优先": "Credit expiry first",
-  "未绑定账号": "No accounts bound",
-  "本成员已参与，但没有绑定任何账号，请求不会路由到它": "This member is enabled but has no accounts bound, so no request will be routed to it"
+  "自动使用 {total} 个可用账号（未单独挑选）": "Using all {total} available accounts automatically (not hand-picked)",
+  "当前自动使用该提供商全部可用账号，以后新增的账号会自动纳入。取消勾选任意一个即转为手动名单。": "Currently using every available account from this provider automatically. Accounts you add later are included automatically. Unchecking any account switches this member to a manual list.",
+  "只影响这个路由成员，不改变账号启用状态，也不影响其他模型。手动名单下新增账号需手动加入。": "Only affects this member, not account enablement or other models. With a manual list, new accounts must be added by hand."
 }

@@ -38,16 +38,30 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     () => new Map(available.map(account => [account.id, account])),
     [available],
   )
-  const memberAccountSet = React.useMemo(() => new Set(member.accounts), [member.accounts])
+  /* ── 「没勾过账号」= 自动使用该家全部可用账号（2026-12-09 修）──────────
+     选路侧（`routing_groups.rs::auto_member_accounts`）早就这么做了：
+     `accounts` 为空时回退到该提供商下全部启用且有凭证的账号。界面必须同口径，
+     否则又会出现「后端明明在用它、界面却说它没账号」的自相矛盾 —— 上一版
+     就是在这里标了个「未绑定账号」徽标，把「0 参与」当成事实展示出来。
+     空数组只表示「还没挑过」，不表示「一个都不要」。 */
+  const autoAccounts = React.useMemo(
+    () => member.accounts.length ? [] : available.filter(account => account.enabled !== false && account.hasCredentials !== false).map(account => account.id),
+    [member.accounts.length, available],
+  )
+  const effectiveAccounts = React.useMemo(
+    () => member.accounts.length ? member.accounts : autoAccounts,
+    [member.accounts, autoAccounts],
+  )
+  const memberAccountSet = React.useMemo(() => new Set(effectiveAccounts), [effectiveAccounts])
   const runningAccounts = activity.members[member.id] || {}
   const orderMode: RouteAccountOrderMode = member.accountOrderMode === 'manual' ? 'manual' : 'followGroup'
   const followGroup = orderMode === 'followGroup'
   const liveOrder = followGroup ? sorting?.accountOrder?.[member.provider] : undefined
   const joinedOrder = React.useMemo(() => {
-    if (!liveOrder?.length) return member.accounts
+    if (!liveOrder?.length) return effectiveAccounts
     const rank = new Map(liveOrder.map((id, i) => [id, i]))
-    return [...member.accounts].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
-  }, [liveOrder, member.accounts])
+    return [...effectiveAccounts].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
+  }, [liveOrder, effectiveAccounts])
   const joinedRank = React.useMemo(() => new Map(joinedOrder.map((id, idx) => [id, idx])), [joinedOrder])
   const order = React.useMemo(
     () => [...new Set([...joinedOrder, ...(liveOrder || []), ...available.map(account => account.id), ...Object.keys(runningAccounts)])],
@@ -69,16 +83,10 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
       <RoutingProviderMark id={member.provider} label={label} />
       <CollapsibleTrigger className='routing-provider-toggle'><span className='routing-provider-name'><b title={name}>{name}</b>
         <small title={`${label} · ${member.model}`}>{label} · {member.model}</small></span><RouteIcon name='chevronDown' size={13} /></CollapsibleTrigger>
-      {/* ── 「已参与但没有账号」必须在折叠态就看得见（2026-12-09 修）──────
-          账号数摘要在 `CollapsibleContent` 里，折叠时整块不渲染。于是这种成员
-          在列表里和正常成员长得一模一样：蓝开关亮着、顺位编号有、消耗顺序有，
-          唯独没有账号——而选路侧 `project_with_vision` 正是按账号为空把它判成
-          `excluded`，永不出现在候选里。用户看不到任何异常。
-          这里把这条状态提到 header，折叠也可见。 */}
-      {member.included && member.accounts.length === 0
-        ? <small className='routing-member-hint' title={t('本成员已参与，但没有绑定任何账号，请求不会路由到它')}>
-            {t('未绑定账号')}</small>
-        : null}
+      {/* 「没勾账号」不再是异常状态 —— 它与选路侧同口径地自动使用全部可用
+          账号，所以这里不再挂「未绑定账号」徽标（上一版挂过，等于把「0 参与」
+          当成事实展示，掩盖了真正的选路 bug）。真要提示的是「该家一个可用账号
+          都没有」，那种成员本来就落在「还没有账号」折叠区里。 */}
       <Switch checked={member.included} disabled={locked} onCheckedChange={onJoin} aria-label={t('{model} 参与本路由', { model: name })}
         title={member.included ? t('移出本路由') : t('加入路由')} />
       <Button variant='ghost' size='icon-sm' className='routing-settings-button' disabled={locked}
@@ -92,7 +100,11 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     <RoutingConsumptionOrder provider={member.provider} sorting={sorting} independent disabled={locked}
       orderMode={orderMode} onOrderModeChange={onOrderMode} onSettings={onSort} />
     <CollapsibleContent className='routing-config-accounts'>
-      <div className='routing-member-summary'><span>{t('{selected} / {total} 个账号参与', { selected: member.accounts.length, total: available.length })}</span>
+      {/* 摘要要与选路侧同源：`member.accounts` 为空时实际参与的是全部可用账号，
+          报 0 会让用户以为这个成员被排除了（2026-12-09 修）。 */}
+      <div className='routing-member-summary'><span>{member.accounts.length
+        ? t('{selected} / {total} 个账号参与', { selected: effectiveAccounts.length, total: available.length })
+        : t('自动使用 {total} 个可用账号（未单独挑选）', { total: effectiveAccounts.length })}</span>
         <Button variant='link' size='sm' disabled={locked} onClick={onAccounts}>{t('选择账号')}</Button></div>
       {open ? [true, false].map(joined => {
         const bucket = joined ? 'joined' : 'excluded'

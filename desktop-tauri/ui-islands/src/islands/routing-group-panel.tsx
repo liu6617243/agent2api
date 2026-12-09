@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Empty, Label, SearchInput, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import type { AccountRecord, AccountSorting } from './accounts-shared'
-import { displayNameOf, providerOf } from './accounts-domain'
+import { displayNameOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
 import { RoutingGroupDialog, RoutingMemberAccounts, RoutingMemberDialog } from './routing-group-dialogs'
 import { groupDirty, type RouteGroupEditor } from './routing-group-state'
@@ -102,21 +102,25 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     index={active.indexOf(member)} first={orderingPeers(member.id)[0]?.id === member.id} last={orderingPeers(member.id).at(-1)?.id === member.id}
     open={isOpen(member.id)} locked={locked} query={query} drag={drag} activity={activity}
     onOpen={open => setOpened(current => ({ ...current, [member.id]: open }))} onJoin={on => editMember(member.id, next => {
+      /* 只写 `included`，**不再顺手补 `accounts`**（2026-12-09 修）。
+         上一版在这里把该家账号全塞进去，理由是「空账号会让成员被排除」。
+         可真正的修法在选路侧：`accounts` 为空已经回退到该家全部可用账号
+         （`routing_groups.rs::auto_member_accounts`）。在这里补号反而是错的 ——
+         它把「还没挑过」悄悄变成「挑了这一堆」，用户之后新增的账号不会被纳入，
+         而空数组语义下本来会自动纳入。 */
       next.included = on
-      // ── 打开「参与本路由」时补上账号（2026-12-09 修）─────────────────
-      // 这个开关此前只写 `included`，不碰 `accounts`。于是「添加模型 → 打开
-      // 开关」建出来的成员是 `included:true` + `accounts:[]`：界面显示蓝开关、
-      // 排序正常，看起来一切就绪，但选路侧 `project_with_vision` 会按
-      // 「该成员没有参与账号」把它判成 `excluded`，整条成员永不进候选。
-      // 界面唯一能看出端倪的「0 / 1 个账号参与」还被折叠区藏住了。
-      // 语义上「让这个模型参与」就意味着它得有账号可用，所以打开时若一个都
-      // 没绑，默认带上该提供商的全部账号；已有绑定则原样保留，不覆盖用户选择。
-      if (on && next.accounts.length === 0) {
-        next.accounts = accounts.filter(account => providerOf(account) === member.provider).map(account => account.id)
-      }
     })}
     onMove={direction => move(member.id, direction)} onAccounts={() => setAccountMember(member.id)} onMoveAccount={(id, direction) => moveAccount(member, id, direction)}
-    onToggleAccount={id => editMember(member.id, next => { next.accounts = next.accounts.includes(id) ? next.accounts.filter(key => key !== id) : [...next.accounts, id] })}
+    onToggleAccount={id => editMember(member.id, next => {
+      /* 第 1 次勾选时不能从空数组起算 —— 空 = 自动使用全部可用账号，
+         直接 `[...[], id]` 会把「全部」悄悄收窄成「只有这一个」。
+         先按同口径铺满自动账号，再执行这次勾选/取消。 */
+      if (!next.accounts.length) {
+        next.accounts = accounts.filter(account => account.provider === member.provider
+          && account.enabled !== false && account.hasCredentials !== false).map(account => account.id)
+      }
+      next.accounts = next.accounts.includes(id) ? next.accounts.filter(key => key !== id) : [...next.accounts, id]
+    })}
     onOrderMode={mode => setMemberOrderMode(member, mode)}
     onAccount={onAccount} sorting={sorting} now={now} onSort={() => onSort(member.provider)} />
   const selectedAccountMember = group.members.find(member => member.id === accountMember)

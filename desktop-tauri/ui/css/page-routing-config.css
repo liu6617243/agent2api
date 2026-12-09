@@ -94,10 +94,9 @@
 .routing-provider-toggle > .ico { color: var(--text-3); transform: rotate(-90deg); }
 .routing-provider-toggle[aria-expanded='true'] > .ico { transform: none; }
 .routing-config-rank { flex: none; width: 20px; color: var(--text-3); text-align: center; font: 11px var(--font-mono); }
-/* 「已参与但没绑账号」的折叠态警示（2026-12-09）。这种成员此前和正常成员
-   长得一样：蓝开关亮、顺位编号在、消耗顺序在，只是选路时被判 excluded。
-   账号数摘要原本在展开区里，折叠看不见，所以把这条状态提到 header。 */
-.routing-member-hint { flex: none; max-width: 96px; padding: 1px 6px; border: 1px solid var(--warn-bd); border-radius: var(--r-xs); background: var(--warn-soft); color: var(--warn); font-size: 11px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* `.routing-member-hint` 已随 2026-12-09 的语义修正一起删除：空 `accounts`
+   不再是「没绑账号」这个异常状态，而是「自动使用该家全部可用账号」。
+   （原来那版把 0 参与当事实展示，反而掩盖了选路侧真正的 bug。） */
 .routing-config-shell .routing-grip { flex: none; width: 20px; height: 26px; padding: 0; color: var(--text-3); opacity: .6; cursor: grab; touch-action: none; }
 .routing-config-shell .routing-grip:hover, .routing-config-shell .routing-grip:focus-visible { opacity: 1; }
 .routing-config-shell .routing-grip:active { cursor: grabbing; }

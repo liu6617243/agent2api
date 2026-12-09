@@ -474,5 +474,7 @@
   "更新内核": "Update kernel",
   "更新代理内核": "Update proxy kernel",
   "移除旧版并更新": "Remove old version and update",
-  "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "The current kernel is {current}; this build uses {target}. Updating removes the old kernel first (subscription nodes temporarily lose their listening ports, and accounts referencing them fall back to a direct connection), then lets you pick a mirror to download the new one. Subscriptions themselves are kept."
+  "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "The current kernel is {current}; this build uses {target}. Updating removes the old kernel first (subscription nodes temporarily lose their listening ports, and accounts referencing them fall back to a direct connection), then lets you pick a mirror to download the new one. Subscriptions themselves are kept.",
+  "正在测试中，等这一轮跑完再点": "A test is already running — wait for this round to finish",
+  "当前筛选条件下没有可测试的节点": "No nodes to test under the current filter"
 }

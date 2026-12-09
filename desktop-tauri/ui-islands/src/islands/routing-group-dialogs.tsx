@@ -61,9 +61,17 @@ export function RoutingMemberDialog({ choices, members, accounts, lastUsed, onAd
 export function RoutingMemberAccounts({ member, accounts, sorting, onSave, onClose }: {
   member: RouteMember; accounts: AccountRecord[]; sorting?: AccountSorting | null; onSave(ids: string[]): void; onClose(): void
 }) {
-  const [selected, setSelected] = React.useState(member.accounts)
   const followGroup = member.accountOrderMode !== 'manual'
   const available = accounts.filter(account => providerOf(account) === member.provider)
+  /* ── 空 `accounts` = 自动使用全部可用账号（2026-12-09 修）──────────────
+     弹窗原来直接 `useState(member.accounts)`，空数组时整列全是「未参与本路由」，
+     和选路侧「自动全部参与」完全相反 —— 用户在这个弹窗里看到的是一份假账。
+     这里把空数组展开成同口径的自动集合，勾选框如实反映「现在谁在参与」。 */
+  const autoIds = React.useMemo(
+    () => available.filter(account => account.enabled !== false && account.hasCredentials !== false).map(account => account.id),
+    [available],
+  )
+  const [selected, setSelected] = React.useState(() => member.accounts.length ? member.accounts : autoIds)
   const liveOrder = followGroup ? sorting?.accountOrder?.[member.provider] : undefined
   const order = [...new Set([...(liveOrder || []), ...selected, ...available.map(account => account.id)])]
     .filter(id => selected.includes(id) || available.some(account => account.id === id))
@@ -72,9 +80,16 @@ export function RoutingMemberAccounts({ member, accounts, sorting, onSave, onClo
     if (index >= 0 && to >= 0 && to < next.length) [next[index], next[to]] = [next[to], next[index]]
     return next
   })
+  /* 保存口径：选中的正好是「全部可用账号」时存空数组 —— 即回到自动模式。
+     否则「全选」会被固化成一张静态名单，以后新增的账号再也不自动纳入，
+     而用户以为自己选的是「全部」。 */
+  const isEverything = autoIds.length > 0 && selected.length === autoIds.length
+    && autoIds.every(id => selected.includes(id))
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}><DialogContent className='w-[min(680px,calc(100vw-40px))]'>
     <DialogHeader><DialogTitle>{t('参与账号')} · {member.model}</DialogTitle></DialogHeader><DialogBody>
-      <p className='text-sm text-muted-foreground'>{t('只影响这个路由成员，不改变账号启用状态，也不影响其他模型。新增账号需要手动加入。')}</p>
+      <p className='text-sm text-muted-foreground'>{isEverything
+        ? t('当前自动使用该提供商全部可用账号，以后新增的账号会自动纳入。取消勾选任意一个即转为手动名单。')
+        : t('只影响这个路由成员，不改变账号启用状态，也不影响其他模型。手动名单下新增账号需手动加入。')}</p>
       <div className='routing-model-picker'>{order.map(id => {
         const account = available.find(item => item.id === id), on = selected.includes(id), index = selected.indexOf(id)
         return <div className='routing-group-picker-row' key={id}>
@@ -84,6 +99,6 @@ export function RoutingMemberAccounts({ member, accounts, sorting, onSave, onClo
           <Button variant={on ? 'ghost' : 'outline'} size='sm' disabled={!account && !on} onClick={() => setSelected(current => on ? current.filter(value => value !== id) : [...current, id])}>{on ? t('移出本路由') : t('加入路由')}</Button>
         </div>
       })}{!order.length ? <Empty>{t('该提供商没有账号，请先到账号页添加。')}</Empty> : null}</div>
-    </DialogBody><DialogFooter><Button variant='outline' onClick={onClose}>{t('取消')}</Button><Button onClick={() => { onSave(selected); onClose() }}>{t('应用到草稿')}</Button></DialogFooter>
+    </DialogBody><DialogFooter><Button variant='outline' onClick={onClose}>{t('取消')}</Button><Button onClick={() => { onSave(isEverything ? [] : selected); onClose() }}>{t('应用到草稿')}</Button></DialogFooter>
   </DialogContent></Dialog>
 }

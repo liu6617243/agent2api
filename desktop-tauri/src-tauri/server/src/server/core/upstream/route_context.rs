@@ -209,9 +209,15 @@ impl RequestRouting {
             "providerCount": self.profile.as_ref().map(|profile| profile.providers.len()),
             "accountCount": if self.group.is_some() { self.group_projection.accounts.len() } else { self.positions.len() },
             "groupId": self.group.as_ref().map(|group| &group.id), "groupName": self.group.as_ref().map(|group| &group.name),
+            // `accountCount` 必须是**实际生效**的候选数，不是配置里写死的数组长度。
+            // 空 `accounts` 表示「自动使用该家全部可用账号」，直接报
+            // `member.accounts.len()` 会报 0 —— 请求日志里看上去这个成员一个账号
+            // 都没参与，而它其实正在被路由使用（2026-12-09 修）。
             "members": self.group.as_ref().map(|group| group.members.iter().map(|member| json!({
                 "id": member.id, "provider": member.provider, "model": member.model, "included": member.included,
-                "accountCount": member.accounts.len(),
+                "accountCount": self.group_projection.accounts.iter()
+                    .filter(|account| account.get("routingMemberId").and_then(Value::as_str) == Some(member.id.as_str()))
+                    .count(),
             })).collect::<Vec<_>>()) })
     }
 }

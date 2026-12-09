@@ -383,6 +383,25 @@ static SUB_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 /// `runtime::delay_test_node` 的口径保持一致（Clash Verge 默认也是 5 秒）。
 const FAST_TEST_TIMEOUT_MS: u64 = 5_000;
 
+/// 测速「压根没测成」的统一出口：**先落日志，再返回 400**。
+///
+/// 2026-12-09 修。这些分支此前一律写成 `return management_error(400, message)`
+/// 直接短路，而成功/失败的两条 `log_with_level` 在函数**后面** —— 于是
+/// 「内核没装 / 内核停着 / 控制器没监听 / 控制器请求失败」这类失败在日志里
+/// 一个字都没有。用户点完一键测速看到「0 个可用、266 个失败」，去日志里查
+/// 原因却是空白，只能靠猜；本次排查「一百多个未检测」时也正因为这条盲区，
+/// 差点把「从没测过」误判成「测了没写进去」。
+///
+/// 测速失败必须留痕，哪怕是环境问题 —— 这类失败恰恰是最需要被看见的。
+fn test_failed(subject: &str, message: String) -> Response {
+    logging::log_with_level(
+        "[Proxies]",
+        &format!("代理测速失败（{subject}）: {message}"),
+        "error",
+    );
+    management_error(400, message)
+}
+
 pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
     let payload = match parse_body(body) {
         Ok(value) => value,
@@ -391,7 +410,9 @@ pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
     let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
     let target = match proxy_pool::test_target(id) {
         Ok(target) => target,
-        Err(message) => return management_error(400, message),
+        // 条目不存在 / 内核没装 / 节点已不在订阅 —— 「压根没测成」里最常见的
+        // 一类，必须留痕（见 `test_failed` 的说明）。
+        Err(message) => return test_failed(&format!("id={id}"), message),
     };
     // 批量测速走快路：订阅节点直问内核 delay 接口（不切策略组 → 可并发、
     // 拿不到出口 IP），manual / clash 走 5 秒不查 IP 的探测。响应只回这一条
@@ -419,14 +440,14 @@ pub async fn pool_test(state: &ServerState, body: &Bytes) -> Response {
                 label: target.name.clone(),
                 non_direct: false,
             },
-            Err(message) => return management_error(400, message),
+            Err(message) => return test_failed(&target.name, message),
         };
         let result = egress::test_proxy(Some(&proxy)).await;
         (result, egress::describe_public(Some(&proxy)))
     } else {
         let proxy = match proxy_pool::resolve_for_test(id) {
             Ok(proxy) => proxy,
-            Err(message) => return management_error(400, message),
+            Err(message) => return test_failed(&target.name, message),
         };
         let result = egress::test_proxy(Some(&proxy)).await;
         (result, egress::describe_public(Some(&proxy)))
@@ -488,7 +509,7 @@ async fn fast_test(id: &str, target: &proxy_pool::TestTarget) -> Response {
             Err(message) => {
                 let node_level = message.contains("不在订阅") || message.contains("没有这个节点");
                 if !node_level {
-                    return management_error(400, message);
+                    return test_failed(&format!("{} · 批量", target.name), message);
                 }
                 proxy_pool::TestOutcome {
                     success: false,
@@ -501,7 +522,7 @@ async fn fast_test(id: &str, target: &proxy_pool::TestTarget) -> Response {
     } else {
         let proxy = match proxy_pool::resolve_for_test(id) {
             Ok(proxy) => proxy,
-            Err(message) => return management_error(400, message),
+            Err(message) => return test_failed(&format!("{} · 批量", target.name), message),
         };
         let result = egress::test_proxy_fast(Some(&proxy)).await;
         proxy_pool::TestOutcome {

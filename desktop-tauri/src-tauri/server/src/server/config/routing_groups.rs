@@ -97,7 +97,11 @@ pub fn validate(group: &RoutingGroup) -> Result<(), String> {
         }
         let unique: HashSet<_> = member.accounts.iter().collect();
         if unique.len() != member.accounts.len() || member.accounts.iter().any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
-            return Err("成员的参与账号为空、重复或格式不正确".into());
+            // 注意：`accounts` 为**空数组是合法的** —— 它表示「自动使用该提供商
+            // 全部可用账号」（见 `core::routing_groups::auto_member_accounts`），
+            // 不表示「没有账号」。所以这里的文案不能再写「为空」，
+            // 否则用户拿着这条报错去查，会以为空数组是非法配置。
+            return Err("成员的参与账号重复或格式不正确".into());
         }
         count += member.accounts.len();
     }

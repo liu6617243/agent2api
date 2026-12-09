@@ -463,5 +463,7 @@
   "更新内核": "Atualizar kernel",
   "更新代理内核": "Atualizar kernel do proxy",
   "移除旧版并更新": "Remover versão antiga e atualizar",
-  "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "O kernel atual é {current}; esta versão usa {target}. A atualização remove primeiro o kernel antigo (os nós de assinatura perdem temporariamente as portas de escuta e as contas que os referenciam voltam à conexão direta) e depois permite escolher um espelho para baixar o novo. As assinaturas em si são mantidas."
+  "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "O kernel atual é {current}; esta versão usa {target}. A atualização remove primeiro o kernel antigo (os nós de assinatura perdem temporariamente as portas de escuta e as contas que os referenciam voltam à conexão direta) e depois permite escolher um espelho para baixar o novo. As assinaturas em si são mantidas.",
+  "正在测试中，等这一轮跑完再点": "Um teste já está em andamento — aguarde esta rodada terminar",
+  "当前筛选条件下没有可测试的节点": "Não há nós para testar com o filtro atual"
 }
