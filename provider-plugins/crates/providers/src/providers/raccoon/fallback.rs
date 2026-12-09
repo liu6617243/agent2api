@@ -81,6 +81,9 @@ pub(super) fn models() -> Vec<Value> {
                 "maxTokens": output,
                 "supportImage": vision,
                 "supportThinking": super::reasoning::supported(id),
+                // 兜底表是离线形态，没有上游字段可读，一律按「支持」写 ——
+                // 与 `models::listing_entry` 的缺省口径一致（理由见那里）。
+                "supportsToolCall": true,
                 "abilityLevel": ability,
                 "visible": !id.starts_with("raccoon-"),
                 "visibility": if id.starts_with("raccoon-") { "hidden" } else { "shown" },
@@ -98,6 +101,7 @@ pub(super) fn models() -> Vec<Value> {
             "name": default,
             "displayName": "Raccoon Custom Default",
             "supportThinking": super::reasoning::supported(&default),
+            "supportsToolCall": true,
         }));
     }
     models

@@ -127,6 +127,27 @@ fn listing_entry(model: &Value) -> Value {
             out.insert(target.to_string(), value.clone());
         }
     }
+    // 工具调用能力：**必须显式给值**，不能靠「缺字段」表达。
+    //
+    // `routing_groups::member_block_reason` 的判据是
+    // `item.get("supportsToolCall").and_then(Value::as_bool) != Some(true)`
+    // —— 缺席与 `false` 同罪，都会把成员挡在路由组候选池外，报
+    // 「该模型的工具调用能力未声明」。而小浣熊的 `/model_catalog`
+    // **12 条模型一个都不带这个字段**（实测 tags 里也没有
+    // `tool_call` / `function_call`），所以「原样搬运」等于永远缺席。
+    //
+    // 缺省 `true` 的依据：小浣熊是编码套餐，上游对话模型必然支持
+    // function calling。本机实测 `sn-deepseek-v4-1-flash-1017` 经网关
+    // 成功转发 7727 次（status=200），请求侧一直带 tools。
+    // 与 Trae 的 `native_function_call` 口径一致：上游给了就听上游的，
+    // 没给按「支持」处理，而不是按「不支持」。
+    let supports_tool = object
+        .get("supports_tool_call")
+        .or_else(|| object.get("supportToolCall"))
+        .or_else(|| object.get("supportsToolCall"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    out.insert("supportsToolCall".to_string(), Value::Bool(supports_tool));
     // 可见性：远程清单已经由 `normalize_catalog_entry` 算出 `visibility`，
     // 这里原样搬运；**静态兜底表**没有上游字段可读，按 [`fallback_visibility`]
     // 判 —— 兜底表里那三条 `raccoon-` 开头的内部 Work 模型，远程目录实测就是
@@ -426,6 +447,16 @@ fn normalize_catalog_entry(entry: &Value) -> Option<Value> {
         .or_else(|| object.get("supportThinking"))
         .and_then(Value::as_bool)
         .unwrap_or_else(|| super::reasoning::supported(&name));
+    // 工具调用：与 `listing_entry` 同一条判据（缺省 true，理由见那里）。
+    // 只在本处也写一遍的原因：`normalize_catalog_entry` 是**远程分支的
+    // 第一跳**，它产出的 `normalized` 会被 `listing_entry` 再搬一次；两处
+    // 都缺就会在「先刷新过、再列表」的路径上丢掉这一位。
+    let support_tool = object
+        .get("supports_tool_call")
+        .or_else(|| object.get("supportToolCall"))
+        .or_else(|| object.get("supports_tool_call_enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let mut normalized = serde_json::Map::new();
     normalized.insert("name".to_string(), Value::String(name));
     normalized.insert("displayName".to_string(), Value::String(display_name));
@@ -444,6 +475,9 @@ fn normalize_catalog_entry(entry: &Value) -> Option<Value> {
     );
     normalized.insert("supportImage".to_string(), Value::Bool(support_image));
     normalized.insert("supportThinking".to_string(), Value::Bool(support_thinking));
+    // 直接写聚合层的键名：远程分支下一跳 `listing_entry` 会原样搬运，
+    // 不必再写一条 `supportToolCall → supportsToolCall` 的改名规则。
+    normalized.insert("supportsToolCall".to_string(), Value::Bool(support_tool));
     for (source, target) in [
         ("ability_level", "abilityLevel"),
         ("billing_category", "billingCategory"),

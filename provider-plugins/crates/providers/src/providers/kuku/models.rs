@@ -83,10 +83,16 @@ pub fn list() -> Vec<Value> {
 }
 
 /// 一条清单条目（聚合层 `models::list_item` 的口径：id + name）。
+///
+/// `supportsToolCall` **必须显式给值**：`routing_groups::member_block_reason`
+/// 的判据是 `!= Some(true)`，缺席与 `false` 同罪，会把成员挡在路由组候选池外
+/// 并报「该模型的工具调用能力未声明」。kuku 的目录接口不报这个字段，缺省按
+/// 「支持」写 —— 与 Trae / CodeArts 同一口径（编码套餐必然要跑工具循环）。
 fn listing_entry(model_name: &str) -> Value {
     json!({
         "id": model_name,
         "name": model_name,
+        "supportsToolCall": true,
     })
 }
 

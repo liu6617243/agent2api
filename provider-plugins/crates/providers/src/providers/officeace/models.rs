@@ -329,6 +329,15 @@ fn map_entry(entry: &Value) -> Option<Value> {
             .get("context_window")
             .and_then(Value::as_i64)
             .unwrap_or(0),
+        // 能力位：上游这条链**不报**（officeace2api 的目录也不带 vision/tool 位），
+        // 所以不写 `supportsImages` —— 图片那一支的闸门把「缺席」当「不知道」放行。
+        //
+        // 但**工具调用不能靠缺席表达**：`routing_groups::member_block_reason`
+        // 的判据是 `!= Some(true)`，缺席与 `false` 同罪，会把成员挡在路由组
+        // 候选池外并报「该模型的工具调用能力未声明」。所以这里显式写 `true`：
+        // 上游不给这个字段是「没声明」，不是「不支持」，缺省按支持处理
+        // —— 与 Trae 的 `native_function_call`、CodeArts 的硬编码 `true` 同一口径。
+        "supportsToolCall": true,
         // 目录不给输出上限（officeace2api 的 `/v1/models` 也没这个字段）；
         // 留 0 = 「未声明」，界面显示 `—`，不编造。
         "max_output_tokens": 0,
@@ -340,9 +349,6 @@ fn map_entry(entry: &Value) -> Option<Value> {
         if let Some(owner) = entry.get("owned_by").and_then(Value::as_str) {
             object.insert("owned_by".to_string(), Value::String(owner.to_string()));
         }
-        // 能力位：上游这条链**不报**（officeace2api 的目录也不带 vision/tool 位），
-        // 所以不写 `supportsImages` —— 缺席 = 「不知道」，闸门据此不拦（见
-        // `catalog/routing.rs` 的 `entry_refuses_images` 与它的模块头）。
         if let Some(developer) = entry.get("developer").and_then(Value::as_str) {
             object.insert("developer".to_string(), Value::String(developer.to_string()));
         }
