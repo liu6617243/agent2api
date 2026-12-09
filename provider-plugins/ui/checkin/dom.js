@@ -122,7 +122,6 @@ export function icon(name, size = 16) {
  */
 const ICON_FALLBACK = {
   'workbuddy-intl': 'workbuddy',
-  'cline-pass': 'cline',
   'accio-cn': 'accio',
 };
 const ICON_FILES = {

@@ -179,8 +179,8 @@ impl Region {
     /// 却让「两地账号并存」变成不可能，而并存正是本功能的意义之一。
     /// 带上前缀之后两地的 id 天然不相交，同一个人的两个地区账号可以并存。
     ///
-    /// Cline 的两个池用的是同一手法（`cline-free-usr-…` / `cline-pass-usr-…`），
-    /// 那边是先拆池、不存在存量 id，所以两家都带前缀。
+    /// 同理，凡「同一产品按地区/池拆成多个 provider」的实现都给 id 加前缀
+    /// （`workbuddy` / `autoclaw` / `monkeycode` 都是这个手法）。
     pub fn account_id_prefix(self) -> &'static str {
         match self {
             Self::Cn => "user-",

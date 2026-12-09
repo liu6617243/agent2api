@@ -20,15 +20,16 @@ path = "src/main.rs"
 # 2026-12-09：`zcode` feature 已删除（provider 整个从本插件移除，要 ZCode
 # 请直接装上游的 zcode 插件）。`qwenwork` 保留 —— 只注册国内版，
 # 国际版（`qwenwork-intl`）同批下线，但它本来就没有独立 feature。
+# 同日 `cline` feature 也删除：`cline-pass` 被主包 `SUSPENDED_IDS` 判停用、
+# 界面本来就看不到，删掉实现与声明让「声明数 == 可见数」。
 [features]
 default = ["all"]
-all = ["raccoon", "atomcode", "autoclaw", "officeace", "workbuddy", "cline", "kuku", "monkeycode", "qoder", "qwenwork", "trae", "catpaw", "accio", "codearts", "astudio", "quwork", "minimax", "dumate"]
+all = ["raccoon", "atomcode", "autoclaw", "officeace", "workbuddy", "kuku", "monkeycode", "qoder", "qwenwork", "trae", "catpaw", "accio", "codearts", "astudio", "quwork", "minimax", "dumate"]
 raccoon = []
 atomcode = []
 autoclaw = []
 officeace = []
 workbuddy = []
-cline = []
 kuku = []
 monkeycode = []
 qoder = []

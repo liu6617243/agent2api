@@ -103,12 +103,6 @@
       "default_enabled": true
     },
     {
-      "id": "cline-pass",
-      "label": "Cline 订阅池",
-      "order": 18,
-      "default_enabled": true
-    },
-    {
       "id": "minimax",
       "label": "minimax-cn",
       "order": 33,

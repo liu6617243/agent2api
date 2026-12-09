@@ -54,12 +54,7 @@
         "pt-BR": "A atividade diária combina manutenção da sessão web e resgate de pontos, executáveis separadamente. Não é o endpoint de check-in padrão da versão chinesa."
       }]
     },
-    "cline-pass": {
-      "capabilities": {
-        "checkin": { "status": "not_applicable" },
-        "claims": { "status": "not_applicable" }
-      }
-    },    "dumate": {
+    "dumate": {
       "capabilities": {
         "chat": { "status": "implemented_unverified" },
         "refresh": { "status": "implemented_unverified" },

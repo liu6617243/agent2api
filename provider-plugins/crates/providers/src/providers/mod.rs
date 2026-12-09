@@ -25,8 +25,6 @@ pub mod atomcode;
 pub mod autoclaw;
 #[cfg(feature = "catpaw")]
 pub mod catpaw;
-#[cfg(feature = "cline")]
-pub mod cline;
 #[cfg(feature = "kuku")]
 pub mod kuku;
 #[cfg(feature = "monkeycode")]
@@ -66,12 +64,19 @@ use agent2api_provider_sdk::BoxProvider;
 pub fn registry() -> Vec<BoxProvider> {
     let mut list: Vec<BoxProvider> = Vec::new();
 
-    #[cfg(feature = "cline")]
-    {
-        // Cline 的两个额度池是两个 provider、两个实例（同一份实现按池参数化）；
-        // 2026-12-02 起只保留订阅池（`cline-free` 已下线）。
-        list.push(Box::new(cline::ClineProvider::PASS));
-    }
+    // Cline 已于 2026-12-09 从本插件移除（整个 `providers/cline/` 目录 +
+    // `cline` feature + `pack.json` 条目 + `assets/cline-pass.png` + 文档条目）。
+    //
+    // 起因是用户发现「界面只有 17 家、`pack.json` 却声明 18 条」：差额就是
+    // `cline-pass` —— 它早就被**主包**的 `SUSPENDED_IDS`
+    // （`server/core/providers/availability.rs`）判为停用，`serves()` 恒返回
+    // false，插件再怎么声明也装不上。既然声明与实现都对不上，索性两头一起删，
+    // 让「声明数 == 可见数 == 注册数」。
+    //
+    // 注意 `cline-free` 更早（2026-12-02）就已下线，所以本模块实际只剩
+    // `PASS` 一个实例 —— 删掉它之后 cline 一家都不剩，整个目录才整体移除。
+    // **不要只把 `pub mod cline;` 加回来**：还要恢复 feature、pack.json 条目、
+    // 文档条目与图标，否则是「编译进去了但界面没有」的半死状态。
 
     #[cfg(feature = "kuku")]
     list.push(Box::new(kuku::KukuProvider));
