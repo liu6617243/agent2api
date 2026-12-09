@@ -657,7 +657,11 @@ fn resolve_launch_proxy_at(
             return ProxyResolution::Failed(format!("本机代理「{proxy_id}」不存在或已被删除"));
         };
         if !is_supported(item) {
-            return ProxyResolution::Failed(proxy_pool::RETIRED_HINT.to_string());
+            // 上游 v3.6.6 重写 `resolve_launch_proxy_at` 时，这段第二次读取用了
+            // `proxy_pool::RETIRED_HINT`；但那个常量在本 fork 里已随「订阅已下线」
+            // 文案一起删除（见 `e7fb2451`），merge 采用上游代码时会把修复回退。
+            // 统一用本 fork 的 `UNSUPPORTED_SOURCE_HINT`。
+            return ProxyResolution::Failed(UNSUPPORTED_SOURCE_HINT.to_string());
         }
         if !is_enabled(item) {
             return ProxyResolution::Failed(format!(
