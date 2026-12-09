@@ -83,6 +83,27 @@ pub(super) async fn login_start(
             "登录流程表不可用（锁中毒），请重启插件后重试",
         ));
     }
+    // ── allowed_hosts 必须取自「真正要打开的那个地址」─────────────
+    // 网关拿这份白名单校验登录链接：主机必须相等或是它的子域
+    // （`web_shim.rs` 的 `checkedLoginUrl`）。原先这里写死 `zcode.z.ai`，
+    // 但那是**中转页**的域名，用户实际打开的是上游授权页：
+    //   国内版  https://bigmodel.cn/login?appId=zcode&…
+    //   国际版  https://chat.z.ai/api/oauth/authorize?…
+    // 两个都对不上，于是「登录并添加」被一句
+    // 「登录链接不是允许的 HTTPS 站点」拦下 —— 插件发起成功了，界面却拒收。
+    //
+    // 从地址本身推导，而不是再写死一个域名：上游换域名时这里跟着走，
+    // 不会再出现「一半对一半错」的组合。
+    let host = host_of(&auth_url).ok_or_else(|| {
+        GatewayError::with_status(502, "ZCode 登录发起：授权地址缺少有效的 HTTPS 主机名")
+    })?;
+    // 中转页本身在 zcode.z.ai（授权页把 redirect 指回这里，再跳 zcode://），
+    // 两个地区共用同一个中转页域名，一并允许。
+    let own = "zcode.z.ai".to_string();
+    let mut allowed_hosts = vec![host.clone()];
+    if host != own {
+        allowed_hosts.push(own);
+    }
     Ok(proto::LoginStart {
         flow: state,
         url: auth_url,
@@ -90,8 +111,33 @@ pub(super) async fn login_start(
         poll_interval_ms,
         // 授权页在**上游域名**终结、回调永远不回到本机 —— 由网关轮询收尾
         external_browser: true,
-        allowed_hosts: vec!["zcode.z.ai".to_string()],
+        allowed_hosts,
     })
+}
+
+/// 取 URL 的主机名（小写、去 userinfo 与端口）；不是 `https://host…` 形状就返回 `None`。
+///
+/// 不用 `url` crate：它不在依赖里，而这里只需要切出 authority 这一段。
+/// 拒绝非 https 是刻意的 —— 网关对 http 只放行回环回调地址，授权页不可能是其一，
+/// 与其让界面弹一句看不懂的白名单错误，不如在这里给出可定位的失败。
+fn host_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    // userinfo 里可能带 `@`，主机永远在最后一个 `@` 之后
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match authority.strip_prefix('[') {
+        // IPv6 字面量：[::1]:3065
+        Some(bracketed) => bracketed.split(']').next()?,
+        None => authority.split(':').next()?,
+    };
+    let host = host.trim().to_ascii_lowercase();
+    if host.is_empty() || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(host)
 }
 
 /// 轮询一次。
@@ -198,5 +244,46 @@ fn normalize_credentials(credentials: &super::credentials::ZcodeCredentials) -> 
         identity: identity_of(&secret),
         secret,
         desktop: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_of;
+
+    /// 回归：这两个地址是上游 `cli/init` 真实返回的（2026-12-09 实测）。
+    /// 白名单若还是写死的 `zcode.z.ai`，界面会报「登录链接不是允许的 HTTPS 站点」。
+    #[test]
+    fn host_of_reads_the_real_upstream_authorize_pages() {
+        assert_eq!(
+            host_of("https://bigmodel.cn/login?appId=zcode&redirect=https%3A%2F%2Fzcode.z.ai%2Fx")
+                .as_deref(),
+            Some("bigmodel.cn")
+        );
+        assert_eq!(
+            host_of("https://chat.z.ai/api/oauth/authorize?client_id=client_x&response_type=code")
+                .as_deref(),
+            Some("chat.z.ai")
+        );
+    }
+
+    #[test]
+    fn host_of_normalizes_case_and_drops_userinfo_and_port() {
+        assert_eq!(
+            host_of("https://User:pw@ZCode.Z.AI:8443/x").as_deref(),
+            Some("zcode.z.ai")
+        );
+        assert_eq!(host_of("https://[::1]:3065/app").as_deref(), Some("::1"));
+        assert_eq!(host_of("https://zcode.z.ai").as_deref(), Some("zcode.z.ai"));
+        assert_eq!(host_of("https://zcode.z.ai#frag").as_deref(), Some("zcode.z.ai"));
+    }
+
+    #[test]
+    fn host_of_rejects_non_https_and_hostless_values() {
+        assert_eq!(host_of("http://bigmodel.cn/login"), None);
+        assert_eq!(host_of("bigmodel.cn/login"), None);
+        assert_eq!(host_of("https:///login"), None);
+        assert_eq!(host_of("https://user@:8443/x"), None);
+        assert_eq!(host_of(""), None);
     }
 }
