@@ -39,12 +39,15 @@
 //!   - **没有续期**：session 30 天硬限制，上游无 refresh 接口 → `refresh: false`；
 //!   - **网页登录需桌面窗口**：用户完成官方验证码后由窗口宿主读取 HttpOnly
 //!     session，插件校验并保存；浏览器面板仍使用「粘贴 session」；
-//!   - **不做签到与余额**：没有实测可用的余额接口 → `usage: false`、`checkin: false`；
+//!   - **余额可查、签到没有**：上游有 `GET /users/wallet` / `/wallet/transaction`
+//!     / `/subscription` 三个只读接口（见 `balance.rs`），因此 `usage: true`；
+//!     签到接口在上游参考里**没有任何记录**，所以 `checkin: false` 保持不变；
 //!
 //! ── 硬约束 ──────────────────────────────────────────────────
 //! release 是 `panic=abort`：本目录零 unwrap/expect/panic。
 
 mod accounts;
+mod balance;
 mod chat;
 mod client;
 mod credentials;
@@ -98,9 +101,9 @@ impl Provider for MonkeyCodeProvider {
             refresh: false,
             // `GET /api/v1/users/models`
             model_refresh: true,
-            // 没有实测可用的余额接口
-            usage: false,
-            // 没有签到
+            // `GET /api/v1/users/wallet`（+ 流水 / 订阅），见 `balance.rs`
+            usage: true,
+            // 签到：上游参考里没有记录，不臆造
             checkin: false,
             claims: false,
             web_login: true,
@@ -133,8 +136,14 @@ impl Provider for MonkeyCodeProvider {
         ])
         .with_models(models::list(self.region))
         // 账号行：两个站点都要申报（漏一个那一家就掉进兜底）。
-        //   `usage: false` —— 本家**确实没有余额查询**：适配器的 `supports_usage`
-        //     保持默认 false，这是「上游没有这个接口」，不是「还没接」。
+        //   `usage: true` —— 三个只读 GET（钱包 / 流水 / 订阅）已接，见 `balance.rs`。
+        //     这是**界面入口**开关，与 `Capabilities::usage`（后端能力）是两个位，
+        //     必须同时开，否则「后端能查但界面没有按钮」（协议注释里点名的坑）。
+        //   `credit_detail: false` —— 上游**没有「逐份积分包」接口**：`credits[]`
+        //     里我放的是流水行与快照，不是「面额 / 已用 / 剩余」的积分包。
+        //     按协议「点开一个空框比没有入口更糟」的要求，这一位**不申报**。
+        //   `usage_detail: false` —— 一行读数放得下（积分 + 每日 Token），
+        //     不需要套餐徽标 + 弹层那套重排版。
         //   `edition: false` —— 地区已经由 provider id 表达（两家、两个分组），
         //     再拼一次后缀会得到「MonkeyCode 国际版 国际版」。
         //   `identifier: userId` —— 公开形态里有 `userId`。
@@ -142,6 +151,7 @@ impl Provider for MonkeyCodeProvider {
         //     30 天硬限制），**不是** `tokenExpiresAt`。本家没有续期协议，
         //     所以**不申报 `long_lived`**：凭证有固定寿命，只是过期后救不回来。
         .with_account_features(proto::AccountFeatures {
+            usage: true,
             identifier: vec!["userId".to_string()],
             expiry: vec!["expiresAt".to_string()],
             ..Default::default()
@@ -173,6 +183,25 @@ impl Provider for MonkeyCodeProvider {
         sink: ConversationSink<'a>,
     ) -> SendFuture<'a, ()> {
         Box::pin(chat::run_chat(ctx, self.region, req, sink))
+    }
+
+    /// 余额 / 流水 / 订阅（三个只读 GET，见 `balance.rs`）。
+    ///
+    /// ── 为什么不做 401 自愈重试 ─────────────────────────────────
+    /// 本家**没有续期接口**（session 30 天硬限制），401 意味着唯一出路是用户
+    /// 重新粘贴 session。别的 provider 在这里「刷一次再打一发」是因为有 refresh
+    /// token；这里重试只会让同一个 401 被发两遍。直接把错误透出，界面提示
+    /// 「重新登录」，才是这一家的正解。
+    fn usage<'a>(
+        &'a self,
+        ctx: &'a PluginCtx,
+        account: &'a str,
+    ) -> SendFuture<'a, proto::UsageReport> {
+        Box::pin(async move {
+            balance::query_usage(ctx, self.region, account)
+                .await
+                .map_err(|error| error.message)
+        })
     }
 
     /// 上游错误分类：

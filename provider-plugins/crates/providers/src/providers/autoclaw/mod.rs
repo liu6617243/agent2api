@@ -66,6 +66,7 @@ pub mod oauth;
 pub mod profile;
 pub mod promotion;
 pub mod prompt;
+pub mod redeem;
 pub mod refresh;
 pub mod region;
 pub mod web_login;
@@ -553,8 +554,8 @@ impl Provider for AutoClawProvider {
     /// 再拆出来（见 `login.rs` 的模块头）。
     fn admin_action<'a>(
         &'a self,
-        _ctx: &'a PluginCtx,
-        _account: &'a str,
+        ctx: &'a PluginCtx,
+        account: &'a str,
         action: &'a str,
         payload: &'a Value,
     ) -> SendFuture<'a, Value> {
@@ -609,9 +610,14 @@ impl Provider for AutoClawProvider {
                     web_login::submit_callback(flow, url).await?;
                     Ok(serde_json::json!({ "accepted": true }))
                 }
+                // 兑换码（见 `redeem.rs` 模块头的三态台账说明）。
+                // `account` 由网关透传：兑换必须落到用户点开的那个账号上。
+                "redeem" | "campaigns.redeem" => redeem::redeem(ctx, region, account, payload)
+                    .await
+                    .map_err(GatewayError::into_message),
                 other => Err(format!(
                     "AutoClaw 不认识管理动作「{other}」（可用：login.sms-send / login.sms-verify / \
-                     login.oauth-config / login.oauth-start / login.oauth-callback）"
+                     login.oauth-config / login.oauth-start / login.oauth-callback / redeem）"
                 )),
             }
         })

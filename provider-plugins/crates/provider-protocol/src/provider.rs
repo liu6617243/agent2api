@@ -189,8 +189,9 @@ pub struct AccountFeatures {
     ///
     /// 消费方：账号行的余额列与「积分」按钮、批量查询的目标集合。
     /// 与 [`Capabilities::usage`] 的区别：那个是「后端实现了查询」，这个是
-    /// 「界面该给它一个入口」。绝大多数家两者一致，Command Code / MonkeyCode
-    /// 是刻意两者都关（上游没有余额接口）。
+    /// 「界面该给它一个入口」。绝大多数家两者一致；Command Code 是刻意两者
+    /// 都关（上游确实没有余额接口）。MonkeyCode 早先也两者都关，后来补上
+    /// `GET /users/wallet` 三个只读接口，于是两位同时打开。
     #[serde(default)]
     pub usage: bool,
     /// 有余额格的「积分明细」入口（逐份积分包：面额 / 已用 / 剩余 / 领取 → 到期）。

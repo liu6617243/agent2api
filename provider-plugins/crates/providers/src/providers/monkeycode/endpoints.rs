@@ -49,6 +49,23 @@ pub const MODELS_PATH: &str = "/api/v1/users/models";
 /// 任务列表路径（`discoverImageId` 用：从已有任务里取 `image.id`）
 pub const TASKS_PATH: &str = "/api/v1/users/tasks";
 
+// ── 余额 / 流水 / 订阅（只读；`balance.rs` 用）────────────────────
+//
+// 三个接口都是 `GET` + 同一套 cookie 鉴权 + 同一个 `{code,msg,data}` 信封，
+// `code == 0` 才算业务成功（见 `balance.rs::envelope`）。路径依据上游 wasm 版
+// （`Agent2Providers` 的 `monkeycode` 实现）与本家 `client::get_json` 的实测形态一致。
+
+/// 钱包余额：`{"balance":<毫积分>,"daily_token_balance":…,"daily_token_limit":…,"id":…}`
+///
+/// ⚠️ 单位是**毫积分**（1 积分 = 1000），见 `balance::MILLI_PER_POINT`。
+pub const WALLET_PATH: &str = "/api/v1/users/wallet";
+
+/// 钱包流水：`?page=&size=&next_token=` → `{transactions:[…],page:{…}}`
+pub const WALLET_TRANSACTIONS_PATH: &str = "/api/v1/users/wallet/transaction";
+
+/// 订阅信息：`{"plan","expires_at","current_period_end","billing_status","auto_renew",…}`
+pub const SUBSCRIPTION_PATH: &str = "/api/v1/users/subscription";
+
 /// 任务列表的查询串：`discoverImageId` 取最近 5 条任务（见 `login.rs`）
 pub const TASKS_DISCOVER_QUERY: &str = "?page=1&size=5";
 
