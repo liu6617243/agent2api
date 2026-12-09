@@ -213,7 +213,7 @@ fn auto_member_accounts<'a>(
         .get(provider)
         .into_iter()
         .flatten()
-        .filter(|id| usable.iter().any(|known| known == id))
+        .filter(|id| usable.iter().any(|known| known == id.as_str()))
         .cloned()
         .collect();
     // 排序表里没有的（刚添加、尚未进快照的账号）按原序补在后面，不丢号。
