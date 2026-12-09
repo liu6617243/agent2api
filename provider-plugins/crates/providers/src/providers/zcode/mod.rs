@@ -639,6 +639,12 @@ impl Provider for ZcodeProvider {
         payload: &'a Value,
     ) -> SendFuture<'a, Value> {
         Box::pin(async move {
+            // 添加账号时，网关先问动态登录方式；此刻账号尚未创建，`account`
+            // 为空。这个查询是纯元数据，必须早于版本刷新、配置同步和账号读取
+            // 返回，否则「读取账号失败：账号不存在」会把第一次添加账号卡死。
+            if action == "auth.methods" {
+                return Ok(login_methods_json());
+            }
             if let Some(outcome) = admin::machine_action(action, payload) {
                 if !action.starts_with("claim.verification.") {
                     claim::refresh_app_version_override(ctx).await;
@@ -1063,6 +1069,24 @@ pub(super) fn identity_headers(user_agent_suffix: Option<&str>) -> Vec<(String, 
 
 // ─── 小工具 ────────────────────────────────────────────────────
 
+/// 动态登录方式（网关 `auth.methods` 的 camelCase 契约）。
+///
+/// 与 `meta().with_login(...)` 的展示声明保持一致；真正驱动添加账号表单的是
+/// 这份返回值。网页登录由 `login_start` 返回上游授权地址与轮询间隔，所以这里
+/// 不构造 URL，也不需要账号、地区以外的任何运行时状态。
+fn login_methods_json() -> Value {
+    serde_json::json!({ "methods": [{
+        "methodIndex": 0,
+        "type": "oauth",
+        "label": "网页登录",
+        "instructions": "打开 ZCode 授权页，完成后自动收下账号",
+        "prompts": [],
+        "localOnly": false,
+        "manualCallback": false,
+        "callbackInput": "url",
+    }] })
+}
+
 /// 协议的 `headers`（`BTreeMap`）→ 本模块内部用的同名形态（键已小写）。
 fn header_map(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     headers
@@ -1284,4 +1308,28 @@ async fn normalize(
         secret,
         desktop: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login_methods_json;
+
+    #[test]
+    fn auth_methods_describe_the_existing_web_login_without_an_account() {
+        // 回归：第一次添加账号时 account 为空。auth.methods 若落到通用
+        // admin_action 的账号读取分支，会直接报「读取账号失败：账号不存在」，
+        // 用户连登录按钮都看不到。这里钉住表单所依赖的完整契约。
+        let value = login_methods_json();
+        let methods = value["methods"].as_array().expect("methods 必须是数组");
+        assert_eq!(methods.len(), 1);
+        let method = &methods[0];
+        assert_eq!(method["methodIndex"], 0);
+        assert_eq!(method["type"], "oauth");
+        assert_eq!(method["label"], "网页登录");
+        assert_eq!(method["localOnly"], false);
+        assert_eq!(method["manualCallback"], false);
+        assert_eq!(method["callbackInput"], "url");
+        assert!(method["prompts"].as_array().is_some_and(Vec::is_empty));
+        assert!(method["instructions"].as_str().is_some_and(|text| text.contains("ZCode")));
+    }
 }
