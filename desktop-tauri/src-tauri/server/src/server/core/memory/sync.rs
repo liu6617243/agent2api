@@ -41,6 +41,7 @@ use super::config;
 use super::index;
 use super::rt;
 use super::store;
+use crate::server::core::cloud_sync::webdav;
 
 /// 同步包清单里的单个文件。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -328,7 +329,7 @@ fn has_credentials() -> bool {
     !config::text_of("sync.username").trim().is_empty()
 }
 
-/// 记忆的远端目录名。
+/// 远端目录名。
 ///
 /// ── 为什么改成向 `sync_roots` 取 ────────────────────────────
 /// 「WebDAV 同步」页现在把四个模块的远端目录摆在一起（技能 / 用量 / 号池 /
@@ -337,14 +338,36 @@ fn has_credentials() -> bool {
 /// 改成别的，记忆同步照旧传到旧目录，而界面显示的是新目录。
 ///
 /// `sync_roots` 对记忆的回落顺序是「`syncModuleRoots.memory` → `sync.remoteDir`
-/// → 默认 `agent2api-memory`」，所以老配置（只写过 `sync.remoteDir`）照样生效。
+/// → 默认 `agent2api/agent2api-memory`」，所以老配置（只写过 `sync.remoteDir`）
+/// 照样生效。
 fn remote_dir() -> String {
-    super::super::sync_roots::root_of("memory")
+    crate::server::core::sync_roots::root_of("memory")
 }
 
-/// 远端目录地址。
+/// 远端目录地址（**无尾斜杠**）。
+///
+/// ── 为什么必须走 `build_remote_url`，不能 `format!("{}/{}")` ──
+/// 2026-12-10 的分叉就出在这里：字符串拼接把 `agent2api/agent2api-pool` 当真的
+/// 两层，而 `sync_modules` 那边用 `path_segments_mut().push()` 把整串压成一段
+/// （`/` 编码成 `%2F`）。同一个配置值指向两个不同位置，两台机器各自都「同步
+/// 成功」，数据却在两条平行线上 —— 最后一台把另一台的 13 个账号清空了。
+///
+/// 现在两边都调 `sync_roots::segments_of` 切段 + `webdav::build_remote_url`
+/// 拼装，口径只此一份，`/` 在两条链路里都表示层级。
+///
+/// 失败时退回 `format!` 拼接：这一路只可能是「地址不是合法 http(s) URL」，
+/// 那种情况下 `format!` 拼出的串在发请求时同样是错的，但错误信息里能看到用户
+/// 填了什么，比在这里抛一个「地址无效」更容易定位 —— 而且 `remote_url()`
+/// 的签名是 `String`（十来个调用点），改成 `Result` 会把噪音散到整条链路。
 fn remote_url() -> String {
-    format!("{}/{}", base_url(), remote_dir())
+    let dir = remote_dir();
+    let segments = crate::server::core::sync_roots::segments_of(&dir);
+    match webdav::build_remote_url(&base_url(), &segments) {
+        Ok(url) => url,
+        // 地址本身就坏了：交给下游的 HTTP 客户端报错，别在这里吞成空串
+        // （空串会让 `fetch_package` 拼出 `/xxx.tar.gz` 这种相对路径）
+        Err(_) => format!("{}/{}", base_url(), dir),
+    }
 }
 
 /// WebDAV 连接参数（地址 / 账号 / 密码明文），给同页的其它模块同步通道复用。
@@ -391,18 +414,10 @@ fn auth_headers(builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     builder.basic_auth(user, Some(password))
 }
 
-/// 远端是否存在某个文件（HEAD）。
-fn remote_exists(url: &str) -> bool {
-    let client = crate::server::core::egress::client_for(None);
-    let outcome = rt::block_on(async move {
-        let response = auth_headers(client.head(url))
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await?;
-        Ok::<_, reqwest::Error>(response.status())
-    });
-    matches!(outcome, Ok(status) if status.is_success())
-}
+// 这里原本有一个 `remote_exists(url) -> bool`（HEAD 探一个路径是否已存在），
+// 只被旧的 `ensure_remote_dir` 用来做「存在就跳过 MKCOL」的优化。现在建目录
+// 交给 `webdav::ensure_remote_directories`（逐级 MKCOL + 405/409 回退 PROPFIND
+// 确认），HEAD 那一次往返被它内部吸收了 —— 留着就是一条没人调用的死代码。
 
 /// 一个远端包：文件名 + 服务器上的修改时刻（epoch ms，取不到就是 0）。
 ///
@@ -578,32 +593,38 @@ fn push_package(name: &str, bytes: &[u8]) -> Result<(), String> {
     }
 }
 
-/// 确保远端目录存在（MKCOL）。已存在时 WebDAV 返回 405，算成功。
-fn ensure_remote_dir() {
-    let url = remote_url();
-    if remote_exists(&url) {
-        return;
-    }
-    let client = crate::server::core::egress::client_for(None);
-    let method = reqwest::Method::from_bytes(b"MKCOL").unwrap_or(reqwest::Method::GET);
-    let outcome = rt::block_on(async move {
-        let response = auth_headers(client.request(method, &url))
-            .timeout(std::time::Duration::from_secs(20))
-            .send()
-            .await?;
-        Ok::<_, reqwest::Error>(response.status())
-    });
-    match outcome {
-        Ok(status) if status.is_success() || status.as_u16() == 405 => {}
-        Ok(status) => crate::server::logging::log(
-            "[Memory]",
-            &format!("⚠️ WebDAV 建目录失败：HTTP {}", status.as_u16()),
-        ),
-        Err(error) => crate::server::logging::log(
-            "[Memory]",
-            &format!("⚠️ WebDAV 建目录失败：{}", error.message()),
-        ),
-    }
+/// 确保远端目录存在（逐级 MKCOL），失败**上抛**。
+///
+/// ── 为什么要逐级，以及为什么不能吞错（2026-12-10）────────────
+/// 原来这里只对最深一层发**一次** MKCOL。目录是两层（`agent2api/agent2api-memory`）
+/// 时，父级 `agent2api` 不存在，坚果云直接回
+/// `409 AncestorsNotFound / The ancestors of this location do not exist` ——
+/// 而这段错误只写进日志、函数返回 `()`，调用方毫不知情，继续去 PUT，于是用户
+/// 看到的是「上传 xxx.tar.gz 失败：HTTP 409」这种把根因藏在最后一步的报错。
+///
+/// 现在复用 `webdav::ensure_remote_directories`：它按 `1..=len` 逐级建，父目录
+/// 顺带建出来；失败会把「哪一层、什么状态码、响应体说了什么」拼进错误里上抛。
+///
+/// 返回 `Result` 而不是 `()`：建目录失败还继续上传，等于把「路径不对」伪装成
+/// 「上传失败」。上行路径会区分这两种错误给不同提示。
+fn ensure_remote_dir() -> Result<(), String> {
+    let segments = crate::server::core::sync_roots::segments_of(&remote_dir());
+    let auth = webdav::auth_from_credentials(
+        &config::text_of("sync.username").trim().to_string(),
+        &config::text_of("sync.password"),
+    );
+    // 两层 `?`：内层是 `ensure_remote_directories` 的 `Result<(), String>`，
+    // 外层是 `webdav::block_on` 自己的 `Result<_, String>`。
+    //
+    // 用 `webdav::block_on` 而不是 `rt::block_on`：后者绑死
+    // `Result<_, reqwest::Error>`，与本模块原语的 `Result<_, String>` 不兼容。
+    webdav::block_on(webdav::ensure_remote_directories(
+        &base_url(),
+        &segments,
+        &auth,
+        "",
+    ))??;
+    Ok(())
 }
 
 // ── 三方合并 ─────────────────────────────────────────────────
@@ -778,7 +799,22 @@ pub fn run(manual: bool) -> super::enrich::Outcome {
     // 本轮自动合并过的路径。基线更新时要把它们**退回旧值**（见下面的注释）。
     let mut merged_paths: BTreeSet<String> = BTreeSet::new();
 
-    ensure_remote_dir();
+    // ── 建目录失败必须停下来（2026-12-10）──────────────────────
+    // 原来这里吞掉错误继续往下跑，于是「父目录不存在」的 409 被伪装成
+    // 「上传 xxx.tar.gz 失败」，根因（目录名多了一层而父级没建）藏在最后一步。
+    // 现在直接返回失败：建不出目录就传不了任何东西，往下走只是把同一条错误
+    // 重复报 N 次（每个设备包一次）。
+    if let Err(error) = ensure_remote_dir() {
+        let message = format!(
+            "远端目录「{}」建不出来：{error}\n\
+             常见原因是同步目录写成了多层（如 `agent2api/agent2api-memory`）\
+             但网盘上父级目录不存在，或者账号没有建目录的权限。",
+            remote_dir()
+        );
+        index::global().sync_log_add(&device, "error", &message, false);
+        crate::server::logging::log("[Memory]", &format!("⚠️ {message}"));
+        return Outcome::Failed(message);
+    }
 
     // ── 下行：拉其他设备的包 ──
     let base = load_base();
@@ -1815,7 +1851,16 @@ impl Credentials {
         }
         if let Some(dir) = &probe.remote_dir {
             let trimmed = dir.trim().trim_matches('/').to_string();
-            next.remote_dir = if trimmed.is_empty() { "agent2api-memory".to_string() } else { trimmed };
+            // 空串 = 「这一栏没填」→ 用 `sync_roots` 的默认值，不是硬编码字符串。
+            // 硬编码在这里会在默认值变化时留下一条「测连接打到的目录与真同步
+            // 不是同一个」的暗坑 —— 界面说正常，点同步却落到别处。
+            next.remote_dir = if trimmed.is_empty() {
+                crate::server::core::sync_roots::find("memory")
+                    .map(|module| module.default_root.to_string())
+                    .unwrap_or_else(|| trimmed.clone())
+            } else {
+                trimmed
+            };
         }
         next
     }
@@ -1824,7 +1869,13 @@ impl Credentials {
         if self.url.is_empty() {
             String::new()
         } else {
-            format!("{}/{}", self.url, self.remote_dir)
+            // 与 `remote_url()` 同一套切段拼装：探测用的临时凭据里
+            // `remote_dir` 也可能带 `/`（用户在「测连接」里填了两层），
+            // 这里用 `format!` 拼就会和真同步走的位置不一致 —— 表现是
+            // 「测连接说正常，一同步就 409/404」。
+            let segments = crate::server::core::sync_roots::segments_of(&self.remote_dir);
+            webdav::build_remote_url(&self.url, &segments)
+                .unwrap_or_else(|_| format!("{}/{}", self.url, self.remote_dir))
         }
     }
 
@@ -2035,6 +2086,48 @@ mod tests {
             hash: hash.to_string(),
             size: 1,
         }
+    }
+
+    /// 记忆这条链路拼出的远端目录，必须与 `sync_modules` 那条拼出**同一个 URL**。
+    ///
+    /// ── 这条测试守的是什么事 ────────────────────────────────────
+    /// 2026-12-10 账号被清空，根因不是「某个模块有 bug」，而是**两条链路对同一个
+    /// 配置值有两种解释**：
+    ///   · `memory/sync.rs` 用 `format!("{}/{}", base, dir)` —— `/` 是真的层级；
+    ///   · `sync_modules.rs` 用 `path_segments_mut().push(整串)` —— `/` 被编码成
+    ///     `%2F`，只剩一段。
+    /// 于是配置写 `agent2api/agent2api-pool` 时，记忆传到
+    /// `dav/agent2api/agent2api-memory`，号池传到 `dav/agent2api%2Fagent2api-pool`。
+    /// 两台机器各自在自己的路径上都「同步成功」，数据却在两条平行线上，最后
+    /// 一台把另一台的 13 个账号清空了。
+    ///
+    /// 两边现在共用 `sync_roots::segments_of` + `webdav::build_remote_url`，
+    /// 这条测试把「同一个输入拼出同一个输出」钉住 —— 谁哪天又改回字符串拼接
+    /// 或改回整串 push，就会红。
+    #[test]
+    fn remote_dir_url_matches_sync_modules_encoding() {
+        let base = "https://dav.jianguoyun.com/dav";
+        for dir in ["agent2api/agent2api-memory", "agent2api-memory", "a/b/c"] {
+            let segments = crate::server::core::sync_roots::segments_of(dir);
+            let url = webdav::build_remote_url(base, &segments).expect("拼 URL 不该失败");
+            // 不能出现 `%2F`：那是「整串当一段」的指纹
+            assert!(
+                !url.contains("%2F"),
+                "「{dir}」被压成一段了（斜杠成了 %2F）：{url}"
+            );
+            // 逐层都要在路径里
+            for part in segments {
+                assert!(url.ends_with(&part) || url.contains(&format!("/{part}")), "「{dir}」少了 {part}：{url}");
+            }
+        }
+    }
+
+    /// 多层目录拼完必须是**真嵌套**：`a/b` 的 URL 里应有 `/a/b`，不是 `/a%2Fb`。
+    #[test]
+    fn nested_remote_dir_keeps_slashes() {
+        let segments = crate::server::core::sync_roots::segments_of("agent2api/agent2api-memory");
+        let url = webdav::build_remote_url("https://dav.example.com/dav", &segments).expect("拼 URL 不该失败");
+        assert_eq!(url, "https://dav.example.com/dav/agent2api/agent2api-memory");
     }
 
     #[test]

@@ -52,7 +52,8 @@ use serde_json::{json, Map, Value};
 use tar::{Archive, Builder, Header};
 
 use crate::server::access;
-use crate::server::core::cloud_sync::{sha256_hex, webdav};
+use crate::server::core::cloud_sync::sha256_hex;
+use crate::server::core::cloud_sync::webdav::{self, block_on};
 use crate::server::core::memory;
 use crate::server::core::memory::index;
 use crate::server::core::{skills_hub, sync_roots};
@@ -69,37 +70,9 @@ const MAX_PACK_BYTES: usize = 50 * 1024 * 1024;
 /// 表快照的上限。用量按天聚合、号池是账号列表，正常都在几百 KB 量级。
 const MAX_TABLE_BYTES: usize = 64 * 1024 * 1024;
 
-/// 在可能已处于异步上下文里等一个 future（本模块的 webdav 原语都是 async）。
-///
-/// 为什么不用 `memory::rt::block_on`：那个签名绑死 `Result<_, reqwest::Error>`
-/// （它服务的是「记忆引擎内部自己拼的 reqwest 请求」），而 `cloud_sync::webdav`
-/// 的公开原语返回 `Result<_, String>`（错误已经翻译成人能读的文案）。为迁就
-/// 它去改那套错误翻译，会把「坚果云流量配额耗尽」这类原始原因压成通用错误。
-///
-/// ── 三种上下文三种等法，与 `memory::rt::block_on` 逐条对齐 ──────
-/// 这一层不发明新规则，照抄仓里已经跑了几个月的判据（`core/memory/rt.rs`）：
-///   · 没有运行时（普通线程、单元测试）→ 自建 current_thread 跑完；
-///   · 多线程运行时（网关 worker，以及 `spawn_blocking` 的阻塞线程）→
-///     `block_in_place` 让出 worker 再等；
-///   · current_thread 运行时 → 硬等会把唯一的 worker 卡死，报错。
-///
-/// 第二条在阻塞线程上是否成立，不是靠猜：`api::memory::post_sync_run` 走的正是
-/// 「`blocking::run`（spawn_blocking）→ 内部 `memory::rt::block_on` →
-/// `block_in_place`」这条链，而记忆同步在真机上长期可用。本模块的入口
-/// （`api::sync_modules::post_run`）与它同形，所以判据可以照搬。
-fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, String> {
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("创建运行时失败：{error}"))?;
-        return Ok(runtime.block_on(future));
-    };
-    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
-        return Err("当前运行时不能安全阻塞等待（current_thread 运行时）".to_string());
-    }
-    Ok(tokio::task::block_in_place(|| handle.block_on(future)))
-}
+// 本模块里几十处 `block_on(...)` 用的是 `cloud_sync::webdav::block_on`（模块顶部
+// 已 `use`）。判据与实现都在那边 —— 记忆同步现在也要调同一个
+// `ensure_remote_directories`，第三份复制没有意义。
 
 // ── 状态 ─────────────────────────────────────────────────────
 
@@ -358,17 +331,41 @@ fn endpoint() -> Result<Endpoint, String> {
     })
 }
 
+/// 把配置里的目录名切成 URL 段：`agent2api/agent2api-pool` → 两段。
+///
+/// ── 为什么必须切，不能整串当一段 ────────────────────────────
+/// `url` crate 的 `path_segments_mut().push()` 会把 `/` **编码成 `%2F`** —— 官方
+/// 文档原话是「except that `%` and `/` characters are also encoded」，示例
+/// `.push("2/100%.png")` 得到 `2%2F100%25.png`。也就是说整串 push 进去，网盘上
+/// 只会建出**一个名字里带斜杠的目录**，而不是两层目录。
+///
+/// 2026-12-10 的账就是这么做错的：记忆中枢那条链路用 `format!` 字符串拼接（真两
+/// 层），本模块用 `push`（`%2F` 单段）。同一个配置值 `agent2api/agent2api-pool`
+/// 被解释成两个不同位置，两台机器的界面都显示「同步成功」，数据却在两条平行线
+/// 上，最后一台把另一台的 13 个账号清空了。
+///
+/// 切段口径收在 `sync_roots::segments_of`（全仓唯一一份）—— 本模块与
+/// `memory::sync` 都调它，配置里的 `/` 才真的表示层级。
+fn root_segments(root: &str) -> Vec<String> {
+    sync_roots::segments_of(root)
+}
+
 /// 模块远端目录的 URL（**带尾斜杠**：列目录与拼文件名都以它为基础）。
 fn module_dir_url(endpoint: &Endpoint, root: &str) -> Result<String, String> {
-    let segments = vec![root.trim_matches('/').to_string()];
+    let segments = root_segments(root);
     let url = webdav::build_remote_url(&endpoint.base_url, &segments)?;
     Ok(format!("{}/", url.trim_end_matches('/')))
 }
 
 fn ensure_module_dir(endpoint: &Endpoint, root: &str) -> Result<(), String> {
-    let segments = vec![root.trim_matches('/').to_string()];
+    let segments = root_segments(root);
     // 两层 `?`：`ensure_remote_directories` 返回 `Result<(), String>`，
     // `block_on` 又在外面套了一层 —— 见 `block_on` 的注释。
+    //
+    // 它内部是 `for depth in 1..=segments.len()` 逐级 MKCOL，所以父目录
+    // （`agent2api`）不存在时会先把它建出来，再建子目录。这正是多层路径
+    // 能成立的前提 —— 记忆那条链路就是因为只对最深一层发一次 MKCOL，
+    // 父级缺失时报 `AncestorsNotFound`（409）。
     block_on(webdav::ensure_remote_directories(
         &endpoint.base_url,
         &segments,
@@ -1987,6 +1984,52 @@ mod tests {
             hash: hash.to_string(),
             size: 1,
         }
+    }
+
+    /// 多层目录必须拼成**真的两层**，而不是一个名字里带 `%2F` 的目录。
+    ///
+    /// 2026-12-10 分叉的直接原因就在这里：`url` crate 的
+    /// `path_segments_mut().push()` 会把 `/` 编码成 `%2F`，整串 push 进去就只剩
+    /// 一段。而记忆中枢那条链路用 `format!` 字符串拼接，是真两层。同一个配置值
+    /// `agent2api/agent2api-pool` 于是指向两个不同位置 —— 两台机器各自都「同步
+    /// 成功」，数据却在两条平行线上，最后一台把另一台的 13 个账号清空了。
+    ///
+    /// 这条测试锁住「切段之后拼出来的 URL 是两层」这个前提：断言里必须出现
+    /// `/agent2api/agent2api-pool`，且**不能**出现 `%2F`。
+    #[test]
+    fn module_dir_url_keeps_nested_layers() {
+        let endpoint = Endpoint {
+            base_url: "https://dav.example.com/dav".to_string(),
+            auth: None,
+        };
+        let url = module_dir_url(&endpoint, "agent2api/agent2api-pool").expect("拼 URL 不该失败");
+        assert_eq!(url, "https://dav.example.com/dav/agent2api/agent2api-pool/");
+        assert!(
+            !url.contains("%2F"),
+            "斜杠被编码成了 %2F，说明还在把整串当一段：{url}"
+        );
+
+        // 单层必须和以前一样（不能因为改成切段就把单层拼坏）
+        let single = module_dir_url(&endpoint, "agent2api-pool").expect("拼 URL 不该失败");
+        assert_eq!(single, "https://dav.example.com/dav/agent2api-pool/");
+    }
+
+    /// 三层也必须能拼（`segments_of` 是通用的，不该只支持两层）。
+    #[test]
+    fn module_dir_url_supports_three_layers() {
+        let endpoint = Endpoint {
+            base_url: "https://dav.example.com/dav".to_string(),
+            auth: None,
+        };
+        let url = module_dir_url(&endpoint, "a/b/c").expect("拼 URL 不该失败");
+        assert_eq!(url, "https://dav.example.com/dav/a/b/c/");
+    }
+
+    /// 切段函数必须与 `sync_roots::segments_of` 同源 —— 两条链路一个口径。
+    #[test]
+    fn root_segments_delegates_to_sync_roots() {
+        assert_eq!(root_segments("agent2api/agent2api-pool"), sync_roots::segments_of("agent2api/agent2api-pool"));
+        assert_eq!(root_segments("x"), vec!["x".to_string()]);
     }
 
     /// 2026-12-10 事故回归：远端 `accounts` 为空数组时，不许清空本机账号。

@@ -42,6 +42,37 @@ fn method_mkcol() -> Method {
     Method::from_bytes(b"MKCOL").expect("MKCOL 是合法 HTTP 方法")
 }
 
+/// 在**可能已处于异步上下文**的同步函数里等一个 future。
+///
+/// ── 为什么这个泛型版本放在 webdav 而不是 `memory::rt` ──────────
+/// `memory::rt::block_on` 的签名绑死 `Result<_, reqwest::Error>`（它服务的是
+/// 记忆引擎内部自己拼的 reqwest 请求）。而本模块的原语返回
+/// `Result<_, String>`（错误已经翻译成人能读的文案，比如「坚果云流量配额耗尽」）。
+/// 为迁就前者去改错误翻译，会把原始原因压成通用错误。
+///
+/// `sync_modules` 里原本自己写了一份同样的逻辑（注释里逐条对齐过
+/// `memory::rt`）。现在记忆同步也要调本模块的 `ensure_remote_directories`，
+/// 与其让第三份出现，不如收到这里 —— 三处共用一套判据。
+///
+/// ── 三种上下文三种等法 ──────────────────────────────────────
+///   · 没有运行时（普通线程、单元测试）→ 自建 current_thread 跑完；
+///   · 多线程运行时（网关 worker、`spawn_blocking` 的阻塞线程）→
+///     `block_in_place` 让出 worker 再等；
+///   · current_thread 运行时 → 硬等会把唯一的 worker 卡死，报错。
+pub(crate) fn block_on<F: std::future::Future>(future: F) -> Result<F::Output, String> {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("创建运行时失败：{error}"))?;
+        return Ok(runtime.block_on(future));
+    };
+    if handle.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+        return Err("当前运行时不能安全阻塞等待（current_thread 运行时）".to_string());
+    }
+    Ok(tokio::task::block_in_place(|| handle.block_on(future)))
+}
+
 /// ── 自定义 User-Agent ───────────────────────────────────────
 /// 少数 WebDAV 服务（如中国科技云数据胶囊）把凭据绑到「应用类型」上，并按
 /// User-Agent 校验它；UA 不含该应用名就拒绝。`user_agent` 为空 = 不覆盖。

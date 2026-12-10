@@ -346,6 +346,22 @@ function poolNote(): string {
 }
 
 /**
+ * 新目录名 → 旧版单层目录名（`agent2api/agent2api-pool` → `agent2api-pool`）。
+ *
+ * 只用来在「已收进父目录」那句提示的悬停里告诉用户「原来那个目录叫什么」——
+ * 2026-12-10 把四个模块收进 `agent2api/` 之后，老机器上显式存过旧默认值的那一格
+ * 会自动跟着新默认走。如果旧目录里还有没同步过来的数据，用户需要知道改回哪一串
+ * 才能先把旧数据同步一次。
+ *
+ * 判据与后端 `is_legacy_default` 同形：取最后一段。这样默认值将来再变（比如加
+ * 到三层），这里不用跟着改。
+ */
+function legacyOf(root: string): string {
+  const parts = root.split('/').filter(Boolean)
+  return parts.length > 1 ? parts[parts.length - 1] : root
+}
+
+/**
  * 存储类型的可选档位。
  *
  * `s3` 存得下、跑不起来（打包与列目录还是 WebDAV 那套），所以它带 `disabled`：
@@ -593,7 +609,11 @@ function WebdavSync(): React.ReactElement {
         id: 'memory',
         label: '记忆中枢',
         root: data.remoteDir,
-        defaultRoot: 'agent2api-memory',
+        // 与 `sync_roots::MODULES` 里 memory 的 `default_root` 必须一致。
+        // 这里是 `/api/sync-modules` 还没回来时的兜底行，只影响首帧的
+        // 「恢复默认」占位；写死单层会让首帧显示 `/agent2api-memory`，
+        // 数据回来后又变成 `/agent2api/agent2api-memory`，看着像配置被改了。
+        defaultRoot: 'agent2api/agent2api-memory',
         custom: false,
         selfManaged: false,
         state: data.lastSyncAt
@@ -679,7 +699,7 @@ function WebdavSync(): React.ReactElement {
           它和地址 / 账号 / 密码看着像一类（都能改「连哪儿」），但改它的后果
           完全不同：地址填错只是连不上，改一眼就看出来；远端目录改错会让两台
           设备指向**两个互不相干的包**，各自同步都「成功」，却永远看不到对方
-          的数据 —— 这种错没有任何报错会提示。它的默认值（`agent2api-memory`）
+          的数据 —— 这种错没有任何报错会提示。它的默认值（`agent2api/agent2api-memory`）
           对所有人都对，所以它从「怎么连」里拿出去，退回配置页「高级」那一栏，
           要改的人自己会去找。这张卡只管三件事：连哪、用谁连、密码。 */}
       <section className='mm-cfg-card' ref={credentialCard}>
@@ -1063,6 +1083,23 @@ function WebdavSync(): React.ReactElement {
                   )}
                   {row.legacy ? (
                     <span className='mm-quick-warn'> · {t('沿用旧配置，改一次即写入新位置')}</span>
+                  ) : null}
+                  {/* 存过旧版单层默认值的机器：后端把这一格判成「没配过」，跟着新
+                      默认（`agent2api/` 下）走。用户没动过任何设置，网盘上却多出
+                      一个 `agent2api/` —— 不说一句会以为是自己误操作。
+                      与上面 `legacy` 互斥：`legacy` 是「用了老配置项」，
+                      `migrated` 是「老配置项/老存值等于旧默认值，本轮已按新默认解析」。 */}
+                  {row.migrated ? (
+                    <span
+                      className='mm-quick-warn'
+                      title={t(
+                        '这一格原来存的是旧版单层目录名，现在四个模块统一收进「agent2api/」父目录，所以按新的「{root}」解析。旧目录里的数据不会被合并进来 —— 如果那边的数据还要，先把它改回「{legacy}」同步一次，再改回新目录。',
+                        { root: row.root, legacy: legacyOf(row.root) }
+                      )}
+                    >
+                      {' · '}
+                      {t('已收进「agent2api/」父目录（原为单层）')}
+                    </span>
                   ) : null}
                   {/* 号池是唯一会删数据的通道，那句警告必须常驻（见 `poolNote`）。 */}
                   {row.id === 'pool' ? (

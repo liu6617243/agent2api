@@ -1493,6 +1493,18 @@ export type SyncModuleRow = {
    */
   legacy?: boolean
   /**
+   * 存过**旧版单层默认值**（如 `agent2api-pool`），这轮按新默认（两层
+   * `agent2api/agent2api-pool`）解析。
+   *
+   * 2026-12-10 把四个模块收进 `agent2api/` 父目录。老机器里显式存过旧默认值的，
+   * 后端 `is_legacy_default` 判成「没配过」让它跟着新默认走 —— 否则老机器用单层、
+   * 新装的机器用两层，正是这次账号清空事故的分叉形态反向重演。
+   *
+   * 前端要据此说一句「目录位置变了」：用户没动过任何设置，网盘上却突然多出一个
+   * `agent2api/`，不说清楚会以为是自己误操作。
+   */
+  migrated?: boolean
+  /**
    * 是否由本模块自己的「立即同步」跑。
    *
    * `memory` 为 false：它的立即同步走 `/api/memory/sync/run`（带冲突队列），
