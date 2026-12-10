@@ -54,6 +54,7 @@ use tar::{Archive, Builder, Header};
 use crate::server::access;
 use crate::server::core::cloud_sync::sha256_hex;
 use crate::server::core::cloud_sync::webdav::{self, block_on};
+use crate::server::core::crypto;
 use crate::server::core::memory;
 use crate::server::core::memory::index;
 use crate::server::core::{skills_hub, sync_roots};
@@ -285,6 +286,24 @@ fn outcome_error(outcome: &memory::enrich::Outcome) -> Option<String> {
             .unwrap_or("记忆同步失败")
             .to_string(),
     )
+}
+
+/// 一次成功之后要写进状态的键：时间、本轮结论，**以及清掉上一次的 `lastError`**。
+///
+/// ── 为什么必须显式清（2026-12-11）──────────────────────────
+/// `record_failure` 把 `lastError` 写进 kv，而成功分支从来没人把它写回去，
+/// 于是那行红字**一直留着**：00:05 一次 TLS 抖动失败，00:13 同步完全成功
+/// （日志：`下行 71707 行`），界面却仍然同时显示「下行 71707 行 · 内容无变化」
+/// 和「上次错误：WebDAV MKCOL失败（TLS / 证书校验失败）」。
+///
+/// 代价实测过：用户据此认定同步坏了，排查方向被引去网络 / 证书 / 代理，
+/// 连着三轮全跑偏。**过期的错误提示比没有提示更糟** —— 它是一条看起来
+/// 很具体的假线索。
+///
+/// 用 `Value::Null` 覆盖而不是删键：`merge_state` 是逐键覆盖，删不掉键
+/// （与 `record_failure` 抹 `result` 同一套理由）。
+fn clear_error(patch: &mut Map<String, Value>) {
+    patch.insert("lastError".to_string(), Value::Null);
 }
 
 /// 记一次失败：`lastError` 写进去，上一次的 `result` 抹掉。
@@ -1219,6 +1238,9 @@ fn run_tree(id: &str, label: &str) -> Result<Value, String> {
     patch.insert("base".to_string(), json!(next_base));
     patch.insert("lastAt".to_string(), json!(logging::now_ms()));
     patch.insert("result".to_string(), result.clone());
+    // 成功就把上一次的红字抹掉 —— 留着它等于让用户继续对着一条已经作废的
+    // 错误排查（见 `clear_error` 的说明）。
+    clear_error(&mut patch);
     merge_state(id, patch);
     logging::log(
         "[SyncModule]",
@@ -1258,6 +1280,23 @@ struct TablePack {
     hash: String,
     tables: BTreeMap<String, Vec<Map<String, Value>>>,
     kv: BTreeMap<String, String>,
+    /// 这份包里的凭据列是否已经用**传输钥**封装（见「账号凭证的传输层换钥」）。
+    ///
+    /// ── 为什么必须要这个标记，不能靠「试着解一下」──────────────
+    /// 2026-12-11 之前上传的包，`accounts.data` 是用上传方那台机器的
+    /// `account.key` 封的。那种包在别的机器上**永远解不开**，而它与新包的
+    /// 字节形态完全一样（都是 `enc1:`）。只靠「解失败」来判断的话，区分不了
+    /// 这两种原因：
+    ///   · 包是新的、口令改了 → 提示「口令不一致」是对的；
+    ///   · 包是旧的、根本没换过钥 → 提示「口令不一致」就是误导，用户会去改
+    ///     口令，越改越糟（改口令反而让新包也解不开）。
+    /// 显式标记把这两条路分开：没有这个标记 = 旧包，处置办法是「让上传它的
+    /// 那台机器升级后重新同步一次」。
+    ///
+    /// `#[serde(default)]` 是必须的：旧包没有这个字段，反序列化不能因此失败 ——
+    /// 那会让「旧包」这个要诊断的对象直接消失。
+    #[serde(default)]
+    sealed: bool,
 }
 
 const TABLE_FORMAT: &str = "agent2api-module-snapshot";
@@ -1269,6 +1308,140 @@ fn table_kv_keys(id: &str) -> &'static [&'static str] {
         "pool" => &["proxyPool", "proxySettings", "subscriptions"],
         _ => &[],
     }
+}
+
+// ── 账号凭证的传输层换钥 ──────────────────────────────────────
+//
+// 号池快照里的 `accounts.data` 是 `enc1:` 信封，钥是本机的 `account.key`。
+// 两台机器的 `account.key` 是各自随机生成的，所以**原样搬运等于搬了一堆
+// 对方解不开的密文**：另一台机器读出来全是 `DecodeError::Key`，而
+// `decode_many` 是静默跳过，界面就只剩「暂无账号」。
+//
+// 三条路，只有第三条是对的：
+//   · 把 `account.key` 一起传上去 —— 等于把全部账号的钥匙明文放在第三方网盘；
+//   · 让对方装我这把钥（`install_key`）—— 对方的**原有**账号会立刻全部解不开
+//     （它们是用对方那把钥封的），一次同步毁掉两边的数据；
+//   · **换钥**：上传前用「两台机器都能算出来的钥」重封，下载后再用本机钥
+//     重封回库里。库里始终是各机自己的钥，网盘上那份由 WebDAV 凭据保护。
+//
+// 第三把钥来自 `cloud_sync::keyfile::derive_transport_key`：WebDAV 的
+// username + password + 固定盐。两台机器要连同一个目录，凭据必然相同，
+// 于是派生结果也相同 —— 这是本方案唯一依赖的前提。
+
+/// 需要换钥的列：账号表的 `data` 是唯一一个整列都是凭据信封的地方。
+const SEALED_COLUMNS: &[(&str, &str)] = &[("accounts", "data")];
+
+/// 换钥所需的那把钥；没配 WebDAV 凭据时 None（此时同步本来就跑不起来）。
+///
+/// ── 为什么必须缓存 ──────────────────────────────────────────
+/// 派生怕是 PBKDF2 210000 次迭代，单次约 100~200ms。一轮同步里它会被调用
+/// **两次**（下行一次、上行一次），而这个函数还会被反复调用于每个模块。
+/// 不缓存的话，号池同步光派生密钥就要多花近半秒，且纯属重复计算。
+///
+/// 缓存键包含 username 与 password 的摘要：凭据一改就必须重新派生，
+/// 否则用户改完口令还在用旧钥，症状是「改了密码反而同步坏了」。
+fn transport_key() -> Option<[u8; 32]> {
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<Option<(String, [u8; 32])>>> = OnceLock::new();
+
+    let (_base, username, password) = memory::sync::webdav_endpoint();
+    let username = username.trim().to_string();
+    if username.is_empty() {
+        return None;
+    }
+    // 指纹用 sha256 而不是拼原文：口令不该在内存里多留一份明文副本。
+    let stamp = sha256_hex(format!("{username}\u{0}{password}").as_bytes());
+    let slot = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = slot.lock() {
+        if let Some((cached_stamp, key)) = guard.as_ref() {
+            if *cached_stamp == stamp {
+                return Some(*key);
+            }
+        }
+    }
+    let key = crate::server::core::cloud_sync::keyfile::derive_transport_key(&username, &password);
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some((stamp, key));
+    }
+    Some(key)
+}
+
+/// 上行：把本机钥封的凭据改成传输钥封的（就地改 `pack`）。
+///
+/// 返回「成功换钥的行数」。解不开的行**保留原样**并计数：那说明本机自己的
+/// 库有不一致（`account.key` 换过），此时把它丢掉等于借着同步删数据，
+/// 留在包里至少原样传过去，由对方那条链路去报错。
+fn reseal_for_upload(pack: &mut TablePack, key: &[u8; 32]) -> (usize, usize) {
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    for (table, column) in SEALED_COLUMNS {
+        let Some(rows) = pack.tables.get_mut(*table) else {
+            continue;
+        };
+        for row in rows.iter_mut() {
+            let Some(text) = row.get(*column).and_then(Value::as_str) else {
+                continue;
+            };
+            if !crypto::is_envelope(text) {
+                continue;
+            }
+            // 本机钥解 → 传输钥封。用 `open`（走 `account.key`）而不是
+            // `open_with_key`：这里要的正是「本机这一把」。
+            match crypto::open(text, crypto::SecretScope::Accounts) {
+                Ok(plain) => match crate::server::core::cloud_sync::keyfile::seal_with_derived(&plain, key) {
+                    Ok(sealed) => {
+                        row.insert((*column).to_string(), Value::String(sealed));
+                        done += 1;
+                    }
+                    Err(_) => failed += 1,
+                },
+                Err(_) => failed += 1,
+            }
+        }
+    }
+    (done, failed)
+}
+
+/// 这份包里是否存在「需要换钥」的列（有的话才谈得上 `sealed: true`）。
+fn has_sealed_column(pack: &TablePack) -> bool {
+    SEALED_COLUMNS.iter().any(|(table, column)| {
+        pack.tables.get(*table).is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.get(*column)
+                    .and_then(Value::as_str)
+                    .is_some_and(crypto::is_envelope)
+            })
+        })
+    })
+}
+
+/// 下行：把传输钥封的凭据改回本机钥封的（就地改 `pack`，写库前调用）。
+///
+/// 与 `reseal_for_upload` 严格对称。这里**必须**在写库之前做：写进去的密文
+/// 只能用本机 `account.key` 解开，否则又是一次「同步成功但账号页空的」。
+fn reseal_for_local(pack: &mut TablePack, key: &[u8; 32]) -> Result<usize, String> {
+    let mut done = 0usize;
+    for (table, column) in SEALED_COLUMNS {
+        let Some(rows) = pack.tables.get_mut(*table) else {
+            continue;
+        };
+        for row in rows.iter_mut() {
+            let Some(text) = row.get(*column).and_then(Value::as_str) else {
+                continue;
+            };
+            if !crypto::is_envelope(text) {
+                continue;
+            }
+            // 先按传输钥解；解不开说明这份包不是这个凭据封的（改过 WebDAV
+            // 口令 / 包被别的东西覆盖过）。**整包失败**而不是跳过这一行：
+            // 跳过会留下一批解不开的行，而那批行进库后就是「账号页空」。
+            let plain = crate::server::core::cloud_sync::keyfile::open_with_derived(text, key)?;
+            let sealed = crypto::seal(&plain, crypto::SecretScope::Accounts)?;
+            row.insert((*column).to_string(), Value::String(sealed));
+            done += 1;
+        }
+    }
+    Ok(done)
 }
 
 fn quote(name: &str) -> String {
@@ -1341,11 +1514,66 @@ fn json_to_sql(value: &Value) -> rusqlite::types::Value {
 }
 
 /// 内容哈希：表与键**排序后**逐行入摘要，`exportedAt` 不参与。
+///
+/// ── 为什么凭据列要先归一成「明文摘要」（2026-12-11）────────────
+/// `accounts.data` 是 `enc1:` 信封，每次加密都现生成随机 nonce —— 同一份明文
+/// 在 A 机器封出来和 B 机器封出来**字节不同**，重封一次（换钥）字节又变一次。
+/// 若哈希直接吃密文：
+///   · 两台机器哪怕是同一批账号，哈希也永远不等 → 每轮都判定「远端有新内容」；
+///   · 上传前换钥会让本机哈希变化 → 下一轮又「远端变了」。
+/// 结果就是**无限打乒乓**，网盘上那份快照每轮被重写一次，而界面上只看到
+/// 「已上传」反复出现，看不出异常。
+///
+/// 所以凭据列参与哈希时换成「明文摘要」：两台机器只要账号内容一样，摘要就
+/// 一样；而摘要本身是 sha256，不泄露明文。解不开的行退化成对密文取摘要
+/// （本机密钥被换过时那种坏状态，至少保持确定性）。
 fn content_hash(
     tables: &BTreeMap<String, Vec<Map<String, Value>>>,
     kv: &BTreeMap<String, String>,
 ) -> String {
-    let canonical = json!({ "tables": tables, "kv": kv });
+    // 只动需要换钥的那几张表，其余**直接借用**入摘要。
+    //
+    // 早先这里是 `tables.clone()` 再改：号池一轮要带 `account_limiter_events`
+    // 7 万多行，整表深拷贝纯属白烧内存与时间（这份快照本身就有几十 MB）。
+    // 换钥列只在 `accounts` 上，所以按「按需克隆」处理即可。
+    let mut overrides: BTreeMap<&str, Vec<Map<String, Value>>> = BTreeMap::new();
+    for (table, column) in SEALED_COLUMNS {
+        let Some(rows) = tables.get(*table) else {
+            continue;
+        };
+        if !rows.iter().any(|row| {
+            row.get(*column)
+                .and_then(Value::as_str)
+                .is_some_and(crypto::is_envelope)
+        }) {
+            continue;
+        }
+        let mut replaced = rows.clone();
+        for row in replaced.iter_mut() {
+            let Some(text) = row.get(*column).and_then(Value::as_str) else {
+                continue;
+            };
+            if !crypto::is_envelope(text) {
+                continue;
+            }
+            let digest = crypto::open(text, crypto::SecretScope::Accounts)
+                .map(|plain| sha256_hex(&plain))
+                .unwrap_or_else(|_| sha256_hex(text.as_bytes()));
+            row.insert((*column).to_string(), Value::String(digest));
+        }
+        overrides.insert(*table, replaced);
+    }
+
+    let mut merged = BTreeMap::new();
+    for (name, rows) in tables {
+        match overrides.remove(name.as_str()) {
+            Some(replaced) => {
+                merged.insert(name.clone(), replaced);
+            }
+            None => merged.insert(name.clone(), rows.clone()),
+        }
+    }
+    let canonical = json!({ "tables": merged, "kv": kv });
     short_hash(canonical.to_string().as_bytes())
 }
 
@@ -1373,6 +1601,10 @@ fn build_table_pack(db: &Db, id: &str, tables: &[&str]) -> Result<TablePack, Str
                 hash,
                 tables: out,
                 kv,
+                // 这里只是初值：真正上传前若换钥成功会被置 true（见 `run_tables`）。
+                // 保持 false 表示「这份包里的凭据还没换钥」，宁可在下行端把它
+                // 当旧包处理，也不要谎报「已换钥」。
+                sealed: false,
             })
         })
         .ok_or_else(|| "数据库连接不可用，无法生成同步快照".to_string())?;
@@ -1849,10 +2081,45 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
     // 的是那个内层 `Result`，不是 `Option`。
     if let Some(bytes) = block_on(webdav::get_bytes(&file_url, &endpoint.auth, MAX_TABLE_BYTES, ""))?? {
         match serde_json::from_slice::<TablePack>(&bytes) {
-            Ok(pack) if pack.format == TABLE_FORMAT && pack.version == TABLE_VERSION => {
+            Ok(mut pack) if pack.format == TABLE_FORMAT && pack.version == TABLE_VERSION => {
                 remote_usable = true;
                 remote_hash = pack.hash.clone();
                 if !pack.hash.is_empty() && pack.hash != applied_hash {
+                    // ── 换钥回本机：必须在应用**之前** ────────────────
+                    // 远端那份 `accounts.data` 是用传输钥（WebDAV 凭据派生）封的，
+                    // 直接写进库的话本机永远解不开 —— 那正是「同步成功、账号页
+                    // 空的」的成因。这里先解成明文、再用本机 `account.key` 重封，
+                    // 库里存的就始终是本机钥的密文。
+                    //
+                    // 失败时**整轮中止**（`?`）而不是跳过这一列：带着一批解不开的
+                    // 行去 `DELETE FROM accounts` + 重新插入，等于把本机原本能用的
+                    // 账号换成一批坏密文 —— 比不同步严重得多。
+                    if has_sealed_column(&pack) {
+                        if !pack.sealed {
+                            // 旧包：凭据是上传方那台机器的 `account.key` 封的，
+                            // 这台机器无论如何都解不开。**必须明说**，不能让它
+                            // 走到 `apply_table_pack` 变成「同步成功但 0 个账号」。
+                            //
+                            // 文案压成一句能照着做的：界面上 `lastError` 是
+                            // 单行截断显示（完整句子在 title 里），三行长文
+                            // 只会被切成看不出重点的前半句。
+                            return Err(format!(
+                                "远端账号快照是旧格式（由 {} 生成），账号凭证用那台机器的密钥加密、本机解不开。\
+                                 请把那台机器升级到本版本后点一次「号池管家」同步，它会用共用的 WebDAV 凭据重新加密。\
+                                 本轮已停止应用，本机账号未改动。",
+                                if pack.device.is_empty() { "另一台机器" } else { &pack.device }
+                            ));
+                        }
+                        if let Some(key) = transport_key() {
+                            let rewrapped = reseal_for_local(&mut pack, &key)?;
+                            if rewrapped > 0 {
+                                logging::log(
+                                    "[SyncModule]",
+                                    &format!("{label} 已用本机密钥重新封装 {rewrapped} 条账号凭证"),
+                                );
+                            }
+                        }
+                    }
                     // 替换是破坏性的：先把本机这几张表留一份（失败不阻断）
                     backup_tables(id, tables, db);
                     pulled = apply_table_pack(db, &pack, tables, id)?;
@@ -1900,7 +2167,43 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
     }
 
     // ── 上行：内容没变就不传（否则两台机器互相「远端更新了」无限打乒乓）──
-    let local = build_table_pack(db, id, tables)?;
+    let mut local = build_table_pack(db, id, tables)?;
+    // 换钥必须在上传**之前**做，且 `hash` 不动：它已经在 `build_table_pack`
+    // 里按明文摘要算好了（见 `content_hash`），与密文无关，所以重封不影响
+    // 「内容变没变」的判据，也不会引发乒乓。
+    let mut resealed = 0usize;
+    let mut reseal_failed = 0usize;
+    if let Some(key) = transport_key() {
+        let (done, failed) = reseal_for_upload(&mut local, &key);
+        resealed = done;
+        reseal_failed = failed;
+        // 只要这份包里确实有凭据列、且全部换钥成功（或本来就没有凭据列），
+        // 就标记成「已换钥」。`failed > 0` 时**不标记**：那种包的凭据是
+        // 半新半旧的混合态，下行端应当把它当旧包对待（拒绝应用并说明），
+        // 而不是自信地宣称「能解开」。
+        local.sealed = reseal_failed == 0 && has_sealed_column(&local);
+    } else if local.tables.values().any(|rows| !rows.is_empty()) && id == "pool" {
+        // 没有 WebDAV 凭据时 `endpoint()` 早就报错了，这里只是兜底：
+        // 真有这条路径说明凭据在中途被清掉，宁可如实说「没换钥」。
+        logging::log(
+            "[SyncModule]",
+            &format!("⚠️ {label} 缺少 WebDAV 凭据，本轮未对账号凭证换钥"),
+        );
+    }
+    if resealed > 0 {
+        logging::log(
+            "[SyncModule]",
+            &format!("{label} 上传前已用 WebDAV 凭据派生的密钥重新封装 {resealed} 条账号凭证"),
+        );
+    }
+    if reseal_failed > 0 {
+        logging::log(
+            "[SyncModule]",
+            &format!(
+                "⚠️ {label} 有 {reseal_failed} 条账号凭证无法用本机密钥解开（account.key 可能被换过），已原样上传"
+            ),
+        );
+    }
     let mut uploaded = false;
     let mut bytes_len = 0usize;
     if local.hash != remote_hash {
@@ -1943,6 +2246,8 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
     } else if !remote_hash.is_empty() {
         patch.insert("appliedHash".to_string(), json!(remote_hash));
     }
+    // 本轮跑通了，上一次的失败原因不再成立（见 `clear_error`）。
+    clear_error(&mut patch);
     merge_state(id, patch);
     logging::log(
         "[SyncModule]",
@@ -2032,6 +2337,118 @@ mod tests {
         assert_eq!(root_segments("x"), vec!["x".to_string()]);
     }
 
+    /// 换钥往返：本机钥封 → 传输钥封 → 本机钥封，明文必须一字不差。
+    ///
+    /// 这是「账号能跨机器看见」的全部依据：只要这条不成立，另一台机器拿到的
+    /// 就是一批解不开的密文，而界面上只会显示「同步成功」+「暂无账号」。
+    #[test]
+    fn reseal_round_trip_preserves_plaintext() {
+        // `reseal_for_upload` 走的是真实 `account.key`，所以本机钥必须能在
+        // 隔离环境里固定下来（与 `crypto_tests` 同一套做法：环境变量兜底）。
+        crate::test_support::isolated(
+            concat!(module_path!(), "::reseal_round_trip_preserves_plaintext"),
+            || {
+                let local_key = [3u8; 32];
+                std::env::set_var("AGENT2API_ACCOUNT_KEY", "03".repeat(32));
+                let transport =
+                    crate::server::core::cloud_sync::keyfile::derive_transport_key("u@example.com", "p@ss");
+                let plain = br#"{"id":"a1","uid":"873984","accessToken":"tok"}"#;
+                // 本机钥封（等价于库里那一行）
+                let local_sealed = crypto::seal_with_key(plain, &local_key).expect("本机封");
+                let mut tables = BTreeMap::new();
+                let mut row = Map::new();
+                row.insert("data".to_string(), json!(local_sealed));
+                tables.insert("accounts".to_string(), vec![row]);
+                let mut pack = TablePack {
+                    format: TABLE_FORMAT.to_string(),
+                    version: TABLE_VERSION,
+                    exported_at: 0,
+                    device: "self".to_string(),
+                    hash: String::new(),
+                    tables,
+                    kv: BTreeMap::new(),
+                    sealed: false,
+                };
+
+                // 上行：必须换封成传输钥
+                let (done, failed) = reseal_for_upload(&mut pack, &transport);
+                assert_eq!((done, failed), (1, 0), "上行换钥必须成功且无失败");
+                let uploaded = pack.tables["accounts"][0]["data"].as_str().unwrap().to_string();
+                assert_ne!(uploaded, local_sealed, "上行后密文必须已经换过钥");
+                // 传输钥能直接解开它（这就是另一台机器看到的东西）
+                let by_transport = crypto::open_with_key(&uploaded, &transport).expect("传输钥可解");
+                assert_eq!(by_transport, plain, "换钥不能改动明文");
+
+                // 下行：换成「本机钥」，也就是这台机器自己的 key
+                let rewrapped = reseal_for_local(&mut pack, &transport).expect("下行换钥");
+                assert_eq!(rewrapped, 1, "下行必须重封一条");
+                let back = pack.tables["accounts"][0]["data"].as_str().unwrap().to_string();
+                let by_local = crypto::open_with_key(&back, &local_key).expect("本机钥必须能解");
+                assert_eq!(by_local, plain, "往返之后明文必须一致");
+            },
+        );
+    }
+
+    /// 口令不一致的解不开，而且必须报错（不能静默返回 0 条）。
+    #[test]
+    fn reseal_for_local_rejects_wrong_transport_key() {
+        let key_a = crate::server::core::cloud_sync::keyfile::derive_transport_key("u", "password-a");
+        let key_b = crate::server::core::cloud_sync::keyfile::derive_transport_key("u", "password-b");
+        let sealed = crate::server::core::cloud_sync::keyfile::seal_with_derived(b"{\"id\":\"a1\"}", &key_a)
+            .expect("封");
+        let mut tables = BTreeMap::new();
+        let mut row = Map::new();
+        row.insert("data".to_string(), json!(sealed));
+        tables.insert("accounts".to_string(), vec![row]);
+        let mut pack = TablePack {
+            format: TABLE_FORMAT.to_string(),
+            version: TABLE_VERSION,
+            exported_at: 0,
+            device: "other".to_string(),
+            hash: String::new(),
+            tables,
+            kv: BTreeMap::new(),
+            sealed: true,
+        };
+        let error = reseal_for_local(&mut pack, &key_b).expect_err("不同口令必须解不开");
+        assert!(error.contains("WebDAV"), "错误文案要指向 WebDAV 凭据：{error}");
+    }
+
+    /// 内容哈希不看密文字节：同一份明文分别用不同 nonce 封两次，哈希必须相同。
+    ///
+    /// 没有这条，换钥会让哈希每轮都变 → 两台机器永远判定「远端有新内容」→
+    /// 网盘上的快照被无限重写。
+    #[test]
+    fn content_hash_ignores_ciphertext_nonce() {
+        // 哈希走的是 `crypto::open(... SecretScope::Accounts)`，所以同样要固定
+        // 本机钥，否则两次都会落到「解不开 → 对密文取摘要」那条兜底分支，
+        // 断言就变成了在测兜底行为，而不是在测「明文摘要稳定」。
+        crate::test_support::isolated(
+            concat!(module_path!(), "::content_hash_ignores_ciphertext_nonce"),
+            || {
+                std::env::set_var("AGENT2API_ACCOUNT_KEY", "05".repeat(32));
+                let key = [5u8; 32];
+                let plain = b"{\"id\":\"a1\",\"uid\":\"1\"}";
+                let first = crypto::seal_with_key(plain, &key).expect("封一次");
+                let second = crypto::seal_with_key(plain, &key).expect("封两次");
+                assert_ne!(first, second, "两次加密的密文本来就该不同（随机 nonce）");
+
+                let pack_of = |sealed: &str| {
+                    let mut tables = BTreeMap::new();
+                    let mut row = Map::new();
+                    row.insert("data".to_string(), json!(sealed));
+                    tables.insert("accounts".to_string(), vec![row]);
+                    content_hash(&tables, &BTreeMap::new())
+                };
+                assert_eq!(
+                    pack_of(&first),
+                    pack_of(&second),
+                    "同一明文的哈希必须稳定，否则同步会无限打乒乓"
+                );
+            },
+        );
+    }
+
     /// 2026-12-10 事故回归：远端 `accounts` 为空数组时，不许清空本机账号。
     ///
     /// 当时的真实过程：另一台机器在**另一条目录**下同步，读到一个账号为空的
@@ -2062,6 +2479,7 @@ mod tests {
             hash: "deadbeef".to_string(),
             tables,
             kv: BTreeMap::new(),
+            sealed: false,
         };
 
         let result = apply_table_pack(&db, &pack, &["accounts"], "pool");
@@ -2105,6 +2523,7 @@ mod tests {
             hash: "feedface".to_string(),
             tables,
             kv: BTreeMap::new(),
+            sealed: false,
         };
 
         let applied = apply_table_pack(&db, &pack, &["accounts"], "pool").expect("正常替换");

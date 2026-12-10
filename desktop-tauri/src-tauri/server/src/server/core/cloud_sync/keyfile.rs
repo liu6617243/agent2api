@@ -108,6 +108,59 @@ fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
+/// 号池模块同步用的固定盐（见 [`derive_transport_key`]）。
+///
+/// 带上版本号是为了将来换算法时能与旧密钥区分开：改盐等于换钥，
+/// 而换钥那一次必须能识别出「远端那份是旧钥封的」。
+const TRANSPORT_SALT: &[u8] = b"agent2api-pool-sync-v1";
+
+/// 用 WebDAV 凭据派生**模块同步的传输密钥**。
+///
+/// ── 为什么这里不能用 `seal_key` / `open_key` ──────────────────
+/// 那两个函数每次封装都现生成随机 salt，解封时从信封里读回自己的 salt ——
+/// 这对「一把钥匙上云」是正确的（salt 存进信封即可），但对本用途是错的：
+/// 本用途要求**两台机器各自现算，算出来的必须是同一把钥**。随机 salt 做不到
+/// 这点，必须用**固定的**、写进代码的盐。
+///
+/// ── 盐里为什么带 username，而不只是常量 ────────────────────────
+/// 同一台 WebDAV 服务器上可能有多个用户，各自的目录互不相干。把 username
+/// 掺进盐里，两个用户即使口令相同也派生出不同的钥 —— 口令复用是常态，
+/// 不该让它变成「A 能解开 B 的快照」。
+///
+/// 两台机器的 username 与 password 必然相同（否则连不到同一个目录），
+/// 所以派生结果也必然相同 —— 这正是「换机能解开」的前提。
+///
+/// ── 代价与边界 ────────────────────────────────────────────────
+/// 口令一改，密钥就变，此前上传的快照就解不开了。这**不是缺陷**：改口令
+/// 的语义就是「旧的那份不再可信」。界面要能说清这一点（调用点的错误文案
+/// 直接指向「WebDAV 口令」），而不是让人对着「0 个账号」猜。
+pub(crate) fn derive_transport_key(username: &str, password: &str) -> [u8; KEY_LEN] {
+    let mut salt = Vec::with_capacity(TRANSPORT_SALT.len() + 1 + username.len());
+    salt.extend_from_slice(TRANSPORT_SALT);
+    salt.push(0);
+    salt.extend_from_slice(username.as_bytes());
+    derive_key(password, &salt, DEFAULT_ITERATIONS)
+}
+
+/// 用给定密钥加密任意字节 → 与 `crypto::seal` 同格式的 `enc1:` 信封。
+///
+/// ── 为什么不直接调 `crypto::seal_with_key` ────────────────────
+/// 是因为能调（它是 `pub(crate)`）。放在这里纯粹为了就近成对：
+/// `keyfile` 负责「钥从哪来」，而号池同步负责「拿这把钥去重封哪些字段」。
+/// 信封格式仍由 `crypto` 独占（这里只是转发），不产生第二份格式契约。
+pub(crate) fn seal_with_derived(plaintext: &[u8], key: &[u8; KEY_LEN]) -> Result<String, String> {
+    crypto::seal_with_key(plaintext, key)
+}
+
+/// 用给定密钥解开 `enc1:` 信封。
+///
+/// 失败文案与 `crypto::open` 不同是刻意的：那条会提示「去看 account.key」，
+/// 而这里的密钥不来自文件、来自 WebDAV 口令 —— 让人去找密钥文件是误导。
+pub(crate) fn open_with_derived(envelope: &str, key: &[u8; KEY_LEN]) -> Result<Vec<u8>, String> {
+    crypto::open_with_key(envelope, key)
+        .map_err(|_| "无法解开远端账号数据：这台机器与上传它的机器使用的 WebDAV 账号或口令不一致".to_string())
+}
+
 /// 用同步密码封装账号密钥。
 ///
 /// `key_bytes` 必须是 32 字节（`account.key` 的原文）；其它长度按错误上抛 ——
