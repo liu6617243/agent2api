@@ -499,6 +499,31 @@ fn to_int(value: Option<&Value>) -> Option<i64> {
 // 确认领取」**（实测 11-05 当天那条在第 8 页）。收入视图只含发放/奖励，一页
 // 20 条覆盖最近约 19 天，今天的必在第一页。
 //
+// ── 2026-12-10：发放规则改成「主动领取 + 阿里云人机验证」────────
+// 上游在 2026-12-10 改了每日积分的发放方式，上面那条「打 setting_info 就会
+// 自动按天发放」的老路径**已经失效**。同一个接口的响应里多了一个字段：
+//
+//     "daily_point_claim": { "enabled": true, "status": "claimable",
+//                            "points": 300, "business_date_timestamp": 1796832000000 }
+//
+// while `point_grant_popups` 恒为空数组 —— 也就是**不再有自动发放这回事**。
+// 抓包（2026-12-10 17:30 实测）拿到的完整链路是：
+//
+//   ① POST /api/web/points/v2/daily-claim/prepare  → { claim_token, points, business_date }
+//   ② 用户滑一次阿里云验证码（前端组件，sceneId = 1pkmy0x3）
+//      → captcha_param（一个 **JSON 字符串**，含 sceneId/certifyId/deviceToken/data）
+//   ③ POST /api/web/points/v2/daily-claim  { claim_token, captcha_param }
+//      → { status: "claimed", granted_points: 300, available_points, expire_at }
+//
+// 因此本函数现在**先看 `daily_point_claim.status`**（新规则下的权威状态），
+// 只有在那个字段不存在（老版本上游 / 灰度未覆盖）时才回落到老路径。判定顺序
+// 见 `claim_daily_grant` 里的分档说明。
+//
+// 人机验证那一步**不在插件里做**：插件只把 `claim_token` 与 sceneId 交出去，
+// 由主包的「领取验证」通道（`claim.verification.poll/complete`）推给界面、
+// 用户自己滑、结果回传 —— 与 ZCode 的领取验证同一套机制。插件侧不做任何
+// 验证码识别或轨迹伪造：那是行为风控专门对抗的东西，绕它等于拿账号冒险。
+//
 // 同一条 grant 接口里的**首次**桌面登录奖励（一次性 3000，新手福利）原先是
 // 本函数的第①步，已拆到新手任务分组（`onboarding.rs`，与 Loomy 同一入口），
 // 不再随每日签到执行 —— 一次性动作混进每日调度，之后每一轮都会白打一次。
@@ -509,6 +534,455 @@ const INCOME_BILLS_LIMIT: usize = 20;
 /// 收入视图的超时。全量视图实测约 9 s/页，收入视图实测 **0.22 s**（2026-11-05），
 /// 10 s 已是宽松上限；失败只影响「能不能读到分值」，不影响发放本身。
 const GRANT_CHECK_TIMEOUT_MS: u64 = 10_000;
+
+/// 阿里云验证码的场景 ID（小浣熊官网 `/work/home` 前端写死的 `SceneId`）。
+///
+/// ── 为什么允许环境变量覆盖 ──────────────────────────────────
+/// 这是上游前端的一个常量，随时可能换（换了之后所有旧值都会被拒，表现为
+/// `captcha_invalid`）。做成可覆盖，出现那天不必重新发版就能救：
+/// `RACCOON_CAPTCHA_SCENE_ID=xxxx`。
+///
+/// 取值来源：2026-12-10 抓包 `InitCaptcha` 请求的 `SceneId` 参数，
+/// 与官网 JS `initAliyunCaptcha({ sceneId })` 的实参一致。
+pub(super) fn captcha_scene_id() -> String {
+    std::env::var("RACCOON_CAPTCHA_SCENE_ID")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty() && value.len() <= 64)
+        .unwrap_or_else(|| DEFAULT_CAPTCHA_SCENE_ID.to_string())
+}
+
+const DEFAULT_CAPTCHA_SCENE_ID: &str = "1pkmy0x3";
+
+/// 阿里云验证码的接入前缀。官网 JS 里 `AliyunCaptchaConfig = { region: "cn",
+/// prefix: "hk1r5l" }`（`7052-47d7cbed4a15e3fd.js` 的模块 `13555`：
+/// `let a="1pkmy0x3", i="hk1r5l"`），与 `SceneId` 同处一个模块、同为公开常量。
+pub(super) const CAPTCHA_PREFIX: &str = "hk1r5l";
+
+/// 验证码区域（`AliyunCaptchaConfig.region`，官网写死 `"cn"`）。
+pub(super) const CAPTCHA_REGION: &str = "cn";
+
+/// `daily_point_claim` 字段解析出来的领取资格状态（新规则，2026-12-10 起）。
+///
+/// 上游只给三个 `status`（抓包实测），其余一律当 `Unknown` 走去老路径 ——
+/// 宁可走老路（至少不会误报「已领取」），也不猜一个新状态的含义。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ClaimStatus {
+    /// `status: "claimable"` —— 今天有可领的额度，但**必须过人机验证**
+    Claimable,
+    /// `status: "claimed"` —— 今天已领过
+    Claimed,
+    /// 字段缺失 / 形状不认识（老版本上游，或上游又改了）→ 回落到账单核对
+    Unknown,
+}
+
+/// 从 `setting_info` 的响应里读 `daily_point_claim`。
+///
+/// 返回 `(status, points)`：`points` 只有 `Claimable` 时才有意义（上游在
+/// `claimed` 态也会带同一个 `points`，那是**已领的额度**，不是待领额度 —— 
+/// 所以调用方必须按 status 分支，不能只看 points 判断有没有可领的）。
+pub(super) fn claim_status_of(settings: &Value) -> (ClaimStatus, i64) {
+    let Some(claim) = settings.get("daily_point_claim") else {
+        return (ClaimStatus::Unknown, 0);
+    };
+    // `enabled: false` 时上游是「今天不发」（活动未开 / 账号不参与），不是
+    // 「没有这个功能」—— 仍按 Unknown 走老路径，让账单核对给出真实结论
+    if claim.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return (ClaimStatus::Unknown, 0);
+    }
+    let status = match claim.get("status").and_then(Value::as_str) {
+        Some("claimable") => ClaimStatus::Claimable,
+        Some("claimed") => ClaimStatus::Claimed,
+        _ => ClaimStatus::Unknown,
+    };
+    (status, to_int(claim.get("points")).unwrap_or(0))
+}
+
+/// `POST /api/web/points/v2/daily-claim/prepare` → `claim_token`。
+///
+/// 这一步只**登记**本次领取，不发积分、不消耗额度；`claim_token` 一次性有效
+/// （抓包印证：第一次带假验证参数被拒 `captcha_invalid` 后，复用同一个 token
+/// 再提交仍被接受并成功 —— 但**一旦成功或过期就必须重新 prepare**，
+/// 见下面的 `PreparedClaim`）。
+///
+/// ── 为什么不能复用 `request_json_ex` ────────────────────────
+/// 那个函数把 body 写死成 `None`（它只服务 GET）。上游对空 body 的 POST 报
+/// `request_body_error`（抓包实测 `captcha_param:{}` / `captcha_param:""` 都是
+/// 这个错），所以必须显式送 `{}`。这里另写一个最小的 POST 版，并保留同一个
+/// 错误映射（401 → 登录态过期、业务 code ≠ 0 → 502）。
+pub(super) struct PreparedClaim {
+    pub token: String,
+    pub points: i64,
+}
+
+pub(super) async fn prepare_claim(
+    origin: &str,
+    token: &str,
+    headers: &[(String, String)],
+) -> Result<PreparedClaim, GatewayError> {
+    let url = format!("{origin}/api/web/points/v2/daily-claim/prepare");
+    let mut all_headers: Vec<(String, String)> = vec![
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        (
+            "Authorization".to_string(),
+            format!("Bearer {}", super::jwt::strip_bearer(token)),
+        ),
+    ];
+    // 同名（大小写不敏感）覆盖：调用方给的头优先，与 `append_external` 同一取向
+    for (name, value) in headers {
+        if let Some(slot) = all_headers
+            .iter_mut()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            slot.1 = value.clone();
+        } else {
+            all_headers.push((name.clone(), value.clone()));
+        }
+    }
+    let response = send_raw(
+        "POST",
+        &url,
+        // 上游要求 body 是合法 JSON 对象，空 body 会被拒（`request_body_error`）
+        Some(&json!({})),
+        &all_headers,
+        None,
+        Some(GRANT_CHECK_TIMEOUT_MS),
+    )
+    .await
+    .map_err(|error| {
+        if error.is_timeout() {
+            GatewayError::with_status(504, "每日领取登记超时")
+        } else {
+            GatewayError::with_status(502, format!("每日领取登记失败: {error}"))
+        }
+    })?;
+    let payload = response.payload.unwrap_or(Value::Null);
+    if response.status == 401 || super::upstream_errors::token_expired(&payload) {
+        return Err(GatewayError::with_status(401, "登录态已过期，无法签"));
+    }
+    if let Some(code) = super::upstream_errors::business_code(&payload) {
+        if code != 0 {
+            let message = payload
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("每日领取登记返回异常 code={code}"));
+            return Err(GatewayError::with_status(502, message));
+        }
+    }
+    if !response.ok {
+        return Err(GatewayError::with_status(
+            502,
+            format!("每日领取登记返回 HTTP {}", response.status),
+        ));
+    }
+    let data = payload.get("data").cloned().unwrap_or(Value::Null);
+    let claim_token = data
+        .get("claim_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| GatewayError::with_status(502, "每日领取登记响应缺少 claim_token"))?
+        .to_string();
+    Ok(PreparedClaim {
+        token: claim_token,
+        points: to_int(data.get("points")).unwrap_or(0),
+    })
+}
+
+/// 提交一次「已经过上机验证」的每日领取。
+///
+/// ── `captcha_param` 必须是**字符串**，不是对象 ───────────────
+/// 抓包（2026-12-10 17:30，领取成功那次）里它是：
+///
+/// ```text
+/// "captcha_param": "{\"sceneId\":\"1pkmy0x3\",\"certifyId\":\"oEe1W0tCIA\",
+///                    \"deviceToken\":\"<1392 字节>\",\"data\":\"<1368 字节>\"}"
+/// ```
+///
+/// —— JSON **字符串**里再套一层 JSON。送对象、送空串、送 `{}` 全部被拒：
+/// 前两者 400 `COMMON_REQUEST_BODY_INVALID`，不带该字段 503
+/// `POINTS_DAILY_CLAIM_BUSY (1000208)`。所以要原样把前端拼好的那串塞进
+/// 字符串字段，不要在这里二次 `parse` 再 `json!` 回去（会变成对象）。
+///
+/// ── 这一步**不做**任何验证码相关的事 ─────────────────────────
+/// 校验在小浣熊服务端完成（它拿 `certifyId` 去问阿里云），客户端全程只
+/// 出现过 `InitCaptcha` 一次。插件这边既不解码也不模拟滑动轨迹：那是行为
+/// 风控专门对抗的东西，绕它等于拿账号冒险（用户明确要求考虑风控）。
+///
+/// ── 失败可以复用同一个 `claim_token` 重试 ────────────────────
+/// 抓包里 `#12-5` 用一次失败的 `captcha_param` 拿到 `1000201 captcha_invalid`，
+/// `#12-7` 拿**同一个** `claim_token` 配新的 `captcha_param` 就成功了。
+/// 所以这里不缓存、不作废 token，把上游错误原样报出去让界面再滑一次即可。
+pub(super) async fn submit_claim(
+    origin: &str,
+    token: &str,
+    headers: &[(String, String)],
+    claim_token: &str,
+    captcha_param: &str,
+) -> Result<Value, GatewayError> {
+    let url = format!("{origin}/api/web/points/v2/daily-claim");
+    let mut all_headers: Vec<(String, String)> = vec![
+        ("Accept".to_string(), "application/json".to_string()),
+        ("Content-Type".to_string(), "application/json".to_string()),
+        (
+            "Authorization".to_string(),
+            format!("Bearer {}", super::jwt::strip_bearer(token)),
+        ),
+    ];
+    for (name, value) in headers {
+        if let Some(slot) = all_headers
+            .iter_mut()
+            .find(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            slot.1 = value.clone();
+        } else {
+            all_headers.push((name.clone(), value.clone()));
+        }
+    }
+    let body = json!({
+        "claim_token": claim_token,
+        // 原样透传前端拼好的 JSON 字符串（见上面的说明，这里刻意不解析）
+        "captcha_param": captcha_param,
+    });
+    let response = send_raw(
+        "POST",
+        &url,
+        Some(&body),
+        &all_headers,
+        None,
+        // 上游要拿 certifyId 去阿里云核验，比 prepare 慢，给足时间
+        Some(GRANT_CHECK_TIMEOUT_MS),
+    )
+    .await
+    .map_err(|error| {
+        if error.is_timeout() {
+            GatewayError::with_status(504, "每日积分领取超时")
+        } else {
+            GatewayError::with_status(502, format!("每日积分领取失败: {error}"))
+        }
+    })?;
+    let payload = response.payload.unwrap_or(Value::Null);
+    if response.status == 401 || super::upstream_errors::token_expired(&payload) {
+        return Err(GatewayError::with_status(401, "登录态已过期，请重新登录后签到"));
+    }
+    if let Some(code) = super::upstream_errors::business_code(&payload) {
+        if code != 0 {
+            let message = super::upstream_errors::message(&payload);
+            let message = if message.trim().is_empty() {
+                format!("每日积分领取被拒绝（{code}）")
+            } else {
+                message
+            };
+            // 1000204 已领取 / 1000203·1000207 令牌过期：都不是「凭证坏了」
+            // 也不是「接口坏了」，用 409 让界面区分「换个方式重试」与真故障
+            let status = match code {
+                1000204 | 1000203 | 1000207 => 409,
+                1000201 | 1000202 => 400,
+                _ => 502,
+            };
+            return Err(GatewayError::with_status(status, message));
+        }
+    }
+    if !response.ok {
+        return Err(GatewayError::with_status(
+            502,
+            format!("每日积分领取失败（HTTP {}）", response.status),
+        ));
+    }
+    Ok(payload.get("data").cloned().unwrap_or(Value::Null))
+}
+
+/// 打通「用户滑完滑块」之后的最后一步：拿 `claim_token` + `captcha_param`
+/// 去上游兑积分，再按账单复核入账。
+///
+/// 与 `claim_daily_grant` 的关系：那个函数**只走到「抛出验证请求」为止**，
+/// 本函数是它的续篇 —— 由主包的领取验证桥（`claim.verification.complete`）
+/// 在用户真的滑完之后调起。返回形状刻意与 `claim_daily_grant` 的常规成功
+/// 分支**同构**（`success/msg/grantsToday/...`），这样 `checkin_report_of`
+/// 不必分叉。
+///
+/// ── 为什么成功判定落到账单而不是上游的 `status:"claimed"` ─────
+/// 上游那个字段只说明「它收到并接受了这次请求」，而用户真正关心的是
+/// 「积分有没有进账」。抓包里成功那次返回 `granted_points:300` 且账单
+/// 同步出现 `daily_grant +300`，两者本就该一致；一旦不一致（上游状态机
+/// 抖动、跨日边界），**以账单为准**不会有歧义 —— 这也是本模块一贯口径
+/// （见 `claim_daily_grant` 的 success 说明）。
+pub(super) async fn complete_daily_claim(
+    ctx: &PluginCtx,
+    account_id: &str,
+    claim_token: &str,
+    captcha_param: &str,
+) -> Result<Value, GatewayError> {
+    let credentials = credentials::snapshot(ctx, account_id).await?;
+    if credentials.token.trim().is_empty() {
+        return Err(GatewayError::with_status(401, "该账号没有可用凭证，无法签到"));
+    }
+    let origin = main_site_url();
+    let today = beijing::today_key();
+
+    let mut org_headers = Vec::new();
+    super::headers::append_org(&mut org_headers, &credentials.org_code)
+        .map_err(|message| GatewayError::with_status(400, message))?;
+
+    let mut claim_headers = desktop_client_headers();
+    for (name, value) in &org_headers {
+        if !claim_headers
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            claim_headers.push((name.clone(), value.clone()));
+        }
+    }
+    claim_headers.push(("X-Raccoon-Language".to_string(), "zh".to_string()));
+
+    let data = submit_claim(
+        &origin,
+        &credentials.token,
+        &claim_headers,
+        claim_token,
+        captcha_param,
+    )
+    .await?;
+
+    let granted_points = to_int(data.get("granted_points")).unwrap_or(0);
+    let upstream_status = data
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let available_points = to_int(data.get("available_points"));
+
+    // 兑完立刻按账单复核 —— 「已入账」才是本模块认的成功
+    let grants: Vec<Value> = match income_bills(&origin, &credentials.token, &org_headers).await {
+        Ok(items) => items
+            .iter()
+            .filter_map(|item| daily_grant(item, &today))
+            .collect(),
+        // 账单查不到时不让「明明领到了」显示成失败：上游已经明确说 claimed，
+        // 就用它作为次优证据，但仍把不确定性写进文案
+        Err(error) if error.status_code == 401 => return Err(error),
+        Err(_) => Vec::new(),
+    };
+    let settled = !grants.is_empty();
+    let points = if granted_points > 0 {
+        granted_points
+    } else {
+        grants
+            .iter()
+            .filter_map(|item| item.get("points").and_then(Value::as_i64))
+            .sum::<i64>()
+    };
+
+    let mut msg_parts: Vec<String> = Vec::new();
+    if points > 0 {
+        msg_parts.push(format!("今日积分 +{points}"));
+    }
+    if let Some(available) = available_points {
+        msg_parts.push(format!("可用 {available}"));
+    }
+    if !settled && upstream_status == "claimed" {
+        msg_parts.push("上游已确认领取，账单尚未同步".to_string());
+    } else if !settled && points == 0 {
+        msg_parts.push("上游未返回本次发放额度，请到官网核对".to_string());
+    }
+
+    let claim_status_text = if upstream_status.is_empty() {
+        "unknown".to_string()
+    } else {
+        upstream_status.clone()
+    };
+
+    Ok(json!({
+        // 口径：账单见到今日入账，或上游明确 claimed 且给出了额度
+        "success": settled || (upstream_status == "claimed" && points > 0),
+        "alreadyCompleted": false,
+        "unsettled": !settled,
+        "claimStatus": claim_status_text,
+        "msg": msg_parts.join("；"),
+        "grantsToday": grants,
+        "settings": json!({ "popups": [], "toast": Value::Null }),
+        "grantsError": Value::Null,
+        "upstream": {
+            "status": upstream_status,
+            "grantedPoints": granted_points,
+            "availablePoints": available_points.map(Value::from).unwrap_or(Value::Null),
+            "expireAt": data.get("expire_at").cloned().unwrap_or(Value::Null),
+        },
+    }))
+}
+
+/// 为「领取验证」的 poll 准备一次领取登记，并把界面渲染滑块需要的东西交出去。
+///
+/// ── 为什么 poll 里做 prepare，而不是签到时就做 ────────────────
+/// 官方顺序是 `prepare` → `InitCaptcha` → 用户滑动 → `daily-claim`，
+/// 也就是**先登记再验证**。签到那一步只负责判断「今天该不该领」，把
+/// prepare 也塞进去会每天白打一次上游（用户可能根本不点「去验证」）。
+/// 放到 poll 里，正好是用户真的要点验证的那一刻，顺序与官方一致。
+///
+/// 返回的 `claimToken` 由前端暂存、在 complete 时原样带回 —— 插件不落盘，
+/// 也就不存在「令牌过期了还以为有效」的状态残留。
+pub(super) async fn prepare_verification(
+    ctx: &PluginCtx,
+    account_id: &str,
+) -> Result<Value, GatewayError> {
+    let credentials = credentials::snapshot(ctx, account_id).await?;
+    if credentials.token.trim().is_empty() {
+        return Err(GatewayError::with_status(401, "该账号没有可用凭证，无法签到"));
+    }
+    let origin = main_site_url();
+    let today = beijing::today_key();
+
+    // 已经有今日入账 → 不必再验证。这条是防「用户在别的窗口领过了，
+    // 这边的按钮还挂着」的重复领取。
+    let mut org_headers = Vec::new();
+    super::headers::append_org(&mut org_headers, &credentials.org_code)
+        .map_err(|message| GatewayError::with_status(400, message))?;
+    if let Ok(items) = income_bills(&origin, &credentials.token, &org_headers).await {
+        if items.iter().any(|item| daily_grant(item, &today).is_some()) {
+            return Ok(json!({
+                "supported": true,
+                "active": false,
+                "task": Value::Null,
+                "alreadyClaimed": true,
+                "message": "今日积分已入账，无需再验证",
+            }));
+        }
+    }
+
+    let mut prepare_headers = desktop_client_headers();
+    for (name, value) in &org_headers {
+        if !prepare_headers
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            prepare_headers.push((name.clone(), value.clone()));
+        }
+    }
+    prepare_headers.push(("X-Raccoon-Language".to_string(), "zh".to_string()));
+    let prepared = prepare_claim(&origin, &credentials.token, &prepare_headers).await?;
+
+    Ok(json!({
+        "supported": true,
+        "active": true,
+        "task": {
+            "provider": super::ID,
+            "accountId": account_id,
+            // 界面按 kind 决定渲染哪种控件；目前只有阿里云滑块
+            "kind": "aliyun_slide",
+            // 阿里云的三件套（全部是公开常量，见模块头抓包说明）
+            "sceneId": captcha_scene_id(),
+            "prefix": CAPTCHA_PREFIX,
+            "region": CAPTCHA_REGION,
+            // 领取令牌：前端暂存，complete 时带回
+            "claimToken": prepared.token,
+            "points": prepared.points,
+            "businessDate": today,
+        },
+    }))
+}
 
 /// 客户端身份头：官方桌面端启动时带的两个头（源实现 grantDesktopLoginPoints）。
 /// 每日签到（setting_info）与新手任务的首次登录奖励（`onboarding.rs`）共用。
@@ -572,6 +1046,13 @@ pub async fn claim_daily_grant(ctx: &PluginCtx, account_id: &str) -> Result<Valu
     // ② 今天还没入账才触发发放（setting_info 按天幂等）。
     //    已入账时整段跳过：触发本来也不会重复发放，但少一次上游请求，
     //    也不必为一次「早就领过」的签到去讨要官方客户端的发放通知。
+    //
+    //    ── 2026-12-10 起这段还兼作**新规则的探针** ──────────────
+    //    同一个响应的 `daily_point_claim` 决定后面走哪条路（见模块头）。
+    //    已入账（账单里已有今天的 daily_grant）时不必再探：那比任何状态字段
+    //    都更硬 —— 账已经进了，状态字段说什么都不影响「今天已领到」。
+    let mut claim_status = ClaimStatus::Unknown;
+    let mut claim_points = 0_i64;
     let settings = if already_completed {
         json!({ "popups": [], "toast": Value::Null })
     } else {
@@ -595,6 +1076,8 @@ pub async fn claim_daily_grant(ctx: &PluginCtx, account_id: &str) -> Result<Valu
         .await
         {
             Ok(data) => {
+                // 新规则的权威状态（老版本上游没有这个字段 → Unknown）
+                (claim_status, claim_points) = claim_status_of(&data);
                 // 发放通知原样透出（结构与上游一致，界面不深入解析）
                 json!({
                     "popups": data.get("point_grant_popups").cloned().unwrap_or(Value::Null),
@@ -604,6 +1087,56 @@ pub async fn claim_daily_grant(ctx: &PluginCtx, account_id: &str) -> Result<Valu
             Err(error) => return Err(error),
         }
     };
+
+    // ②-bis 新规则：今天可领但需要人机验证 → 登记本次领取，把令牌交给主包的
+    //    「领取验证」通道。**不是失败**，也不落 checkinAt —— 台账 outcome 记
+    //    `captcha`（`core::checkin_records` 已为该档位预留），界面据此显示
+    //    「需人工处理」而不是红色失败。
+    //
+    //    为什么要先 prepare 再抛出去：`claim_token` 是整个验证流程的入参，
+    //    用户在界面滑完滑块后要带着它一并回传。提前登记也能让上游知道
+    //    「这次领取是由这个账号发起的」，比先滑完再 prepare 更贴近官方顺序。
+    //
+    //    注意不在这里重试、不在这里识别验证码：阿里云滑块是行为风控，
+    //    绕它等于拿账号冒险（详见模块头）。
+    if claim_status == ClaimStatus::Claimable {
+        // 二次确认「确实还没有今日入账」才去打扰用户 —— 边界情况：状态字段说
+        // claimable 但账单里已有今天的发放（上游状态机滞后）。那种情况以
+        // 账单为准，不弹验证。
+        let verified_absent = match income_bills(&origin, &credentials.token, &org_headers).await {
+            Ok(items) => !items.iter().any(|item| daily_grant(item, &today).is_some()),
+            // 账单查不到时**信状态字段**：宁可多弹一次验证，也别把「真该领」
+            // 的当天白丢（账单接口偶发失败时，状态字段是唯一可信来源）
+            Err(error) if error.status_code == 401 => return Err(error),
+            Err(_) => true,
+        };
+        if verified_absent {
+            let points = claim_points;
+            return Ok(json!({
+                // success=false：这次没有真的领到（要等用户滑滑块），
+                // 但 outcome=captcha 让上层知道「不是失败、也不是无活动」
+                "success": false,
+                "alreadyCompleted": false,
+                "unsettled": false,
+                "outcome": "captcha",
+                "msg": if points > 0 {
+                    format!("需要人机验证：请在界面完成滑块后领取今日 {points} 积分")
+                } else {
+                    "需要人机验证：请在界面完成滑块后领取今日积分".to_string()
+                },
+                "grantsToday": [],
+                "settings": settings,
+                "grantsError": Value::Null,
+            }));
+        }
+        // 账单说今天已经入账 → 落到下面的常规核对路径（会把 +N 算出来）
+    }
+
+    // ②-ter 新规则：状态说已领取，但账单还没读到 → 以账单为准再核一次，
+    //        这里只是把「已知已领」的预期带去下面的文案分档，不额外请求。
+    //        （`Claimed` 时若账单确实没有，说明状态与账目不一致，仍按账单
+    //         结论报「未入账」，不虚报成功 —— 与改动前的纪律一致。）
+
 
     // ③ 复核今日入账（同一个收入视图）。已入账时直接用 ① 的结果，省一次请求。
     // 「今天」按**北京时间**（上游自然日即 UTC+8 零点，见 `core::beijing`），
@@ -644,7 +1177,18 @@ pub async fn claim_daily_grant(ctx: &PluginCtx, account_id: &str) -> Result<Valu
     } else if grants_error.is_some() {
         // 核对失败拿不到权威结果，不谎报成功
         msg_parts.push("未能核对今日入账".to_string());
+    } else if claim_status == ClaimStatus::Claimed {
+        // 状态字段说已领、账单却没有 —— 两边不一致。这比「未入账」严重得多
+        // （可能是账号被风控限制、或领取被回滚），要明确指出来让人去看一眼。
+        msg_parts.push("上游标记已领取但账单未见入账，请到官网核对".to_string());
+    } else if claim_status == ClaimStatus::Claimable {
+        // 走到这里说明 ②-bis 的二次确认发现「账单确有今日入账」而状态字段
+        // 还停在 claimable（上游状态机滞后）。如实说清，不弹验证打扰。
+        msg_parts.push("今日发放已入账（上游状态尚未同步）".to_string());
     } else {
+        // Unknown：老版本上游，走的是改动前那条自动发放路径。这条路自
+        // 2026-12-10 起对已升级的账号不会再命中（那时一定有 daily_point_claim），
+        // 命中它只可能是老版本 / 灰度未覆盖，所以保留原文案。
         msg_parts.push("今日发放未入账".to_string());
     }
     if let Some(error) = grants_error.as_deref() {
@@ -655,6 +1199,12 @@ pub async fn claim_daily_grant(ctx: &PluginCtx, account_id: &str) -> Result<Valu
         "success": granted_today > 0,
         "alreadyCompleted": already_completed,
         "unsettled": unsettled,
+        // 账单核对成立时把状态也透出，便于上层区分「已领」与「不确定」
+        "claimStatus": match claim_status {
+            ClaimStatus::Claimed => "claimed",
+            ClaimStatus::Claimable => "claimable",
+            ClaimStatus::Unknown => "unknown",
+        },
         "msg": msg_parts.join("；"),
         "grantsToday": grants,
         "settings": settings,

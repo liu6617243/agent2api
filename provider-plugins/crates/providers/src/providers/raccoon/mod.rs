@@ -526,13 +526,74 @@ impl Provider for RaccoonProvider {
     /// 只用于展示，驱动表单的是这里。
     fn admin_action<'a>(
         &'a self,
-        _ctx: &'a PluginCtx,
-        _account: &'a str,
+        ctx: &'a PluginCtx,
+        account: &'a str,
         action: &'a str,
-        _payload: &'a Value,
+        payload: &'a Value,
     ) -> SendFuture<'a, Value> {
         Box::pin(async move {
             match action {
+                // ── 领取验证桥（主包 `claim_verification_action` 的插件端） ──
+                //
+                // 主包的 `wasm/verification/native.rs` 用 `admin.action` 把三个
+                // 动作透下来，判据是这里对 `claim.verification.capabilities`
+                // 回 `{accountScoped:true, schema:1}`。回别的形状 = 被当作
+                // 「这家不支持」，界面那条「需人工处理」就永远不会变成可操作。
+                //
+                // `accountScoped:true` 是**声明**：下面的 poll/complete 只认
+                // `account` 参数指定的那一个账号，绝不跨账号找任务。
+                "claim.verification.capabilities" => Ok(json!({
+                    "accountScoped": true,
+                    "schema": 1,
+                    // 界面据此决定渲染哪种验证控件（目前只有阿里云滑块）
+                    "kinds": ["aliyun_slide"],
+                })),
+                // poll：界面点「去验证」时调这里。语义是「告诉我这次要验证
+                // 什么」，而不是「有没有后台任务在跑」—— 小浣熊没有后台任务，
+                // 全部动作都由用户手动驱动（用户明确要求不搞无人值守）。
+                //
+                // 顺带在这里做 prepare：官方顺序就是先登记再弹滑块，放到这一刻
+                // 正好对上，且不会像签到阶段那样每天白打一次上游。
+                "claim.verification.poll" => balance::prepare_verification(ctx, account)
+                    .await
+                    .map_err(GatewayError::into_message),
+                // complete：用户已经滑完滑块，带着上游给的凭证回来兑积分。
+                // payload 形状（界面按 signing 前的 `verification` 字段原样回传）：
+                //   { claimToken: "...", captchaParam: "<JSON 字符串>", points?: N }
+                "claim.verification.complete" => {
+                    let claim_token = payload
+                        .get("claimToken")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| "领取验证缺少 claimToken".to_string())?
+                        .to_string();
+                    // 前端送来的是「拼好的 JSON 字符串」。也接受直接给对象或
+                    // 给 AliyunCaptcha 的原始结果（老界面），在这里统一序列化
+                    // 成字符串 —— 上游只认字符串（见 balance::submit_claim）。
+                    let captcha_param = match payload.get("captchaParam") {
+                        Some(Value::String(text)) if !text.trim().is_empty() => text.clone(),
+                        Some(Value::String(_)) | None => {
+                            return Err("领取验证缺少 captchaParam".to_string())
+                        }
+                        Some(value) => value.to_string(),
+                    };
+                    let claim = balance::complete_daily_claim(
+                        ctx,
+                        account,
+                        &claim_token,
+                        &captcha_param,
+                    )
+                    .await
+                    .map_err(GatewayError::into_message)?;
+                    Ok(json!({
+                        "supported": true,
+                        "active": false,
+                        "task": Value::Null,
+                        // 兑奖结果原样带出，界面据此显示「已领取 +N」或错误文案
+                        "result": claim,
+                    }))
+                }
                 "auth.methods" => Ok(serde_json::json!({ "methods": [
         {
             "methodIndex": 0, "type": "oauth", "label": "网页登录",
@@ -731,7 +792,19 @@ fn checkin_report_of(claim: &Value) -> proto::CheckinReport {
     // （旧版靠 `contains("未见")` 认态，本次调整文案就会让 outcome 整体漂移）。
     let unsettled = claim.get("unsettled").and_then(Value::as_bool) == Some(true);
     let unverified = claim.get("grantsError").is_some_and(|value| !value.is_null());
-    let outcome = if claim.get("alreadyCompleted").and_then(Value::as_bool) == Some(true) {
+    // ── `captcha` 必须先于 success/unsettled 判 ────────────────
+    // 上游 2026-12-10 把每日积分改成「主动领取 + 阿里云滑块」之后，
+    // `claim_daily_grant` 在遇到 `daily_point_claim.status == "claimable"`
+    // 时会返回 `outcome:"captcha"`：那不是失败，是「等用户滑一下」。
+    // 不认这个字段的话它会落到下面的 `Failed`，界面报红字「签到失败」，
+    // 用户以后每次都看到失败，而真实情况只是差一次人为操作。
+    //
+    // 协议里有专门的 `Captcha` 档位（`account.rs:281`，注释写的就是
+    // 「请到官方 App 签到」这类场景），落在那里界面会显示「需要人工验证」。
+    let stated_captcha = claim.get("outcome").and_then(Value::as_str) == Some("captcha");
+    let outcome = if stated_captcha {
+        proto::CheckinOutcome::Captcha
+    } else if claim.get("alreadyCompleted").and_then(Value::as_bool) == Some(true) {
         // 今天早先已经领过（收入视图里已有今天的发放记录）
         proto::CheckinOutcome::Done
     } else if success {
