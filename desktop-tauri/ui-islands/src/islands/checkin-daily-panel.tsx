@@ -5,6 +5,7 @@ import { MODE_LABEL, MODE_TITLE, formatShort, modesOf, type CheckinAccount, type
 import { ProviderLogo } from './checkin-row'
 import { DetailLine, StatusBadge } from './checkin-shared'
 import { CheckinActivityDialog } from './checkin-activity-dialog'
+import { CheckinCaptchaDialog, useCaptchaDialog } from './checkin-captcha-dialog'
 import { t } from '../i18n'
 import { accountCheckinStatus, checkinActionLabel, checkinPlanProgress } from '../../../ui-shared/checkin-result'
 
@@ -20,10 +21,12 @@ import { accountCheckinStatus, checkinActionLabel, checkinPlanProgress } from '.
  * 承担（见 CenterTab）。
  */
 
-export function AccountLine({ account, group, onInspect }: {
+export function AccountLine({ account, group, onInspect, onVerify }: {
   account: CheckinAccount
   group: ProviderGroup
   onInspect?: (account: CheckinAccount) => void
+  /** 状态是 `captcha` 时调起领取验证弹窗（滑块由用户自己滑） */
+  onVerify?: (account: CheckinAccount) => void
 }): React.ReactElement {
   const busy = (mode: string) => store.signing.has(`${account.id}:${mode}`)
   const status = accountCheckinStatus(account)
@@ -58,6 +61,18 @@ export function AccountLine({ account, group, onInspect }: {
       </span>
       <StatusBadge status={status} />
       <span className='flex shrink-0 items-center gap-0.5'>
+        {/* 需要人机验证时优先给这条路：直接在这里滑完就能领，不必跳官网 */}
+        {status === 'captcha' && onVerify ? (
+          <Button
+            size='xs'
+            variant='ghost'
+            disabled={!account.available}
+            title={t('在弹窗里手动完成滑块验证后领取今日积分')}
+            onClick={() => onVerify(account)}
+          >
+            {t('去验证')}
+          </Button>
+        ) : null}
         {dailyActivity ? (
           <>
             {modes.map(mode => (
@@ -109,6 +124,7 @@ export function DailyAccountList({ entries, showProvider }: {
   showProvider: boolean
 }): React.ReactElement | null {
   const [inspectAccount, setInspectAccount] = React.useState<CheckinAccount | null>(null)
+  const captcha = useCaptchaDialog()
   const rows = entries.filter(entry => entry.accounts.length > 0)
   if (!rows.length) return null
   return (
@@ -124,12 +140,23 @@ export function DailyAccountList({ entries, showProvider }: {
               })}</span>
             </div> : null}
             {entry.accounts.map(account => (
-              <AccountLine key={account.id} account={account} group={entry.group} onInspect={setInspectAccount} />
+              <AccountLine
+                key={account.id}
+                account={account}
+                group={entry.group}
+                onInspect={setInspectAccount}
+                onVerify={target => captcha.open({
+                  accountId: target.id,
+                  provider: entry.group.id,
+                  name: target.name,
+                })}
+              />
             ))}
           </React.Fragment>
         ))}
       </div>
       <CheckinActivityDialog account={inspectAccount} onClose={() => setInspectAccount(null)} />
+      <CheckinCaptchaDialog request={captcha.request} onClose={captcha.close} />
     </>
   )
 }

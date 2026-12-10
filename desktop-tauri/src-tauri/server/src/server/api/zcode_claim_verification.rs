@@ -36,7 +36,11 @@ pub async fn verification(State(state): State<ServerState>, body: Bytes) -> Resp
         provider.to_string()
     } else if !supplied_provider.is_empty() {
         let allowed = zcode::region::Region::from_provider_id(&supplied_provider).is_some()
-            || plugin_host::wasm::has_capability(&supplied_provider, bridge::CLAIM_CAPABILITY);
+            || plugin_host::wasm::has_capability(&supplied_provider, bridge::CLAIM_CAPABILITY)
+            // 原生插件（非 script、无 wasm）：能力由 `native_claim` 在插件侧
+            // 用 `claim.verification.capabilities` 确认，这里只放行到那一步。
+            // 不放行的话，小浣熊这类原生家的滑块永远送不进插件。
+            || bridge::legacy_native(&supplied_provider);
         if !allowed {
             return if complete {
                 management_error(400, "领取验证提供商无效")
@@ -51,7 +55,12 @@ pub async fn verification(State(state): State<ServerState>, body: Bytes) -> Resp
             return management_error(400, "领取验证包含不完整的账号配置绑定");
         }
         let Some(provider) = state.store().account_provider_of(&account) else { return management_error(404, "领取账号已不存在"); };
-        if !bridge::legacy_native(&provider) || zcode::region::Region::from_provider_id(&provider).is_none() {
+        // 只要该账号所属的 provider 是能走领取验证桥的家（wasm 能力，或原生
+        // 非 script）就允许按账号反查 —— 不再要求它一定是 zcode 的 region。
+        // 界面回传时本来就会带 provider，这条只是兼容省略 provider 的老调用。
+        let resolvable = bridge::legacy_native(&provider)
+            || plugin_host::wasm::has_capability(&provider, bridge::CLAIM_CAPABILITY);
+        if !resolvable {
             return management_error(400, "WASM 领取验证缺少 provider");
         }
         provider

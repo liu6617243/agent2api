@@ -162,11 +162,29 @@ pub(crate) fn has_capability(provider: &str, capability: &str) -> bool {
         .is_some_and(|options| options.allows(capability))
 }
 
+/// 具备「领取验证」能力的 provider 清单，下发给界面与 `zcode_claim_verification`。
+///
+/// ── 为什么原生插件也要算进来 ────────────────────────────────
+/// 这条通道最初只服务 WASM 插件（ZCode 当年是 wasm），判据写成
+/// `has_capability(..)` —— 而 `has_capability` 走 `options.wasm`，原生
+/// 插件那里恒为 `None`，于是**原生家永远被排除**，即便 `rpc.rs` 的
+/// `claim_verification_action` 已经为原生写了分支（`native_claim`）。
+///
+/// 2026-12-10 小浣熊把每日积分改成「主动领取 + 阿里云滑块」，它恰好是
+/// 原生插件 —— 走到这里就被静默排除，界面拿不到它，签到永远停在
+/// 「需人工处理」。所以这里补上原生一侧：`legacy_native()` 的口径是
+/// 「非 script 且没有 wasm」，与 `native.rs` 的桥前置检查一致。
+///
+/// 注意这里给的只是**候选**：真正的可用性由 `native_claim` 在插件侧做
+/// 无副作用的 `claim.verification.capabilities` 确认，插件答不出
+/// `{accountScoped:true, schema:1}` 就会被当作不支持，不会误开界面。
 pub(crate) fn claim_verification_providers() -> Vec<String> {
     let mut providers: Vec<String> = super::runtime::provider_infos()
         .into_iter()
         .map(|info| info.id.as_str().to_string())
-        .filter(|id| has_capability(id, verification::CLAIM_CAPABILITY))
+        .filter(|id| {
+            has_capability(id, verification::CLAIM_CAPABILITY) || verification::legacy_native(id)
+        })
         .collect();
     providers.sort();
     providers.dedup();

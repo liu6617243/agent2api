@@ -27,16 +27,23 @@ pub(super) fn account_provider(state: &ServerState, account_id: &str, requested:
     if account_id.is_empty() || account_id.len() > 512 || account_id.chars().any(char::is_control) {
         return Err((400, "请明确选择验证码所属账号".into()));
     }
-    let record = state.store().route_account(account_id).ok_or_else(|| (404, "找不到该 ZCode 账号".into()))?;
+    let record = state.store().route_account(account_id).ok_or_else(|| (404, "找不到该账号".into()))?;
     let provider = record["provider"].as_str().unwrap_or("");
-    if zcode::region::Region::from_provider_id(provider).is_none() {
-        return Err((400, "该账号不是 ZCode 账号".into()));
+    // ── 这个函数原本是 ZCode 专用的，判据写死「必须是 ZCode 的 region」──
+    // 2026-12-10 小浣熊也用上了领取验证桥（原生插件走 `native_claim`），
+    // 于是这里必须放宽：ZCode 的 region 照旧严格按 region 判，其它家只要
+    // 「执行体在本机且已就绪」就能通过。放宽不会削弱安全性 —— 真正的
+    // 归属校验在下一行的 `requested != provider`，以及 `native.rs` 里
+    // 「`task.provider`/`task.accountId` 必须与请求一致」那道检查。
+    let is_zcode = zcode::region::Region::from_provider_id(provider).is_some();
+    if !is_zcode && !plugin_host::wasm::verification::legacy_native(provider) {
+        return Err((400, "该账号不支持领取验证".into()));
     }
     if requested.is_some_and(|requested| requested != provider) {
         return Err((400, "验证码提供商与账号真实归属不一致".into()));
     }
     if !plugin_host::serves_provider(provider) || plugin_host::host_for_provider(provider).is_none_or(|host| !host.ready()) {
-        return Err((503, "ZCode 提供商执行体未启用或尚未就绪".into()));
+        return Err((503, "提供商执行体未启用或尚未就绪".into()));
     }
     Ok(provider.to_string())
 }

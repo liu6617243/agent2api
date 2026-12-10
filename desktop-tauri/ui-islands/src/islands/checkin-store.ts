@@ -109,6 +109,15 @@ type CheckinBridge = {
   runGrowthTask?: (id: string, code: string, mode: string) => Promise<GrowthRunRow | null | undefined>
   runGrowthSchool?: (id: string, lottery: boolean) => Promise<{ message?: string } | null | undefined>
   runGrowthTravel?: (id: string) => Promise<{ message?: string } | null | undefined>
+  /**
+   * 领取验证通道（`POST /api/zcode/claim-verification`）。
+   *
+   * 名字里的 zcode 是历史包袱：这条通道最初只服务 ZCode 的套餐领取，
+   * 现在小浣熊的每日积分滑块也走它 —— 判据是「provider 是否具备领取
+   * 验证能力」，与具体哪一家无关。改名会牵动 `bridge.rs` / `web_shim.rs`
+   * 两处壳侧导出，收益不抵风险，故保留旧名并在类型上说明。
+   */
+  zcodeClaimVerification?: (payload: Record<string, unknown>) => Promise<unknown>
 }
 
 /** `/api/accounts/{id}/growth` 的返回（任务 / 能量 / 连登 / 旅行 / 开学季五块） */
