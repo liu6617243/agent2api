@@ -1566,12 +1566,14 @@ fn content_hash(
 
     let mut merged = BTreeMap::new();
     for (name, rows) in tables {
-        match overrides.remove(name.as_str()) {
-            Some(replaced) => {
-                merged.insert(name.clone(), replaced);
-            }
+        // 两个分支都返回 `Option`，靠 `let _ =` 统一成 `()`：`Some` 分支
+        // 早先写成带分号的语句块（值被丢掉、类型是 `()`），`None` 分支是
+        // 表达式（值是 `Option`），于是 `match` 两臂类型不一致 —— 编译期
+        // `E0308`。写成同一个表达式形式最不容易再错。
+        let _ = match overrides.remove(name.as_str()) {
+            Some(replaced) => merged.insert(name.clone(), replaced),
             None => merged.insert(name.clone(), rows.clone()),
-        }
+        };
     }
     let canonical = json!({ "tables": merged, "kv": kv });
     short_hash(canonical.to_string().as_bytes())
