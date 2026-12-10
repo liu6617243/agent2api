@@ -1521,11 +1521,12 @@ pub fn status() -> Value {
         // 这里报**记忆自己的**待裁决数，不是四模块合计。
         //
         // 这个字段唯一的读者是记忆中枢仪表盘那张「需要处理」卡，文案是
-        // 「{n} 个文件两边都改过」。四模块共用队列之后合计会把它变成「记忆 + 技能
-        // 仓库」的数 —— 用户在记忆页看到 3 条，点「去裁决」进 WebDAV 同步页，
-        // 那里按模块标着「技能仓库 2 · 记忆中枢 1」，两处数字对不上，且记忆页的
-        // 数字是错的（它把技能算成了记忆）。合计与分模块各有各的读者：
-        // WebDAV 同步页读 `conflicts()` 的 `count`（合计）+ `byModule`。
+        // 「{n} 个文件两边都改过」—— 只该数是记忆。四模块共用队列之后合计会
+        // 把它变成「记忆 + 技能仓库」的数，用户在记忆页看到 3 条、点「去裁决」
+        // 进「待确认」，那里按模块只列记忆，两处对不上。
+        //
+        // 2026-12-10：技能与记忆的冲突各自回到自己的页面处理之后，这个字段与
+        // `conflicts(Some(MODULE))` 的 `count` 已经是同一个数，两个入口指向同一页。
         "conflicts": index::global().conflict_count(Some(MODULE)),
         "skipped": load_skip().len(),
         "baseFiles": load_base().len(),
@@ -1588,12 +1589,28 @@ pub fn devices() -> Value {
 ///
 /// 返回里带 `byModule` 是为了让页面标题行说得出「共 3 条，其中技能仓库 2 条」，
 /// 而不是只给一个合计 —— 四模块共用之后，合计对「该去点哪个模块」没有指导意义。
-pub fn conflicts() -> Value {
+///
+/// ── `module` 过滤（2026-12-10）───────────────────────────────
+/// 冲突裁决从 WebDAV 同步页搬回各自模块的页面之后，这份数据有两个读者：
+/// 技能仓库页只要 `skills`、记忆中枢「待确认」只要 `memory`。不传 = 全部，
+/// 留着给「跨模块看总数」的调用方（旧前端仍会这么调，不能让它报错）。
+///
+/// `byModule` 的语义按 `module` 走：**不传**时是四个模块的构成（给合计用），
+/// 传了时只剩目标模块那一项 —— 否则技能仓库页会从 `byModule` 里读到「记忆中枢
+/// 3 条」这种它根本处理不了的数字，而正文一条都列不出来。
+pub fn conflicts(module: Option<&str>) -> Value {
     let by_module = index::global().conflict_counts_by_module();
+    let visible = match module {
+        Some(module) => by_module
+            .into_iter()
+            .filter(|(id, _)| id == module)
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        None => by_module,
+    };
     json!({
-        "conflicts": index::global().conflict_list(200),
-        "count": index::global().conflict_count(None),
-        "byModule": by_module,
+        "conflicts": index::global().conflict_list(200, module),
+        "count": index::global().conflict_count(module),
+        "byModule": visible,
     })
 }
 

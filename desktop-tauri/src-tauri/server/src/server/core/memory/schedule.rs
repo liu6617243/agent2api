@@ -1394,7 +1394,7 @@ fn cleanup(manual: bool) -> Outcome {
     // 冲突记录本身的清理由同步页裁决（`resolve_conflict`），这里不越权。
     if config::bool_of("cleanup.autoDeleteConflict") {
         let mut conflicted: Vec<String> = Vec::new();
-        for row in index::global().conflict_list(200) {
+        for row in index::global().conflict_list(200, None) {
             let pending = row.get("status").and_then(Value::as_str) == Some("pending");
             // 只清**记忆**的冲突：这张表四模块共用之后，技能仓库的冲突行也在这里，
             // 它的 `path` 是「渠道/技能/SKILL.md」这种相对路径，万一哪天与某条

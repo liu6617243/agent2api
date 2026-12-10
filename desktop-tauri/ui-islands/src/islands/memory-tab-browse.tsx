@@ -183,6 +183,26 @@ function Browse({
 
   // 待确认队列同上：它是唯一「AI 一直在往里加」的列表，切回来必须是最新条数。
   const review = useLoad(() => m.loadReview('pending', undefined, 50), [], { refreshOnEnter: true })
+  /**
+   * 同步冲突（`sync_conflict WHERE module='memory'`）。
+   *
+   * ── 为什么它落在这张页上（2026-12-10）────────────────────────
+   * 冲突裁决从 WebDAV 同步页搬回各模块自己的页面：技能的去了技能仓库「去重」，
+   * 记忆的来这里。判断依据是「裁决要看的上下文在哪」—— 记忆冲突的 `path` 是
+   * 「general/2026-12-09.md」这种日志文件，判「保留本地还是远端」得把那一天两份
+   * 正文摆出来看，而正文的读取入口就在记忆页（`openEntry` / 详情抽屉）。
+   *
+   * ── 为什么不跟上面的 review 队列并成一个列表 ────────────────
+   * 两者是**完全不同的两件事**，动作后果也不同：
+   *   · review 队列 = 「本机这份记忆要不要按建议改」（合并 / 归类 / 判失效）；
+   *   · 同步冲突 = 「两台机器各改了一份，用哪一份覆盖哪一份」。
+   * 混在一张表里，用户会以为「批准」也能解决同步冲突 —— 那个动作只改本机索引，
+   * 一份文件都不会往远端写。所以分成两张卡，各有各的按钮。
+   *
+   * 传 `'memory'` 而不取全量：技能仓库的冲突进来只会显示成一条「技能目录里
+   * 某个 SKILL.md」的路径，而这一页的手上没有任何能处理它的动作。
+   */
+  const syncConflicts = useLoad(() => m.loadSyncConflicts('memory'), [], { refreshOnEnter: true })
 
   /** 库里真实存在的项目 slug —— 归类建议要跟它对照，指向不存在的项目必须点出来。 */
   const projectSlugs = React.useMemo(() => new Set(projects.map(item => item.slug)), [projects])
@@ -323,6 +343,7 @@ function Browse({
       await task()
       list.reload()
       review.reload()
+      syncConflicts.reload()
       onChanged()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
@@ -844,6 +865,23 @@ function Browse({
       {/* ── 待确认 ─────────────────────────────────────────── */}
       {view === 'review' ? (
         <div className='mm-review-page'>
+          {/* ── 同步冲突（跨设备）──────────────────────────────
+              排在 review 队列**前面**：它会阻塞同步 —— 不裁决，那一条就一直停在
+              两边的旧版本（`memory/sync.rs` 的三方比对遇到未裁决路径会跳过）。
+              而 review 队列不阻塞任何东西，晚清一天只是多一条建议。
+              顺带一提，这里原来不可能有内容：这张卡从 WebDAV 同步页搬过来之前，
+              记忆冲突只在那一页能处理，而那一页把四个模块混在一栏里，技能一多
+              （312 条）记忆那几条永远翻不到。 */}
+          <SyncConflictCard
+            rows={(syncConflicts.data?.conflicts ?? []).filter(row => row.status === 'pending')}
+            total={syncConflicts.data?.count ?? 0}
+            loading={syncConflicts.loading}
+            error={syncConflicts.error}
+            busy={busy}
+            onRetry={syncConflicts.reload}
+            act={act}
+          />
+
           <Section
             title={t('待确认（{n}）', { n: review.data?.pending ?? 0 })}
             hint={t('每一类建议都由判据自己给答案（合并 / 只连边 / 判为不成立），所以正常情况下这里是空的。留下的只可能是你关掉了某类自动裁决，或者落地时磁盘报错。批准会按同一套判据执行，拒绝只改队列状态 —— 任何裁决都能反悔。')}
@@ -2062,6 +2100,118 @@ function reviewDetail(item: m.ReviewItem, projectSlugs?: Set<string>): string {
     default:
       return JSON.stringify(payload).slice(0, 200)
   }
+}
+
+/**
+ * 同步冲突卡（`sync_conflict WHERE module='memory'`）。
+ *
+ * ── 与上面那张「待确认」卡的分工 ────────────────────────────
+ * 这张处理「两台机器各改了一份日志，用哪一份」；上面那张处理「本机这份记忆要不要
+ * 按建议合并 / 归类 / 判失效」。两件事的动作后果完全不同：
+ *   · 这里的「保留本地」会把本机这一版**推上去覆盖远端**，并把基线记成远端那版；
+ *   · 上面那张的「批准」只改本机索引与正文，一份文件都不会离开这台机器。
+ * 所以分成两张卡、两套按钮，不合成一张表 —— 合成之后用户会以为「批准」也能
+ * 解决冲突，而它连远端都不碰。
+ *
+ * ── 为什么三侧哈希都要摆出来 ────────────────────────────────
+ * 用户此刻要回答的是「哪一份才是我想留的」。`null` 哈希表示那一侧**没有这个
+ * 文件**（删掉了），必须显示成「已删除」而不是「—」：「本地删了、远端改了」和
+ * 「两边都改了」需要完全不同的判断，把删除显示成空白等于把判断依据藏起来。
+ */
+function SyncConflictCard({
+  rows,
+  total,
+  loading,
+  error,
+  busy,
+  onRetry,
+  act,
+}: {
+  rows: m.SyncConflict[]
+  total: number
+  loading: boolean
+  error: string
+  busy: string
+  onRetry: () => void
+  act: (id: string, task: () => Promise<unknown>) => Promise<void>
+}): React.ReactElement {
+  return (
+    <Section
+      title={t('同步冲突（{n}）', { n: total })}
+      hint={t('两台设备各改过同一份记忆、内容不同时进这个队列。裁决前它会一直阻塞 —— 那一条不会往任何一边推，直到你选一边。')}
+      action={(
+        <Button type='button' size='sm' variant='ghost' disabled={loading} onClick={onRetry}>
+          {t('刷新')}
+        </Button>
+      )}
+    >
+      {error ? <Panel loading={false} error={error} onRetry={onRetry}>{null}</Panel> : null}
+      {!error && loading && rows.length === 0 ? <Panel loading error=''>{null}</Panel> : null}
+      {!error && !loading && rows.length === 0 ? (
+        <Empty>{t('没有待裁决的同步冲突。两台设备改过同一天的记忆时会出现在这里。')}</Empty>
+      ) : null}
+      {/* 后端 `conflict_list(200)` 会截断。总数大于行数时必须说一句 —— 否则
+          用户以为「就这 5 条」，剩下 300 条既看不到也不知道有。 */}
+      {rows.length > 0 && total > rows.length ? (
+        <div className='mm-muted' style={{ marginBottom: 8 }}>
+          {t('只列最近 {shown} 条，共 {total} 条。裁决完这一批再刷新即可看到后面的。', {
+            shown: rows.length,
+            total,
+          })}
+        </div>
+      ) : null}
+
+      <div className='mm-review-list'>
+        {rows.map(row => (
+          <div key={row.id} className='mm-review'>
+            <div className='mm-review-head'>
+              <StateBadge state='warn' label={t('两边都改过')} />
+              <span className='mm-review-target' title={row.path}>{row.path}</span>
+              <span className='mm-muted'>{t('来自 {device}', { device: row.device })}</span>
+              <span className='mm-muted' title={fullTime(row.createdAt)}>{timeText(row.createdAt)}</span>
+            </div>
+            {/* `detail` 是后端写入的原因（「本地已删、远端改了」这类）。它本身就是
+                一句中文，按「中文即键」过一遍 `t()`：词典里有就翻译、没有就原样
+                显示 —— 它是用户判断「该留哪边」的唯一依据，不能被吞掉。 */}
+            {row.detail ? <div className='mm-review-detail'>{t(row.detail)}</div> : null}
+            <div className='mm-conflict-hashes'>
+              <span>{t('本地')} <code>{row.localHash?.slice(0, 12) ?? t('已删除')}</code></span>
+              <span>{t('远端')} <code>{row.remoteHash?.slice(0, 12) ?? t('已删除')}</code></span>
+              <span>{t('基线')} <code>{row.baseHash?.slice(0, 12) ?? '—'}</code></span>
+            </div>
+            <div className='mm-review-actions'>
+              <Button
+                type='button'
+                size='sm'
+                disabled={busy === `sync-${row.id}`}
+                onClick={() => void act(`sync-${row.id}`, () => m.resolveSyncConflict(row.id, 'local', 'memory'))}
+              >
+                {t('保留本地')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='ghost'
+                disabled={busy === `sync-${row.id}`}
+                onClick={() => void act(`sync-${row.id}`, () => m.resolveSyncConflict(row.id, 'remote', 'memory'))}
+              >
+                {t('保留远端（覆盖本地）')}
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='ghost'
+                disabled={busy === `sync-${row.id}`}
+                onClick={() => void act(`sync-${row.id}`, () => m.resolveSyncConflict(row.id, 'ignore', 'memory'))}
+              >
+                {t('忽略（照常同步，不再提示）')}
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Section>
+  )
 }
 
 export { Browse }

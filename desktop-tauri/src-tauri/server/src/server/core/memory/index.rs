@@ -1768,16 +1768,38 @@ impl MemoryIndex {
         );
     }
 
-    pub fn conflict_list(&self, limit: usize) -> Vec<Value> {
+    /// 冲突队列，`module` 为 `None` = 四个模块合计。
+    ///
+    /// ── 为什么要能按模块过滤（2026-12-10）────────────────────
+    /// 这两个数曾经只有 WebDAV 同步页读，一栏列出全部模块是合理的（那一页本来就
+    /// 是四模块共用的配置页）。改成「谁的冲突回谁的页处理」之后，技能仓库页读它
+    /// 只能看到 `skills`、记忆页只能看到 `memory` —— 不过滤的话技能仓库页会把
+    /// 记忆中枢的日志冲突也列出来，而它连「保留本地」该写进哪个目录都不知道。
+    ///
+    /// 过滤放在 SQL 里而不是取回来再筛：`LIMIT` 是在数据库里生效的，先取 200 条
+    /// 再筛，第 201 条起的目标模块条目会被静默丢掉。
+    pub fn conflict_list(&self, limit: usize, module: Option<&str>) -> Vec<Value> {
         let Ok(conn) = self.conn.lock() else { return Vec::new() };
         // `query_map` 挂在 `Statement` 上，不挂在 `Connection` 上：先 prepare 再查
-        let Ok(mut statement) = conn.prepare(
-            "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size, module
-             FROM sync_conflict ORDER BY status = 'pending' DESC, created_at DESC LIMIT ?1",
-        ) else {
+        //
+        // 两条 SQL 而不是一条带 `(?2 IS NULL OR module = ?2)` 的：后者把过滤条件
+        // 变成运行期才判的表达式，`sync_conflict_module` 那个复合索引就用不上了。
+        let sql = match module {
+            Some(_) => {
+                "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size, module
+                 FROM sync_conflict WHERE module = ?2 ORDER BY status = 'pending' DESC, created_at DESC LIMIT ?1"
+            }
+            None => {
+                "SELECT id, path, device, local_hash, remote_hash, base_hash, detail, status, created_at, remote_size, module
+                 FROM sync_conflict ORDER BY status = 'pending' DESC, created_at DESC LIMIT ?1"
+            }
+        };
+        let Ok(mut statement) = conn.prepare(sql) else {
             return Vec::new();
         };
-        let mapped = statement.query_map(params![limit.max(1) as i64], |row| {
+        // 行映射写成具名 `fn` 而不是两条分支各抄一份闭包：两条 SQL 的列序完全
+        // 一样，抄两份等于给「以后加一列」埋一个只改了一边的坑。
+        fn conflict_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
             Ok(json!({
                 "id": row.get::<_, i64>(0)?,
                 "path": row.get::<_, String>(1)?,
@@ -1794,7 +1816,11 @@ impl MemoryIndex {
                 // 老记录补列时默认 `memory`（见建表注释），所以这里不会是空串。
                 "module": row.get::<_, String>(10)?,
             }))
-        });
+        }
+        let mapped = match module {
+            Some(module) => statement.query_map(params![limit.max(1) as i64, module], conflict_row),
+            None => statement.query_map(params![limit.max(1) as i64], conflict_row),
+        };
         match mapped {
             Ok(rows) => rows.flatten().collect(),
             Err(_) => Vec::new(),

@@ -8,12 +8,12 @@ import { Empty, Panel, StateBadge, fullTime, timeText } from './memory-shared'
 import { notifyEnter, useLoad } from './webdav-sync-shared'
 
 /**
- * WebDAV 同步（一级页面）：WebDAV 状态 + 冲突裁决 + 记忆同步设备 + 同步日志。
+ * WebDAV 同步（一级页面）：WebDAV 状态 + 同步动作 + 冲突去向 + 记忆同步设备 + 同步日志。
  *
  * ── 为什么从记忆中枢的页签提升成独立菜单项 ──────────────────
  * 它原来是记忆中枢的第八个页签。问题是：这一页做的事**不是记忆的一种视图**，
- * 而是一条独立的跨设备链路 —— 连哪台服务器、账号密码、自动同步节奏、冲突
- * 裁决队列、设备清单、同步日志。把它压在记忆页签栏里，代价是三重的：
+ * 而是一条独立的跨设备链路 —— 连哪台服务器、账号密码、自动同步节奏、
+ * 设备清单、同步日志。把它压在记忆页签栏里，代价是三重的：
  *
  *   · 发现成本：侧边栏里看不到同步入口，用户以为本产品不支持多设备。
  *     真机反馈就是「换台电脑要怎么把记忆带过去」找不到入口。
@@ -91,6 +91,19 @@ import { notifyEnter, useLoad } from './webdav-sync-shared'
  * 现在两张表都带 `module` 维度，四条通道都往里写，页面按模块打标签、按模块筛
  * 流水。裁决按模块分派：记忆走记忆的基线 + 回收站语义，技能仓库走目录树基线，
  * 表类通道只有整表快照、不产生逐文件冲突。
+ *
+ * ── 但裁决按钮不在这一页了（2026-12-10）────────────────────────
+ * 上面那段写的是「两张表都带 module，页面按模块打标签」—— 现在只留下半句：
+ * 流水还在这里按模块筛，**冲突裁决搬回各自模块的页面**（技能 → 技能仓库「去重」，
+ * 记忆 → 记忆中枢「待确认」）。理由不是「看起来更顺」，是裁决需要上下文：
+ *
+ *   · 一条技能冲突的 `path` 是「渠道/技能名/SKILL.md」，判「留哪边」得知道那个
+ *     技能是什么、本机装在哪、上游有没有动过 —— 这些全在技能仓库页；
+ *   · 一条记忆冲突要对着「某天的日志」两份正文逐段比，那在记忆页里。
+ *
+ * 这一页留着只有路径、哈希和三个按钮的那张卡，用户实际上是在对着一串十六进制
+ * 做决定。所以改成一个**信息卡**：报「有几条、分属哪个模块」，两个按钮跳过去 ——
+ * 信号不丢（进来就知道有没有待办），动作回它该在的地方。
  */
 
 /**
@@ -490,6 +503,18 @@ function WebdavSync(): React.ReactElement {
    * 一次自动同步）。没有这个草稿，也做不到「改一半反悔」。
    */
   const [rootDrafts, setRootDrafts] = React.useState<Record<string, string>>({})
+  /**
+   * 一键同步的进度。`null` = 没在跑。
+   *
+   * `current` 是被同步**那个模块的 id**，不是 `完成/总数`：四模块各要几秒到
+   * 几十秒，用户能看懂的进度是「现在轮到技能仓库了」，而不是「2/4」——
+   * 后者在卡住的 40 秒里一直是 2/4，读起来像挂了。
+   */
+  const [runAllProgress, setRunAllProgress] = React.useState<{
+    done: number
+    total: number
+    current: string
+  } | null>(null)
 
   // ── 凭据与目录的草稿 ──
   //
@@ -548,15 +573,13 @@ function WebdavSync(): React.ReactElement {
   if (!data) return <Empty>{t('读不到同步状态。')}</Empty>
 
   const devices = data.devices?.devices ?? []
-  // 后端把「待裁决」排在前面，但**没有过滤掉已裁决的**（那张表是历史留痕：
-  // 裁决过的行会保留 status=resolved，供流水追溯）。页面这一栏说的是「要你
-  // 处理的」，所以这里必须按 status 过滤 —— 否则点完「保留本地」，那一条还
-  // 挂在原位，用户会以为没生效，再点一次。
-  const conflictRows = conflicts.data?.conflicts ?? []
-  const pending = conflictRows.filter(row => row.status === 'pending')
-  // 「N 条待裁决」用后端的**总数**，不是这一页的行数：`conflict_list(200)` 截断到
+  // 「N 条待裁决」用后端的**总数**，不是列表行数：`conflict_list(200)` 截断到
   // 200 条，用行数报会在第 201 条起永久少报，而且没有任何提示。
-  const pendingTotal = conflicts.data?.count ?? pending.length
+  //
+  // 2026-12-10 之后本页不再列出逐条冲突（裁决动作已搬到技能仓库 / 记忆中枢），
+  // 所以连「按 status 过滤」都不需要了 —— 这里只要那个数字和分模块构成。
+  // `count` 后端就已经只数 `status='pending'`，口径与原来一致。
+  const pendingTotal = conflicts.data?.count ?? 0
   /**
    * 待裁决的模块构成：「共 3 条 · 技能仓库 2 · 记忆中枢 1」。
    *
@@ -623,6 +646,76 @@ function WebdavSync(): React.ReactElement {
     ]
   })()
   const modulesReady = modules.data?.ready ?? ready
+
+  /**
+   * 一键同步：按四模块固定顺序**串行**跑一遍。
+   *
+   * ── 为什么定义在这里而不是跟其它动作放一起 ───────────────────
+   * 它要读 `moduleRows`（判哪个模块走哪条接口），而 `moduleRows` 在三个提前
+   * `return` **之后**才构造（理由见它自己的注释）。把 `runAll` 放进 JSX 之前
+   * 的定义区，函数体里引用的就是 TDZ 里的 `const` —— 一调用就
+   * `Cannot access 'moduleRows' before initialization`。所以它必须排在 `moduleRows`
+   * 之后、`return` 之前。
+   *
+   * ── 为什么串行，不是 `Promise.all`（关键）──────────────────────
+   * 四个模块共用同一台 WebDAV 服务器、同一套凭据、同一条上行带宽。并发跑会：
+   *   · 抢带宽 —— 技能仓库几百个文件本来就慢，再挤上 22MB 的号池快照，两边都超时；
+   *   · 撞限流 —— 坚果云这类对并发连接数有限制，同时 4 条连接容易被判成异常；
+   *   · 撞 MKCOL —— 四条通道都要先建各自的目录，并发建同一父级第 N 层会互相
+   *     拿到 405/409，虽然 `ensure_remote_directories` 有逐级回退，但会白跑一轮。
+   * 串行总耗时就是四行各自耗时之和，与用户逐个点四次一样 —— 快的只是手。
+   *
+   * ── 为什么单个失败不中断 ─────────────────────────────────────
+   * 四条通道互相独立（各自的目录、各自的包）。技能仓库报 401 时，号池管家
+   * 没有理由跟着不跑。所以收集失败清单、跑完一起报，而不是让一个异常吃掉后面三个。
+   *
+   * ── 为什么进度要逐模块报 ─────────────────────────────────────
+   * 四行加起来可能几十秒。一个「同步中…」转到底，用户不知道卡在哪一步、还剩几个
+   * —— 那恰恰是原来不提供总按钮的理由。所以按钮上直接写「同步中 2/4 · 技能仓库」。
+   */
+  const runAll = async () => {
+    // 顺序按 `MODULE_ORDER`（用量 → 技能 → 号池 → 记忆），与四行渲染同序：
+    // 页面上从上到下就是这个顺序，进度文案里的名字才和眼睛看到的一致。
+    const queue = MODULE_ORDER.filter(id => moduleRows.some(row => row.id === id))
+    const failed: string[] = []
+    setBusy('__all__')
+    setActionError('')
+    setRunAllProgress({ done: 0, total: queue.length, current: queue[0] ?? '' })
+    try {
+      for (let index = 0; index < queue.length; index += 1) {
+        const id = queue[index]
+        setRunAllProgress({ done: index, total: queue.length, current: id })
+        try {
+          const row = moduleRows.find(item => item.id === id)
+          if (row && row.selfManaged === false) {
+            // 记忆中枢走自己的引擎（`/api/memory/sync/run`），结果形状与另外三个
+            // 不同，也还要给卡片头那句「上次同步」的戳留一份。
+            const result = await m.runSync()
+            setLastRun(result.outcome)
+          } else {
+            await m.runSyncModule(id)
+          }
+        } catch (caught) {
+          failed.push(`${moduleLabel(id)}：${caught instanceof Error ? caught.message : String(caught)}`)
+        }
+      }
+      if (failed.length > 0) {
+        // 失败清单原样摆出来：只说「有 2 个失败」等于让用户自己再逐个点一遍
+        // 才知道是哪两个、为什么。
+        setActionError(t('一键同步完成，但有 {n} 个模块失败：{list}', {
+          n: failed.length,
+          list: failed.join(' / '),
+        }))
+      }
+      reload()
+      conflicts.reload()
+      log.reload()
+      modules.reload()
+    } finally {
+      setBusy('')
+      setRunAllProgress(null)
+    }
+  }
 
   /**
    * 「间隔」的唯一写入点：失焦 / 回车。
@@ -982,6 +1075,31 @@ function WebdavSync(): React.ReactElement {
               哪一行**，挂到上一层容器上，读的人只能按容器的语义理解它。 */}
           <div className='mm-cfg-card-actions'>
             <StateBadge state={badge.state} label={badge.label} />
+            {/* ── 一键同步（2026-12-10，用户要求）──────────────────
+                「想四个内容全部同步时不用一个一个点」。位置选在卡片头而不是
+                再加第五行：它是**对这张卡四行的批量动作**，不是第五个模块 ——
+                混进列表里，用户会以为还有第五份数据。
+
+                为什么只在全部就绪时可用：只要有一个模块的目录名不合法（后端
+                `check_root` 会拒），串行跑到它就会失败并中断后面的。与其让用户
+                点一次、看一条红字、再去改，不如先把「去配置」留在那一行。 */}
+            <Button
+              type='button'
+              size='sm'
+              variant='default'
+              disabled={busy !== '' || !modulesReady}
+              onClick={() => void runAll()}
+            >
+              {busy === '__all__'
+                ? runAllProgress
+                  ? t('同步中 {done}/{total} · {name}', {
+                      done: runAllProgress.done + 1,
+                      total: runAllProgress.total,
+                      name: moduleLabel(runAllProgress.current),
+                    })
+                  : t('同步中…')
+                : t('一键同步全部')}
+            </Button>
           </div>
         </div>
         <div className='mm-cfg-card-sub'>
@@ -1286,89 +1404,67 @@ function WebdavSync(): React.ReactElement {
         </div>
       </section>
 
-      {/* ── 冲突裁决 ── */}
+      {/* ── 冲突去向（只报数 + 跳转，不在这里裁决）──
+          这一块原来是一整张「冲突裁决」卡：列出每条冲突、给「保留本地 / 保留远端 /
+          忽略」三个按钮。2026-12-10 按用户要求改成信息卡，理由是裁决需要上下文，
+          而上下文不在这一页：
+            * 一条技能冲突的 `path` 是「渠道/技能名/SKILL.md」，判「留哪边」得知道
+              那个技能是什么、本机装在哪 —— 这些全在技能仓库页，这里只有路径和哈希；
+            * 记忆冲突要对着「某天的日志」两份正文看，那也在记忆页里。
+          同步页的职责是配通道（服务器、账号、节奏、目录），不是处理数据。同一页
+          既放服务器密码又放逐文件裁决，读的人分不清「这是设置还是待办」。
+          所以这里只留「有几条、去哪个页处理」——信号不丢，动作回各自的页。 */}
       <section className='mm-cfg-card'>
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>
-            {t('冲突裁决')}
-            {/* 这句原来写「一律等人裁决」。加了 l1 容器按节拼接之后它不再成立
-                （同一份「某天的日志」两台机器各写几条时会自动拼平），所以改成
-                「不自动**挑边**」—— 拼接不是挑边，它是两边都留下；真正需要选
-                一边的情形仍然一律进队列。 */}
-            <span className='mm-sync-info' title={t('两边都改且内容不同时进队列，等人裁决 —— 自动挑一边必然丢掉另一边的工作。同一天的日志能按节拼起来的会先拼平，拼不平的才进这里。')}>i</span>
+            {t('冲突去向')}
+            {/* 「不自动挑边」不是「不自动合并」：同一天的日志会按节拼平（两边内容
+                都留下），那是合并、但没挑边。原句写「一律不自动合并」与新行为矛盾。 */}
+            <span className='mm-sync-info' title={t('两边都改且内容不同时进队列，等人裁决 —— 自动挑一边必然丢掉另一边的工作。裁决按钮已移到各模块自己的页面：技能冲突在技能仓库「去重」，记忆冲突在记忆中枢「待确认」。')}>i</span>
           </div>
           <div className='mm-cfg-card-actions'>
-            {/* 一行小字而不是徽标：零条是好消息，给它一个绿色圆角框会显得
-                页面到处都在「报警/OK」。这里只想让人扫到「有没有要处理的」，
-                有的话按下面会列出条目，标题行不必抢戏。
-                两段之间用 · 分隔而不是靠 gap：它们在读的时候是一句话
-                （「0 条待裁决，且不自动挑边」），不该被当成两栏。 */}
+            {/* 一行小字而不是徽标：零条是好消息，给它一个绿色圆角框会显得页面到处
+                都在「报警/OK」。这里只想让人扫到「有没有要处理的」。 */}
             <span className={pendingTotal > 0 ? 'mm-sync-flag-warn' : 'mm-cfg-card-note'}>
               {t('{n} 条待裁决', { n: pendingTotal })}
             </span>
-            {/* 分模块构成只在真有冲突时出现：0 条时后面跟一串「技能仓库 0 ·
-                记忆中枢 0」是纯噪声，四个 0 并不能比一个 0 提供更多信息。 */}
             {pendingByModule.length > 0 ? (
               <>
                 <span className='mm-cfg-card-note'>·</span>
                 <span className='mm-cfg-card-note'>
-                  {pendingByModule
-                    .map(([id, n]) => `${moduleLabel(id)} ${n}`)
-                    .join(' · ')}
+                  {pendingByModule.map(([id, n]) => `${moduleLabel(id)} ${n}`).join(' · ')}
                 </span>
               </>
             ) : null}
-            <span className='mm-cfg-card-note'>·</span>
-            {/* 「不自动挑边」不是「不自动合并」：同一天的日志会按节拼平（两边
-                的内容都留下），那是合并、但没挑边。原句写「一律不自动合并」，
-                与新行为直接矛盾 —— 用户看到一次「拼接 1 条」就会发现这行在骗人。 */}
-            <span className='mm-cfg-card-note'>{t('不自动挑边')}</span>
           </div>
         </div>
 
-        {conflicts.loading ? <Panel loading error=''>{null}</Panel> : null}
-        {!conflicts.loading && pending.length === 0 ? (
-          <div className='mm-sync-empty'>{t('没有待裁决冲突')}</div>
-        ) : null}
+        {/* 两个只可能有冲突的模块各给一个入口。用量统计与号池管家是整表快照通道，
+            没有逐文件三方合并（`sync_modules::run_tables`），正常情况下不产生冲突行 ——
+            给它们也摆一行按钮，只会让人点进去看到空页面。 */}
+        <div className='mm-detail-actions'>
+          <Button
+            type='button'
+            size='sm'
+            onClick={() => (window as unknown as { wbSkillsHub?: { open?: (tab?: string) => void } })
+              .wbSkillsHub?.open?.('dedup')}
+          >
+            {t('去技能仓库裁决技能冲突')}
+          </Button>
+          <Button
+            type='button'
+            size='sm'
+            variant='ghost'
+            onClick={() => (window as unknown as { wbApp?: { showPage?: (name: string) => void } })
+              .wbApp?.showPage?.('memory')}
+          >
+            {t('去记忆中枢裁决记忆冲突')}
+          </Button>
+        </div>
 
-        {pending.map(row => (
-          <div key={row.id} className='mm-conflict'>
-            <div className='mm-conflict-head'>
-              <StateBadge state='warn' label={t('冲突')} />
-              {/* 模块标签是这一行最该先读到的信息：同一条 `path` 在技能仓库里
-                  是「渠道/技能名/SKILL.md」，在记忆里是「某天的日志」，路径本身
-                  看不出属于哪套数据，而「该保留哪边」的判断完全取决于它是谁的。 */}
-              <span className='mm-mod-tag'>{moduleLabel(row.module)}</span>
-              <code>{row.path}</code>
-              <span className='mm-muted'>{t('来自设备 {device}', { device: row.device })}</span>
-              <span className='mm-muted' title={fullTime(row.createdAt)}>{timeText(row.createdAt)}</span>
-            </div>
-            {/* `detail` 是后端写入的原因（「本地已删、远端改了」这类）。它本身
-                就是一句中文，所以按「中文即键」的规矩过一遍 `t()`：词典里有就
-                翻译，没有就原样显示 —— 不包这一层，非中文界面上这段原因永远是
-                中文，而它恰恰是用户判断「该留哪边」的唯一依据。 */}
-            {row.detail ? <div className='mm-muted'>{t(row.detail)}</div> : null}
-            <div className='mm-conflict-hashes'>
-              {/* 三侧各是什么。`null` 哈希 = 这一侧没有这个文件（删了），
-                  必须显示成「已删除」而不是「—」：用户要选的正是「删除还是改动
-                  说了算」，把删除显示成空白等于把判断依据藏起来。 */}
-              <span>{t('本地')} <code>{row.localHash?.slice(0, 12) ?? t('已删除')}</code></span>
-              <span>{t('远端')} <code>{row.remoteHash?.slice(0, 12) ?? t('已删除')}</code></span>
-              <span>{t('基线')} <code>{row.baseHash?.slice(0, 12) ?? '—'}</code></span>
-            </div>
-            <div className='mm-detail-actions'>
-              <Button type='button' size='sm' onClick={() => void act(`c${row.id}`, () => m.resolveSyncConflict(row.id, 'local'))}>
-                {t('保留本地')}
-              </Button>
-              <Button type='button' size='sm' variant='ghost' onClick={() => void act(`c${row.id}`, () => m.resolveSyncConflict(row.id, 'remote'))}>
-                {t('保留远端')}
-              </Button>
-              <Button type='button' size='sm' variant='ghost' onClick={() => void act(`c${row.id}`, () => m.resolveSyncConflict(row.id, 'ignore'))}>
-                {t('忽略（这条不再同步）')}
-              </Button>
-            </div>
-          </div>
-        ))}
+        <div className='mm-cfg-card-note' style={{ marginTop: 6 }}>
+          {t('技能冲突要在「那个技能是什么」的上下文里判，记忆冲突要对着两份正文看 —— 两边都在各自的页面上，这里只报数。')}
+        </div>
       </section>
 
       {/* ── 设备列表 ── */}

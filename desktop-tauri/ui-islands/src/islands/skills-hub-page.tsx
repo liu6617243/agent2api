@@ -150,7 +150,11 @@ function SkillsHubPage(): React.ReactElement {
       const data = await s.loadOverview()
       setBadge({
         skills: data.visibleSkills,
-        todo: data.pendingConflicts.length + data.orphans.length + data.hubExtra.length + data.brokenMounts,
+        // 同步冲突要算进来：去重页现在能逐条办掉它，徽标却只数本机那几类的话，
+        // 有 312 条同步冲突的机器会显示「0 项待处理」。判据还是那一条 ——
+        // **徽标上的数字必须等于点进去能办掉的事**。
+        // `?? 0`：老后端没有这个字段，缺了不能变成 `NaN`。
+        todo: data.pendingConflicts.length + data.orphans.length + data.hubExtra.length + data.brokenMounts + (data.syncConflicts ?? 0),
       })
       setError('')
     } catch (caught) {

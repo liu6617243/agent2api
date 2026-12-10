@@ -1187,6 +1187,27 @@ button.sk-dash-pill:focus-visible {
   color: var(--text-3);
   overflow-wrap: anywhere;
 }
+/* 同步冲突卡的路径：`渠道/技能名/SKILL.md` 可能很长，必须能断行且占满
+   剩余宽度 —— 截断成 `渠道/技能…` 等于把「这是哪个技能」这条信息删掉，
+   而它正是用户判断「该留哪边」时最先要看的。
+   等宽字体：路径里的 `/` 与 `.` 在比例字体下对不齐，逐段扫读会变慢。 */
+.sk-conflict-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text);
+  min-width: 0;
+  word-break: break-all;
+}
+/* 三侧哈希行（本地 / 远端 / 基线）。与 `page-memory.css` 里同名类保持同一
+   读法：一行三个 `标签 + 等宽值`，标签用灰、值用正文色 —— 用户扫的是值。 */
+.sk-conflict-hashes {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.sk-conflict-hashes code { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); }
 .sk-conflict-body {
   display: flex;
   flex-direction: column;

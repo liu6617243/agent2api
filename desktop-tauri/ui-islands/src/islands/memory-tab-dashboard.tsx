@@ -307,12 +307,16 @@ function Dashboard({ status, onGo, onReview, onOpenEntry, onChanged, onWebdavSyn
                 检查用的是记忆根基准。按正确基准复跑，66 条能解析、66 条全报「过时」，
                 100% 误报。用户看到的永远是「没有发现」，等于一个恒绿的假指示灯。
                 取舍细节见 `memory/mod.rs` 里 `TASK_LABELS` 上方那段。 */}
+            {/* 同步冲突的裁决动作 2026-12-10 搬到了「浏览 → 待确认」那一页
+                （与上面的「待确认」是同一页的两张卡）。所以这里不再是
+                `onWebdavSync`（那是去配置同步的地方），改走 `onReview` ——
+                目标从「配通道」变成「处理数据」，跳错页会让用户找不到按钮。 */}
             {conflicts > 0 ? (
               <TodoRow
                 state='bad'
                 title={t('同步冲突')}
-                detail={t('{n} 个文件两边都改过，需要选一边', { n: conflicts })}
-                action={{ label: t('去裁决'), run: () => { onWebdavSync?.() } }}
+                detail={t('{n} 个文件两边都改过，需要选一边 · 在「浏览 → 待确认」最上面那张卡处理', { n: conflicts })}
+                action={{ label: t('去裁决'), run: () => (onReview ? onReview() : onGo('browse')) }}
               />
             ) : null}
             {drift ? (

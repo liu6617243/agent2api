@@ -320,6 +320,23 @@ pub fn overview() -> Value {
                 && item.get("external").and_then(Value::as_bool) != Some(true)
         })
         .count();
+    /**
+     * 跨设备同步冲突的条数（`sync_conflict WHERE module='skills' AND pending`）。
+     *
+     * ── 为什么放在这个接口里（2026-12-10）────────────────────
+     * 冲突裁决搬回技能仓库「去重」页之后，「去重」这一格里的内容变成两半：
+     * 本机扫盘的 `pendingConflicts` + 跨设备同步的这张表。而页头徽标与仪表盘
+     * 的「待处理」数字都还在只数前者 —— 用户在有 312 条同步冲突的机器上会看到
+     * 「0 项待处理」，点进去才发现一长串。
+     *
+     * 判据沿用仪表盘那条：**卡片上的数字，必须等于点进去能逐条办掉的事**。
+     * 去重页现在能办掉这两类，所以这个数要把两边加起来。
+     *
+     * 读失败按 0 处理（`conflict_count` 自己就 `unwrap_or(0)`）：同步队列读不到
+     * 只该让这个数字偏小，不该让整张仪表盘变成错误页。
+     */
+    let sync_conflicts = crate::server::core::memory::index::global()
+        .conflict_count(Some("skills"));
 
     json!({
         "hubDir": store::hub_dir().to_string_lossy(),
@@ -339,6 +356,9 @@ pub fn overview() -> Value {
         "brokenMounts": broken,
         "mountHealth": mount_health,
         "pendingConflicts": conflicts,
+        // 跨设备同步冲突（技能通道）。与上面 `pendingConflicts`（本机同名异容）
+        // 是**两件事**，前端要分别显示、不要合并成一个数。
+        "syncConflicts": sync_conflicts,
         "orphans": orphans,
         "hubExtra": hub_extra,
         "tools": tools_rows,

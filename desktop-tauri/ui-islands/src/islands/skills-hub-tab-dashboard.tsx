@@ -280,6 +280,20 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
   const extras = data.hubExtra ?? []
   const orphans = data.orphans ?? []
   const conflicts = data.pendingConflicts
+  /**
+   * 跨设备同步冲突的条数（`sync_conflict WHERE module='skills'`）。
+   *
+   * ── 为什么它要进 `todoTotal`（2026-12-10）────────────────────
+   * 冲突裁决搬回「去重」页之后，那一页的**第一张卡**就是这 312 条。仪表盘的
+   * 「待处理」若只数本机三类，用户在真有 312 条待裁决的机器上会看到「0 项」，
+   * 点进「去裁决」却是一屏列表 —— 这正是 AgentHub 那个洞的翻版。
+   *
+   * 判据只有一条：**卡片上的数字必须等于点进去能逐条办掉的事**。去重页能办，
+   * 就要算。
+   *
+   * `?? 0`：老后端没这个字段，缺了不能变成 `NaN`。
+   */
+  const syncConflicts = data.syncConflicts ?? 0
 
   /**
    * 「待处理优化」= 冲突 + 孤儿 + 中央未登记 —— 就是 AgentHub 的 `x()`。
@@ -294,7 +308,7 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
    * 三类之外的这两类留在本页展示（外链单独一小组、失效挂载在卡上），但不进
    * 这个数字。判据只有一条：**卡片上的数字，必须等于点进去能逐条办掉的事**。
    */
-  const todoTotal = conflicts.length + orphans.length + extras.length
+  const todoTotal = conflicts.length + orphans.length + extras.length + syncConflicts
 
   // 「份消除」= 本轮扫描里**真的被 L1 合并掉**的冗余副本对数。
   //
@@ -338,6 +352,22 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
   // 只放「待处理优化」计数的三类（= AgentHub 的 `x()`）。外链不在这里 ——
   // 它不是缺陷而是登记状态，混进来会让「待办 N 项」点进去永远是空的。
   const buckets: TodoRow[][] = [
+    // 同步冲突排第一：它阻塞同步（不裁决那条路径永远不往任何一边推），
+    // 而本机三类不阻塞任何东西。
+    //
+    // 这里只给**一行汇总**，不逐条列：那 312 条的逐条内容在后端带 `LIMIT 200`，
+    // 仪表盘再拉一次等于让同一份队列开两个连接；而这一格的作用是「告诉你
+    // 有事、点哪去办」，不是把 312 条铺在首屏上。`rowCount` 让下面那句
+    // 「已列 N 条」知道实有更多。
+    syncConflicts > 0
+      ? [{
+        key: 'sync-conflicts',
+        title: t('跨设备同步冲突 · {n} 条', { n: num(syncConflicts) }),
+        sub: t('两台设备各改过同一个技能文件；去「去重」页最上面那张卡逐条选边'),
+        skill: '',
+        action: 'dedup' as const,
+      }]
+      : [],
     conflicts.map(item => ({
       key: `c-${item.id}`,
       title: t('待裁决 · {title}', { title: item.title }),
@@ -379,7 +409,10 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
    */
   const nextStep = todoTotal === 0
     ? null
-    : conflicts.length > 0
+    // 同步冲突也去「去重」页（它是那一页的第一张卡），所以与 `conflicts`
+    // 合并在同一个分支里。分开写会让「有同步冲突、没有本机冲突」的机器
+    // 落到「去收纳」—— 而那一页办不掉同步冲突。
+    : conflicts.length > 0 || syncConflicts > 0
       ? { label: t('去裁决'), arrow: '→', run: () => onGo('dedup') }
       : orphans.length > 0
         ? { label: t('去收纳'), arrow: '→', run: () => onGo('sync') }

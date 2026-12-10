@@ -89,6 +89,17 @@ export type Overview = {
   brokenMounts: number
   mountHealth: (MountRecord & { skill: string })[]
   pendingConflicts: ConflictItem[]
+  /**
+   * 跨设备同步冲突条数（`sync_conflict WHERE module='skills'`）。
+   *
+   * 与 `pendingConflicts`（本机扫盘的「同名不同内容 / 链接异常 / 疑似同一」）
+   * 是**两件事**：一个讲「这台机器有两份」，一个讲「两台机器各改了一份」。
+   * 分别显示、不合并成一个数 —— 合并之后用户看到「314 条冲突」，点进去发现
+   * 第一张卡 2 条、第二张卡 312 条，根本对不上。
+   *
+   * 老后端没有这个字段（`undefined`），按 0 处理，不因此让整页报错。
+   */
+  syncConflicts?: number
   orphans: OrphanItem[]
   hubExtra: HubExtraItem[]
   tools: ToolRow[]

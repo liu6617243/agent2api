@@ -1111,13 +1111,22 @@ export function loadSync(): Promise<SyncStatus> {
   return api('GET', '/api/memory/sync')
 }
 
-export function loadSyncConflicts(): Promise<{
+/**
+ * 冲突队列。
+ *
+ * `module` 决定看谁：技能仓库页只要 `skills`、记忆中枢「待确认」只要
+ * `memory`、不传 = 四模块合计（给「跨模块看一眼总数」的地方用）。
+ *
+ * 过滤必须在后端做：接口带 `LIMIT 200`，前端取全量再筛会让第 201 条起的目标
+ * 模块条目静默消失，而 `count` 仍报全量 —— 界面看起来像「只列了 5 条」。
+ */
+export function loadSyncConflicts(module?: string): Promise<{
   conflicts: SyncConflict[]
   count: number
-  /** 分模块待裁决条数；没有 pending 的模块不在表里。 */
+  /** 分模块待裁决条数；传了 `module` 时只剩那一项。 */
   byModule: Record<string, number>
 }> {
-  return api('GET', '/api/memory/sync/conflicts')
+  return api('GET', `/api/memory/sync/conflicts${query({ module })}`)
 }
 
 export function loadSyncLog(
@@ -1460,8 +1469,19 @@ export function runSync(): Promise<{ outcome: Outcome; status: SyncStatus }> {
   return api('POST', '/api/memory/sync/run')
 }
 
-export function resolveSyncConflict(id: number, resolution: 'local' | 'remote' | 'ignore'): Promise<{ ok: boolean; conflicts: { conflicts: SyncConflict[]; count: number } }> {
-  return api('POST', '/api/memory/sync/conflicts', { id, resolution })
+/**
+ * 裁决一条冲突。
+ *
+ * `module` 只决定**返回值里回哪一份队列**（技能仓库页要 `skills`、记忆页要
+ * `memory`），不影响裁决本身 —— 裁决哪条只看 `id`，后端按那条冲突自己的
+ * `module` 分派到对应实现（见 `memory::sync::resolve_conflict`）。
+ */
+export function resolveSyncConflict(
+  id: number,
+  resolution: 'local' | 'remote' | 'ignore',
+  module?: string,
+): Promise<{ ok: boolean; conflicts: { conflicts: SyncConflict[]; count: number; byModule: Record<string, number> } }> {
+  return api('POST', '/api/memory/sync/conflicts', { id, resolution, module })
 }
 
 /* ─── WebDAV 同步 · 四个模块根目录（`core::sync_roots` + `core::sync_modules`）───

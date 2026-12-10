@@ -24,8 +24,8 @@
 //! GET  /api/memory/sync        WebDAV 同步状态（含设备、跳过名单、上次结果）
 //! POST /api/memory/sync/test   测连接（只读，不写任何文件）
 //! POST /api/memory/sync/run    立即同步一次（同步等待结果）
-//! GET  /api/memory/sync/conflicts  冲突队列
-//! POST /api/memory/sync/conflicts  裁决冲突（{id, resolution: local|remote|ignore}）
+//! GET  /api/memory/sync/conflicts  冲突队列（?module=skills|memory|usage|pool）
+//! POST /api/memory/sync/conflicts  裁决冲突（{id, resolution: local|remote|ignore, module?}）
 //! GET  /api/memory/sync/log    同步流水
 //! GET  /api/memory/sync/preview 本地同步包清单（不下发内容）
 //! POST /api/memory/write       写入一条记忆
@@ -1200,8 +1200,25 @@ pub async fn post_sync_run(State(_state): State<ServerState>) -> Response {
     }
 }
 
-pub async fn get_sync_conflicts(State(_state): State<ServerState>) -> Response {
-    ok_json(memory::sync::conflicts())
+/// 冲突队列。`?module=skills` / `?module=memory` 只看那一个模块；不传 = 全部。
+///
+/// ── 为什么加参数（2026-12-10）────────────────────────────────
+/// 冲突裁决从 WebDAV 同步页搬回各自模块的页面之后，同一份队列有两个读者：
+/// 技能仓库页只要技能、记忆中枢「待确认」只要记忆。两页都读全量再前端过滤是
+/// 错的 —— 后端有 `LIMIT 200`，第 201 条起目标模块的条目会被静默丢掉，
+/// 界面数字（`count`）却照旧报全量，看起来像「显示 5 条、实际还有 300 条没列」。
+///
+/// 认不出的模块名按「全部」处理而不是报错：筛选条件来自 URL，旧前端或手改的
+/// 链接不该让整块变成错误框（口径同 `get_sync_log`）。
+pub async fn get_sync_conflicts(
+    State(_state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let module = params
+        .get("module")
+        .map(String::as_str)
+        .filter(|module| !module.is_empty() && *module != "all");
+    ok_json(memory::sync::conflicts(module))
 }
 
 /// 裁决一条冲突。三种裁决的语义见 `sync::resolve_conflict` 的注释。
@@ -1224,12 +1241,23 @@ pub async fn post_sync_conflict(State(_state): State<ServerState>, body: Bytes) 
         );
     }
     let resolution = resolution.to_string();
+    // 裁决完回哪一份队列：调用方可以带 `module`（技能仓库页带 `skills`、记忆页
+    // 带 `memory`），不带就回全量。不按「那条冲突自己的模块」去猜 —— 猜对了
+    // 是运气，猜错了前端会用一个它不认识的队列覆盖自己那一栏。
+    let module = payload
+        .get("module")
+        .and_then(Value::as_str)
+        .filter(|module| !module.is_empty() && *module != "all")
+        .map(str::to_string);
     let outcome = crate::server::core::blocking::run(move || {
         memory::sync::resolve_conflict(id, &resolution)
     })
     .await;
     match outcome {
-        Ok(Ok(())) => ok_json(json!({ "ok": true, "conflicts": memory::sync::conflicts() })),
+        Ok(Ok(())) => ok_json(json!({
+            "ok": true,
+            "conflicts": memory::sync::conflicts(module.as_deref()),
+        })),
         Ok(Err(message)) => errors::management_error(400, message),
         Err(error) => errors::management_error(500, error.message),
     }
