@@ -1463,6 +1463,28 @@ fn apply_table_pack(
                 }
                 match table_mode(table) {
                     TableMode::Replace => {
+                        // ── 空数组不是「没有账号」，是「不知道」──────────────
+                        // 2026-12-10 事故：一台机器读到 accounts 为空的远端包，这里
+                        // 照单执行 `DELETE FROM accounts`，本机 13 个账号一条不剩，
+                        // 而界面上只显示「同步成功」。
+                        //
+                        // 只挡「远端空 + 本机非空」这一种组合：
+                        //   · 本机也空 → 无事可做，照常放行（新机器首次同步）；
+                        //   · 远端非空 → 正常整表替换。
+                        // 真想清空账号并同步出去，走的是**上行**：上行不带这个判据，
+                        // 所以「本机删完再同步」这条路没有被堵死。
+                        if *table == "accounts" {
+                            let local: i64 = tx
+                                .query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
+                                .unwrap_or(0);
+                            if remote.is_empty() && local > 0 {
+                                return Err(format!(
+                                    "远端账号列表为空，已拒绝应用（本机有 {local} 个账号）。\
+                                     这通常是另一台机器的快照不完整，或同步目录指向了错误的位置。\
+                                     请确认「WebDAV 同步」页里这个模块的目录名，再重试。"
+                                ));
+                            }
+                        }
                         tx.execute(&format!("DELETE FROM {}", quote(table)), [])
                             .map_err(|error| format!("清空 {table} 失败：{error}"))?;
                         rows += insert_rows(&tx, table, remote, &columns)?;
@@ -1506,6 +1528,94 @@ fn apply_table_pack(
         crate::server::config::reload();
     }
     Ok(rows)
+}
+
+/// 应用远端快照**之前**，把本机这几张表原样存一份到 `{config_dir}/backups/`。
+///
+/// ── 为什么这条通道也需要 ────────────────────────────────────
+/// 云同步那条路早就有 `safety_backup`（应用前写 `backups/cloud-sync-*.json`），
+/// 号池模块这条没有 —— 而它的 `Replace` 语义同样是「先 `DELETE` 全表再插入」，
+/// 破坏性一样。2026-12-10 账号被清空时，用户手上没有任何可回滚的副本。
+///
+/// 失败**不阻断**同步：磁盘满 / 权限不足时，正确的行为是照常同步并留下一条
+/// 日志，而不是让「同步」这个功能整体不可用。备份是兜底，不是前置条件。
+fn backup_tables(id: &str, tables: &[&str], db: &Db) {
+    let dir = crate::paths::config_dir().join("backups");
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        logging::log("[SyncModule]", &format!("⚠️ 创建备份目录失败：{error}"));
+        return;
+    }
+    let read = db.with(|conn| {
+        let mut out = BTreeMap::new();
+        for table in tables {
+            out.insert((*table).to_string(), read_table(conn, table)?);
+        }
+        Ok::<_, String>(out)
+    });
+    let Some(Ok(read)) = read else {
+        logging::log("[SyncModule]", "⚠️ 读取本机数据失败，本轮未做应用前备份");
+        return;
+    };
+    let payload = json!({
+        "module": id,
+        "exportedAt": logging::now_ms(),
+        "tables": read,
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        logging::log("[SyncModule]", "⚠️ 序列化应用前备份失败");
+        return;
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let name = format!("sync-module-{id}-{stamp}.json");
+    let target = dir.join(&name);
+    // 先写临时文件再改名：中途失败不会留下半份 JSON 被当成可用备份
+    let tmp = target.with_extension("json.tmp");
+    if let Err(error) = std::fs::write(&tmp, &bytes) {
+        logging::log("[SyncModule]", &format!("⚠️ 写入应用前备份失败：{error}"));
+        return;
+    }
+    if let Err(error) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        logging::log("[SyncModule]", &format!("⚠️ 保存应用前备份失败：{error}"));
+        return;
+    }
+    prune_backups(&dir, id);
+    logging::log(
+        "[SyncModule]",
+        &format!("应用前已备份本机数据：backups/{name}"),
+    );
+}
+
+/// 只留最近 [`BACKUPS_KEPT`] 份同模块备份。
+///
+/// 文件名带 `%Y%m%d-%H%M%S`，字典序即时间序，不必解析时间戳。号池表 23 MB
+/// 一份，不留上限会把用户盘写满 —— 那比没有备份更糟。
+const BACKUPS_KEPT: usize = 10;
+
+fn prune_backups(dir: &std::path::Path, id: &str) {
+    let prefix = format!("sync-module-{id}-");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<std::path::PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".json"))
+        })
+        .collect();
+    if files.len() <= BACKUPS_KEPT {
+        return;
+    }
+    files.sort();
+    // 先算要删几份再 `into_iter()`：反过来写会让 `files` 在算出这个数之前
+    // 就被 move 掉（use of moved value）。
+    let excess = files.len() - BACKUPS_KEPT;
+    for path in files.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// 整表替换用的插入：`DELETE` 之后把远端行逐条塞进去。
@@ -1707,6 +1817,33 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
         .to_string();
     let mut pulled = 0usize;
     let mut remote_hash = String::new();
+    // 远端是否存在**可用的**快照（不是「读到了字节」，也不是「hash 非空」）。
+    // 只用它判上行，不要拿 `remote_hash.is_empty()` 代替：格式不认识、解析失败
+    // 时 hash 也是空，但那两种情况下重新上传是本该做的事（把远端修好），
+    // 不该被下面那道闸拦成「目录改错了」。
+    let mut remote_usable = false;
+
+    // ── 目录变更检测 ────────────────────────────────────────────
+    // 「立即同步」只认当前配置的那个目录。目录名一改，这台机器就会在一条
+    // **新的**路径下另起一份数据，而两台机器的界面都显示「同步成功」——
+    // 这种静默分叉比报错难查得多。2026-12-10：一台用 `agent2api-pool`、
+    // 另一台用 `agent2api/agent2api-pool`，各自都绿，数据却在两条平行线上。
+    let previous_root = previous
+        .get("result")
+        .and_then(|result| result.get("root"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let root_changed = !previous_root.is_empty() && previous_root != root_name;
+    if root_changed {
+        logging::log(
+            "[SyncModule]",
+            &format!(
+                "⚠️ {label} 的同步目录从「{previous_root}」变成了「{root_name}」：\
+                 这是另一条路径，不会与旧目录里的数据合并"
+            ),
+        );
+    }
 
     // ── 下行：只在远端内容真的变了时应用 ──
     // 两层 `?`：外层是 `block_on` 自己的「等不到 future」，内层是 WebDAV 的
@@ -1716,8 +1853,11 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
     if let Some(bytes) = block_on(webdav::get_bytes(&file_url, &endpoint.auth, MAX_TABLE_BYTES, ""))?? {
         match serde_json::from_slice::<TablePack>(&bytes) {
             Ok(pack) if pack.format == TABLE_FORMAT && pack.version == TABLE_VERSION => {
+                remote_usable = true;
                 remote_hash = pack.hash.clone();
                 if !pack.hash.is_empty() && pack.hash != applied_hash {
+                    // 替换是破坏性的：先把本机这几张表留一份（失败不阻断）
+                    backup_tables(id, tables, db);
                     pulled = apply_table_pack(db, &pack, tables, id)?;
                     let mut patch = Map::new();
                     patch.insert("appliedHash".to_string(), json!(pack.hash));
@@ -1742,6 +1882,26 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
         }
     }
 
+    // ── 同一个目录下，远端快照突然不见了 → 停止上传 ──────────────
+    // 本机 `appliedHash` 非空 = 以前在这条路径上成功同步过。现在**同一条路径**
+    // 上却读不到可用的包，只可能是包被人删了、或者被别的工具覆盖成了不认识
+    // 的格式。
+    //
+    // 这时照旧上传会把「远端没有」当成「远端空」直接补一份上去，把「两边
+    // 都有数据、只是远端丢了」悄悄变成「以本机为准」—— 没有报错，看不出来。
+    //
+    // 只在这个「目录没变」的前提下拦。目录**变了**是用户主动改的（改回旧目录
+    // 才是他要的），此时不拦上传、只把变化写进同步日志与返回值里让他看见：
+    // 拦下来他也只有「改回去」一条路，不如把事实说清楚。
+    if !remote_usable && !applied_hash.is_empty() && !root_changed {
+        return Err(format!(
+            "远端「{root_name}」下没有找到可用的快照，但本机记录显示此前在这个目录同步成功过。\
+             已停止上传，避免把远端的一次误删当成「远端是空的」而覆盖掉别的机器的数据。\
+             请到网盘确认该目录下的快照文件是否还在；确实要以此处为准重新上传时，\
+             先把本机的同步记录清掉再试。"
+        ));
+    }
+
     // ── 上行：内容没变就不传（否则两台机器互相「远端更新了」无限打乒乓）──
     let local = build_table_pack(db, id, tables)?;
     let mut uploaded = false;
@@ -1763,6 +1923,13 @@ fn run_tables(id: &str, label: &str, tables: &[&'static str], db: &Db) -> Result
         "bytes": bytes_len,
         "rows": counts,
         "root": root_name,
+        // 目录换过就写进去：界面据此提示「这是另一条路径，旧目录里的数据
+        // 不会被合并进来」。只写日志等于没写 —— 用户看不到日志。
+        "rootChangedFrom": if root_changed {
+            json!(previous_root)
+        } else {
+            Value::Null
+        },
     });
     let mut patch = Map::new();
     patch.insert("lastAt".to_string(), json!(logging::now_ms()));
@@ -1820,6 +1987,96 @@ mod tests {
             hash: hash.to_string(),
             size: 1,
         }
+    }
+
+    /// 2026-12-10 事故回归：远端 `accounts` 为空数组时，不许清空本机账号。
+    ///
+    /// 当时的真实过程：另一台机器在**另一条目录**下同步，读到一个账号为空的
+    /// 远端包，`TableMode::Replace` 照单执行 `DELETE FROM accounts` —— 本机 13
+    /// 个账号一条不剩，而界面只显示「同步成功」。空数组的语义是「不知道」，
+    /// 不是「一台机器上什么都没有」。
+    #[test]
+    fn empty_remote_accounts_never_wipes_local() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("sync-empty-accounts");
+        db.with_mut(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, priority, enabled, added_at, data)
+                 VALUES ('a1', 'raccoon', 0, 1, 1, '{}')",
+                [],
+            )
+            .expect("塞一个本机账号");
+        })
+        .expect("数据库可用");
+
+        let mut tables = BTreeMap::new();
+        // 远端：账号表存在，但是空的
+        tables.insert("accounts".to_string(), Vec::new());
+        let pack = TablePack {
+            format: TABLE_FORMAT.to_string(),
+            version: TABLE_VERSION,
+            exported_at: 1,
+            device: "other-device".to_string(),
+            hash: "deadbeef".to_string(),
+            tables,
+            kv: BTreeMap::new(),
+        };
+
+        let result = apply_table_pack(&db, &pack, &["accounts"], "pool");
+        assert!(result.is_err(), "远端账号为空时必须拒绝应用，而不是清空本机");
+
+        let left: i64 = db
+            .with(|conn| conn.query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0)).unwrap_or(-1))
+            .unwrap_or(-1);
+        assert_eq!(left, 1, "本机账号必须原样还在");
+        drop(db);
+    }
+
+    /// 反面：远端**非空**时照常替换（新机器首次同步、正常换机都靠这条路）。
+    #[test]
+    fn non_empty_remote_accounts_still_replace() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("sync-replace-accounts");
+        db.with_mut(|conn| {
+            conn.execute(
+                "INSERT INTO accounts (id, provider, priority, enabled, added_at, data)
+                 VALUES ('old', 'raccoon', 0, 1, 1, '{}')",
+                [],
+            )
+            .expect("塞一个本机账号");
+        })
+        .expect("数据库可用");
+
+        let mut row = Map::new();
+        row.insert("id".to_string(), json!("new"));
+        row.insert("provider".to_string(), json!("raccoon"));
+        row.insert("priority".to_string(), json!(0));
+        row.insert("enabled".to_string(), json!(1));
+        row.insert("added_at".to_string(), json!(2));
+        row.insert("data".to_string(), json!("{}"));
+        let mut tables = BTreeMap::new();
+        tables.insert("accounts".to_string(), vec![row]);
+        let pack = TablePack {
+            format: TABLE_FORMAT.to_string(),
+            version: TABLE_VERSION,
+            exported_at: 1,
+            device: "other-device".to_string(),
+            hash: "feedface".to_string(),
+            tables,
+            kv: BTreeMap::new(),
+        };
+
+        let applied = apply_table_pack(&db, &pack, &["accounts"], "pool").expect("正常替换");
+        assert_eq!(applied, 1);
+        let ids: Vec<String> = db
+            .with(|conn| {
+                let mut stmt = conn.prepare("SELECT id FROM accounts").expect("准备查询");
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .expect("查询账号");
+                rows.filter_map(std::result::Result::ok).collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        assert_eq!(ids, vec!["new".to_string()], "整表替换后只剩远端那条");
+        drop(db);
     }
 
     #[test]

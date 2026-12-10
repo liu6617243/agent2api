@@ -984,6 +984,13 @@ function WebdavSync(): React.ReactElement {
           const rowSummary = moduleSummary(row)
           const lastError =
             typeof row.state?.lastError === 'string' ? row.state.lastError : ''
+          // 后端在 `run_tables` 的 result 里写 `rootChangedFrom`：这一轮用的目录
+          // 与上一次成功同步时不是同一个。只写日志等于没写，所以在这里常驻一行。
+          const rawResult = row.state?.result
+          const rootChangedFrom =
+            typeof rawResult === 'object' && rawResult !== null
+              ? String((rawResult as Record<string, unknown>).rootChangedFrom ?? '')
+              : ''
           const rowReady = modulesReady
           return (
             <div className='mm-quick-row' key={row.id}>
@@ -1076,6 +1083,26 @@ function WebdavSync(): React.ReactElement {
                 {lastError ? (
                   <div className='mm-quick-fail' title={lastError}>
                     {t('上次失败：{reason}', { reason: lastError })}
+                  </div>
+                ) : null}
+                {/* 目录被改过时也要说一声，而且**不能只在日志里**：
+                    改完之后这一行照样显示「已就绪 · N 行」，看起来与平常一样，
+                    但数据已经换到网盘上的另一条路径 —— 旧目录里的那份不会被
+                    合并进来。2026-12-10：两台机器一个用 `agent2api-pool`、一个
+                    用 `agent2api/agent2api-pool`，各自都绿，账号却在两条平行线上，
+                    最后一台把另一台的账号清空了。 */}
+                {rootChangedFrom ? (
+                  <div
+                    className='mm-quick-fail'
+                    title={t(
+                      '这个模块上次同步用的是网盘上的「{from}」，当前是「{root}」。改目录等于换了一条路径：旧目录里的数据不会被合并进来，两台机器要用同一个目录名才能看到同一份数据。',
+                      { from: rootChangedFrom, root: row.root }
+                    )}
+                  >
+                    {t('同步目录已从上一次的「{from}」改为「{root}」：旧目录的数据不会并入', {
+                      from: rootChangedFrom,
+                      root: row.root,
+                    })}
                   </div>
                 ) : null}
               </div>

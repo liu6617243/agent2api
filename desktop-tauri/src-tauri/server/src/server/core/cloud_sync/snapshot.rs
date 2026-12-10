@@ -354,6 +354,21 @@ fn apply_conn(
         if current_columns.is_empty() {
             continue;
         }
+        // ── 空数组不是「没有账号」，是「不知道」──────────────────
+        // 这条通道虽然应用前会写 `backups/cloud-sync-*.json`，但备份只是事后
+        // 能捞，不该让「一次误操作把账号清空」发生。判据与号池模块那条一致：
+        // 只挡「远端空 + 本机非空」，本机也空时照常放行（新机器首次恢复）。
+        if *table == "accounts" {
+            let local: i64 = tx
+                .query_row("SELECT COUNT(*) FROM accounts", [], |row| row.get(0))
+                .unwrap_or(0);
+            if rows.is_empty() && local > 0 {
+                return Err(format!(
+                    "远端快照里账号列表为空，已拒绝应用（本机有 {local} 个账号）。\
+                     这通常是远端快照不完整；请确认上传方那台机器的账号是否正常，再重试。"
+                ));
+            }
+        }
         tx.execute(&format!("DELETE FROM {}", quote_identifier(table)), [])
             .map_err(|error| format!("清空 {table} 失败: {error}"))?;
         let mut inserted = 0usize;
