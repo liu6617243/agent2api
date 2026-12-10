@@ -31,6 +31,7 @@
 
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -38,7 +39,7 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
 use crate::server::core::account_store::AccountStore;
-use crate::server::core::proxy_pool;
+use crate::server::core::{proxy_pool, proxy_settings};
 use crate::server::logging;
 
 pub mod assets;
@@ -675,18 +676,219 @@ pub fn shutdown() {
 /// 引用集合在这里取：worker 是独立任务、拿不到 `ServerState`，账号引用只有
 /// 装进来的那个 `AccountStore` 知道（见 [`account_store`]）。取不到时按空处理
 /// —— 那种情况下「已消失节点」的条目会被清理，而它们本来也解析不出端口。
+///
+/// 镜像完成后，**待测清单**（本次新建 ∪ 存量里从没测过）交给
+/// [`spawn_auto_test`] 在后台自动测速（开关见
+/// `proxy_settings::auto_test_after_sync`）。
 pub fn sync_nodes_to_pool(targets: &[proxy_pool::SubscriptionNodeTarget]) {
     let referenced = proxy_pool::usage::referenced_pool_ids(account_store());
     match proxy_pool::sync_subscription_nodes(targets, &referenced) {
-        Ok(changes) if changes > 0 => {
-            logging::log(
-                "[Subscription]",
-                &format!("🔄 已同步订阅节点到代理池（{changes} 项变更）"),
-            );
+        Ok(report) => {
+            if report.changes > 0 {
+                logging::log(
+                    "[Subscription]",
+                    &format!("🔄 已同步订阅节点到代理池（{} 项变更）", report.changes),
+                );
+            }
+            spawn_auto_test(report.pending, report.added);
         }
-        Ok(_) => {}
         Err(error) => logging::log("[Subscription]", &format!("❌ 节点同步代理池失败: {error}")),
     }
+}
+
+// ─── 同步后自动测速 ───────────────────────────────────────────
+//
+// ── 为什么要有它 ────────────────────────────────────────────
+// 新同步进来的条目 `lastTest` 是 null，界面显示「未检测」。过去同步只镜像
+// 不测速，于是每次内核重启 / 订阅刷新都会攒下一批「未检测」，用户只能手动点
+// 一键测速。2026-12-10 实测：一次重启攒了 152 条（12-09 23:36 那批 14 条 +
+// 12-10 12:31 那批 138 条），用户的反馈是「又变成未检测了」——「又」字说明
+// 这已经是第 N 次。根因不在测速链路（`/proxies/{alias}/delay` 一直是通的），
+// 而在「没有任何自动测速机制」：全仓搜 `auto_test` / `自动测速` 零命中。
+//
+// 走内核 `/proxies/{alias}/delay` 而不是统一测试口：后者要切策略组（内核全局
+// 状态），必须串行；前者一条不改全局状态、天然可并发，Clash Verge 一键测速
+// 快就是这个原因（见 `runtime::delay_test_node` 的说明）。
+
+/// 自动测速是否有一轮在跑。连续两次重启（用户连点、或重启后紧接着刷新订阅）
+/// 不该叠两批探测去抢内核的探测队列。
+static AUTO_TEST_RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// 单条超时：与 `api::proxies::FAST_TEST_TIMEOUT_MS`、`egress::test_proxy_fast`
+/// 同一口径（5 秒）。一条死节点不该拖住整批。
+const AUTO_TEST_TIMEOUT_MS: u64 = 5_000;
+
+/// 并发度。内核 delay 接口可并发，但要给内核留余量 —— 一次上百条全打进去会
+/// 把订阅节点的探测队列塞满，反而拖慢正在用的线路。
+const AUTO_TEST_CONCURRENCY: usize = 8;
+
+/// 攒够这么多条就落一次盘：界面上分批出现结果，而不是等全部跑完才一起亮。
+const AUTO_TEST_FLUSH_BATCH: usize = 16;
+
+/// 跑完（含 panic）把 [`AUTO_TEST_RUNNING`] 放回去的守卫。
+///
+/// 用 Drop 而不是在函数末尾 `store(false)`：后台任务里任何一处 panic 都会跳过
+/// 末尾那句，标记就永久卡在 true —— 之后再也不会有自动测速，而且**没有任何
+/// 报错**，是最难查的那类失效。
+struct AutoTestGuard;
+
+impl Drop for AutoTestGuard {
+    fn drop(&mut self) {
+        AUTO_TEST_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 把待测的订阅节点交给后台自动测速（不阻塞调用方）。
+///
+/// 调用方是内核 worker（单 worker 串行）：在这里 `.await` 整批测速会把队列堵
+/// 上几十秒，期间用户点什么都没反应，所以一律 spawn 出去。
+///
+/// `pending` 是「本次新建 ∪ 存量里从没测过」的合集（见
+/// `proxy_pool::SubscriptionSyncReport`），`added` 只是其中新建的那部分计数，
+/// 单独传进来是为了日志能把两个数说清（「新增 3 个 / 待测 152 个」）。
+fn spawn_auto_test(pending: Vec<proxy_pool::PendingTestNode>, added: usize) {
+    if pending.is_empty() {
+        return;
+    }
+    let total = pending.len();
+    if !proxy_settings::auto_test_after_sync() {
+        logging::log(
+            "[Proxies]",
+            &format!("🧪 待测 {total} 个节点（新增 {added}；自动测速已关闭，跳过；可在「网络代理」页的设置里打开）"),
+        );
+        return;
+    }
+    if AUTO_TEST_RUNNING.swap(true, Ordering::SeqCst) {
+        logging::log(
+            "[Proxies]",
+            &format!("🧪 待测 {total} 个节点（新增 {added}；上一轮自动测速还没跑完，本轮跳过）"),
+        );
+        return;
+    }
+    crate::spawn_task(async move {
+        let _guard = AutoTestGuard;
+        run_auto_test(pending, added).await;
+    });
+}
+
+/// 逐条问内核延迟并落库（[`spawn_auto_test`] 的后台体）。
+async fn run_auto_test(pending: Vec<proxy_pool::PendingTestNode>, added: usize) {
+    let total = pending.len();
+    let configured = proxy_settings::test_url();
+    let target_url = configured
+        .as_deref()
+        .unwrap_or(proxy_settings::DEFAULT_TEST_URL)
+        .to_string();
+    logging::log(
+        "[Proxies]",
+        &format!(
+            "🧪 开始自动测速 {total} 个节点（新增 {added}，并发 {AUTO_TEST_CONCURRENCY}，单条 {AUTO_TEST_TIMEOUT_MS}ms）"
+        ),
+    );
+    let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(AUTO_TEST_CONCURRENCY));
+    let mut handles = Vec::with_capacity(total);
+    for entry in pending {
+        let slots = slots.clone();
+        let url = target_url.clone();
+        handles.push(crate::spawn_task(async move {
+            // Err 只在信号量被关闭时出现（本函数没有关闭它的路径），按跳过处理
+            let Ok(_permit) = slots.acquire_owned().await else {
+                return None;
+            };
+            let started = logging::now_ms();
+            match runtime::delay_test_node(&entry.provider_id, &entry.node, AUTO_TEST_TIMEOUT_MS, &url)
+                .await
+            {
+                Ok(probe) => Some((
+                    entry.id,
+                    proxy_pool::TestOutcome {
+                        success: probe.delay_ms.is_some(),
+                        // delay 接口不回出口 IP（只有统一测试口那条路才查），
+                        // 与 `api::proxies::fast_test` 保持一致留空
+                        ip: String::new(),
+                        duration_ms: probe
+                            .delay_ms
+                            .unwrap_or_else(|| logging::now_ms().saturating_sub(started)),
+                        error: probe.error,
+                    },
+                )),
+                Err(message) => {
+                    // 「节点不在订阅里 / 内核里没有这个节点」是**该节点本身**的问题
+                    // （机场把失效节点移除了，但镜像条目还挂着）：写一条失败记录，
+                    // 让界面显示「失败 · 原因」而不是永远停在「未检测」—— 后者会让
+                    // 用户以为自动测速没生效。
+                    //
+                    // 其余错误（内核没装 / 手动停着 / 控制器没监听 / 请求失败）是
+                    // **全局**问题，整批都测不了：跳过不写，免得把一批好节点染成
+                    // 「失败」。这种情况下一次重启会重来。
+                    if message.contains("不在订阅") || message.contains("没有这个节点") {
+                        Some((
+                            entry.id,
+                            proxy_pool::TestOutcome {
+                                success: false,
+                                ip: String::new(),
+                                duration_ms: logging::now_ms().saturating_sub(started),
+                                error: Some(message),
+                            },
+                        ))
+                    } else {
+                        logging::log(
+                            "[Proxies]",
+                            &format!("🧪 自动测速跳过「{}」: {message}", entry.name),
+                        );
+                        None
+                    }
+                }
+            }
+        }));
+    }
+
+    let mut buffer: Vec<(String, proxy_pool::TestOutcome)> = Vec::new();
+    let (mut ok, mut failed, mut skipped) = (0usize, 0usize, 0usize);
+    for handle in handles {
+        match handle.await {
+            Ok(Some((id, outcome))) => {
+                if outcome.success {
+                    ok += 1;
+                } else {
+                    failed += 1;
+                }
+                buffer.push((id, outcome));
+                if buffer.len() >= AUTO_TEST_FLUSH_BATCH {
+                    flush_auto_test(&mut buffer);
+                }
+            }
+            Ok(None) => skipped += 1,
+            Err(error) => {
+                skipped += 1;
+                logging::log("[Proxies]", &format!("🧪 自动测速任务异常: {error}"));
+            }
+        }
+    }
+    flush_auto_test(&mut buffer);
+    logging::log(
+        "[Proxies]",
+        &format!("🧪 自动测速完成：{total} 个节点，✅ {ok} 可用 / ❌ {failed} 不通 / ⏭ {skipped} 跳过"),
+    );
+}
+
+/// 把攒下的一批结果一次写进池（见 `proxy_pool::record_tests` 的批量理由）。
+fn flush_auto_test(buffer: &mut Vec<(String, proxy_pool::TestOutcome)>) {
+    if buffer.is_empty() {
+        return;
+    }
+    match proxy_pool::record_tests(buffer.as_slice()) {
+        Ok(written) if written < buffer.len() => logging::log(
+            "[Proxies]",
+            &format!(
+                "🧪 自动测速结果写入 {written} 条（{} 条已被删除或来源不再支持，跳过）",
+                buffer.len() - written
+            ),
+        ),
+        Ok(_) => {}
+        Err(error) => logging::log("[Proxies]", &format!("❌ 自动测速结果落库失败: {error}")),
+    }
+    buffer.clear();
 }
 
 /// Arc 包装的控制器端口记录（runtime 写快照用）

@@ -643,6 +643,51 @@ pub async fn run_restart(providers: &[ProviderInput]) -> Result<(), String> {
     //    secret 验证挡着，不会误伤）
     cleanup_stale_kernel().await;
 
+    // ⓪-bis 启动前按需刷新 http 订阅 —— 与 ⓪ 对称（⓪ 管本地文件订阅、这里管
+    //    http 订阅），也是下面 ⑤ 节点清单修复的配套：
+    //
+    // http 型 provider 的缓存是内核上次下载落盘的（`interval: 86400` = 24h），
+    // 而我们重启内核时内核**不会**主动重拉（缓存还在就照用）。若不在启动前
+    // 主动刷新，⑤ 步轮询到的仍是旧清单，机场新加的节点要等 24h 才出现、下架的
+    // 节点要挂一天（2026-12-10 实测缓存落后 13 小时、多出 73 个已下架节点就是这么来的）。
+    //
+    // 这里 best-effort：拉不到（网络 / 机场故障）就跳过，内核照旧用缓存起，
+    // 不能因为一次刷新失败就让整个内核起不来。
+    //
+    // 端口 / 密钥从**状态文件**读（不读下面那几个局部变量：`secret` 与
+    // `controllerPort` 要到 ③ 才生成，此处还在它们之前）。状态里没有
+    // `controllerPort` = 内核从没跑过，`controller_alive_port` 那一关会挡掉。
+    let refresh_state = read_state();
+    let refresh_port = refresh_state.get("controllerPort").and_then(json_u16);
+    let refresh_secret = refresh_state
+        .get("secret")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if let Some(refresh_port) = refresh_port {
+        if !refresh_secret.is_empty() && controller_alive_port(refresh_port) {
+            for provider in providers.iter().filter(|p| p.content.is_empty()) {
+                if controller_put(
+                    refresh_port,
+                    &refresh_secret,
+                    &format!("/providers/proxies/sub_{}", provider.id),
+                )
+                .await
+                .is_ok()
+                {
+                    let _ = poll_provider_change(
+                        refresh_port,
+                        &refresh_secret,
+                        &provider.id,
+                        &HashSet::new(),
+                        4_000,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
     // ② provider 缓存里的节点名与节点定义（都可能为空 —— 首次拉取在第 ⑤ 步补；
     //    定义是内联进顶层 `proxies` 用的，见 build_config）
     let mut provider_nodes: Vec<(String, Vec<String>)> = Vec::new();
@@ -686,26 +731,46 @@ pub async fn run_restart(providers: &[ProviderInput]) -> Result<(), String> {
     restart_with_config(providers, controller_port, test_port, &secret, &targets, &defs).await?;
 
     // ⑤ 轮询 provider：节点集合与配置不一致时重建 + 重启一次
+    //
+    // ── 2026-12-10 修「重启后一片未检测」的根因 ─────────────────
+    // 旧写法是「provider 缓存优先，轮询到的新节点并入」（`read_provider_nodes`
+    // 打底、非空轮询结果覆盖）。问题出在 http 型 provider：它的缓存是内核
+    // 上次下载的（`interval: 86400` = 24h），而我们**每次重启都会先打底读到这份
+    // 缓存**。于是重启时代理池镜像用的是**昨天的快照**：
+    //   · 机场已下架的节点 → 继续被镜像进池 → 残留成「僵尸」条目；
+    //   · 机场改过名的节点 → 被当成新节点写进池且 `lastTest=null` → 一片「未检测」。
+    // 实测（2026-12-10 12:31:43）：SSRSub 缓存 448 个节点、在线订阅只 375 个，
+    // `cache_only=73`、`live_only=0` —— 缓存整整落后 13 小时。
+    //
+    // 现在改为**只认新鲜数据**：先用轮询（最多 `PROVIDER_WAIT_MS`）拿到内核
+    // 当前真实清单；只有某家**确实一个都没轮询到**时才回退到缓存兜底。
+    // 这样镜像进池的一定是「内核此刻认为的订阅内容」，不再是过期快照。
     let provider_ids: Vec<String> = providers.iter().map(|provider| provider.id.clone()).collect();
     let live = poll_providers(controller_port, &secret, &provider_ids, PROVIDER_WAIT_MS).await;
     let mut final_targets = targets;
-    // 全量节点清单（provider 缓存优先，轮询到的新节点并入）—— 比较与镜像都按它
     let mut live_nodes: Vec<(String, Vec<String>)> = provider_ids
         .iter()
-        .map(|id| (id.clone(), read_provider_nodes(id)))
-        .collect();
-    for (id, names) in live_nodes.iter_mut() {
-        if let Some(latest) = live.get(id).and_then(Value::as_array) {
-            let latest: Vec<String> = latest
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            if !latest.is_empty() {
-                *names = latest;
+        .map(|id| {
+            let polled: Vec<String> = live
+                .get(id)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if polled.is_empty() {
+                // 一个都没轮询到（内核还在拉 / 拉取失败）才退回缓存，避免把
+                // 网络抖动当成「订阅空了」把池清光。
+                (id.clone(), read_provider_nodes(id))
+            } else {
+                (id.clone(), polled)
             }
-        }
-    }
+        })
+        .collect();
     if nodes_changed(&final_targets, &live_nodes) {
         // 定义要**重新读**：首次拉取的缓存是这一轮才落地的（② 读时还没有），
         // 拿旧的那份会让新节点全都「没有定义」而分不到端口

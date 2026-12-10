@@ -82,10 +82,13 @@ export type ProxySettings = {
   listenerPortBase?: number
   listenerPortEnd?: number
   testUrl?: string
+  /** 订阅同步后自动测速新节点（默认开；后端 kv `proxySettings.autoTestAfterSync`） */
+  autoTestAfterSync?: boolean
   defaults?: {
     listenerPortBase?: number
     listenerPortEnd?: number
     testUrl?: string
+    autoTestAfterSync?: boolean
   }
 }
 
@@ -984,6 +987,8 @@ export async function loadSettings(): Promise<ProxySettings | null> {
 
 export async function saveSettings(payload: {
   testUrl: string
+  /** 只提交改动的字段也行（后端按键合并，缺的取存量） */
+  autoTestAfterSync?: boolean
 }): Promise<ProxySettings> {
   const bridge = wb().workbuddyDesktop
   if (typeof bridge?.saveProxySettings !== 'function') {

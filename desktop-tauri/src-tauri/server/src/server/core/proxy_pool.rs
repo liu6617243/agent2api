@@ -948,6 +948,55 @@ pub fn record_test(id: &str, result: &TestOutcome) -> Result<Value, String> {
     Ok(stamp)
 }
 
+/// 一次写入**多条**测试结果（自动测速用）。
+///
+/// ── 为什么单独一个批量口 ────────────────────────────────────
+/// `record_test` 每写一条就把整份池读一遍、序列化一遍、再落一次 kv。自动测速
+/// 一次可能上百条（2026-12-10 实测 138 条新增），逐条写 = 上百次全量重写，
+/// 而且都排在同一把 `mutation_lock` 上，测速线程会反过来卡住界面上的手动操作。
+/// 这里一次读、一次写，把 N 次落盘压成 1 次。
+///
+/// 不存在的 / 来源已不支持的条目**跳过**（自动测速跑在后台，期间用户可能正好
+/// 把这条删了 —— 那不是错误，不该让整批写失败）。返回实际写入条数。
+pub fn record_tests(results: &[(String, TestOutcome)]) -> Result<usize, String> {
+    if results.is_empty() {
+        return Ok(0);
+    }
+    let _guard = mutation_lock();
+    let mut items = read_items();
+    let at = logging::now_ms();
+    let mut written = 0usize;
+    for (id, result) in results {
+        let Some(index) = items
+            .iter()
+            .position(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        else {
+            continue;
+        };
+        if !is_supported(&items[index]) {
+            continue;
+        }
+        let Some(object) = items[index].as_object_mut() else {
+            continue;
+        };
+        object.insert(
+            "lastTest".to_string(),
+            json!({
+                "success": result.success,
+                "ip": result.ip,
+                "durationMs": result.duration_ms,
+                "at": at,
+                "error": result.error,
+            }),
+        );
+        written += 1;
+    }
+    if written > 0 {
+        write_items(&items)?;
+    }
+    Ok(written)
+}
+
 // ─── 订阅节点镜像（内核拉到订阅后同步进来）────────────────────
 
 /// 一个待镜像的订阅节点（`core::sub_kernel` 在 provider 同步后构造）。
@@ -980,6 +1029,41 @@ pub fn find_subscription_node(provider_id: &str, node: &str) -> Option<Value> {
     })
 }
 
+/// 一次订阅镜像同步的结果。
+///
+/// ── 为什么要把「待测哪些」带出来 ────────────────────────────
+/// 新条目的 `lastTest` 是 null（见下面 ① 的 `None` 分支），界面显示「未检测」。
+/// 过去同步只镜像不测速，于是每次内核重启 / 订阅刷新都攒下一批「未检测」，只能
+/// 手动点一键测速 —— 2026-12-10 实测一次重启攒了 152 条（14 + 138）。
+///
+/// 待测清单取的是**「本次新建」∪「存量里从没测过」**，不是只取新建：
+/// 只补新增的话，已经攒下的那批永远等不到「新增」这个身份，用户仍要手动点
+/// 一次一键测速才能看到读数 —— 而问题恰恰就是「不想再手动点」。
+/// 也不能反过来事后按 `lastTest == null` 全表扫：那会把「测过但内核当时没起来、
+/// 结果没写成功」的条目也扫进来（本函数不掌握这个区别，只有同步时点的快照
+/// 能分清哪些是刚建出来的）。
+#[derive(Default)]
+pub struct SubscriptionSyncReport {
+    /// 变更条数（新增 + 更新 + 摘除）—— 日志用，语义与改动前的返回值一致
+    pub changes: usize,
+    /// 本次**新建**的条目数（日志用；「新增 N 个」与「待测 M 个」是两个数）
+    pub added: usize,
+    /// 需要自动测速的条目：本次新建的 + 存量里 `lastTest` 为空的
+    pub pending: Vec<PendingTestNode>,
+}
+
+/// 一条待自动测速的订阅镜像条目
+pub struct PendingTestNode {
+    /// 池条目 id（写 `lastTest` 用它）
+    pub id: String,
+    /// 订阅 id（问内核延迟要它：`node_alias(provider_id, node)`）
+    pub provider_id: String,
+    /// 节点名（同上，同时用于日志）
+    pub node: String,
+    /// 条目显示名（`订阅名 · 节点名`，日志与失败原因里用）
+    pub name: String,
+}
+
 /// 把订阅节点集合整体镜像进池（与 `sync_clash` 同一套只读镜像语义）：
 ///
 ///   · 集合里的节点 upsert（按 `providerId + node` 定位：**已存在的沿用 id**
@@ -988,9 +1072,9 @@ pub fn find_subscription_node(provider_id: &str, node: &str) -> Option<Value> {
 ///   · 同一订阅内**本次清单里已不存在**的节点条目也摘掉；
 ///   · manual 与 clash 条目从不被碰。
 ///
-/// 返回变更条数（「已是最新」时为 0）。注意目标集合是**全部启用订阅的全部
-/// 节点**：只传一条订阅的节点时，其它订阅的条目会被当作「已消失」摘掉
-/// （调用方要传全量 —— sub_kernel 的同步总是构造全量）。
+/// 返回 [`SubscriptionSyncReport`]（变更条数 + 新增数 + 待测清单）。目标集合是
+/// **全部启用订阅的全部节点**：只传一条订阅的节点时，其它订阅的条目会被当作
+/// 「已消失」摘掉（调用方要传全量 —— sub_kernel 的同步总是构造全量）。
 ///
 /// `referenced_ids` 是被账号 / 服务线路引用的池条目 id：清理会跳过它们
 /// （节点在订阅里没了但账号还挂着 —— 保留条目让用户看见「这条引用失效了」，
@@ -998,10 +1082,11 @@ pub fn find_subscription_node(provider_id: &str, node: &str) -> Option<Value> {
 pub fn sync_subscription_nodes(
     targets: &[SubscriptionNodeTarget],
     referenced_ids: &std::collections::HashSet<String>,
-) -> Result<usize, String> {
+) -> Result<SubscriptionSyncReport, String> {
     let now = logging::now_ms();
     let mut items = read_items();
     let mut changes = 0usize;
+    let mut added = 0usize;
 
     // 本地隐藏（墓碑）的节点当「不在本次清单里」处理：不重建、并在下面③的
     // 清理里把残留条目摘掉。墓碑只影响本机代理池，订阅与内核配置一概不变。
@@ -1045,7 +1130,7 @@ pub fn sync_subscription_nodes(
             None => {
                 items.insert(0, json!({
                     "id": new_id(),
-                    "name": name,
+                    "name": name.clone(),
                     "source": "subscription",
                     "providerId": target.provider_id,
                     "node": target.node,
@@ -1056,6 +1141,7 @@ pub fn sync_subscription_nodes(
                     "updatedAt": now,
                     "lastTest": Value::Null,
                 }));
+                added += 1;
                 changes += 1;
             }
         }
@@ -1105,10 +1191,29 @@ pub fn sync_subscription_nodes(
     });
     changes += before - items.len();
 
+    // ④ 待自动测速清单：剩下的订阅镜像条目里 `lastTest` 为空的（含刚建的）。
+    //
+    // 放在 retain 之后取：被摘掉的条目不该再测（测了也写不进去，白跑一趟探测）。
+    // 只看订阅镜像条目 —— manual / clash 的 `lastTest` 由它们自己的同步链路管，
+    // 这里碰它们等于替别的模块做决定。
+    let pending: Vec<PendingTestNode> = items
+        .iter()
+        .filter(|item| is_subscription(item))
+        .filter(|item| item.get("lastTest").map(Value::is_null).unwrap_or(true))
+        .filter_map(|item| {
+            Some(PendingTestNode {
+                id: text_of(item, "id"),
+                provider_id: item.get("providerId").and_then(Value::as_str)?.to_string(),
+                node: item.get("node").and_then(Value::as_str)?.to_string(),
+                name: text_of(item, "name"),
+            })
+        })
+        .collect();
+
     if changes > 0 {
         write_items(&items)?;
     }
-    Ok(changes)
+    Ok(SubscriptionSyncReport { changes, added, pending })
 }
 
 /// 把**全部订阅镜像条目**的端口清空（删内核时调用，见 `sub_kernel` worker 的

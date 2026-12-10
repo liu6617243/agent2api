@@ -277,6 +277,9 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
   const [saving, setSaving] = React.useState(false)
   const [testUrl, setTestUrl] = React.useState('')
   const [defaultUrl, setDefaultUrl] = React.useState('')
+  /* 订阅同步后自动测速（后端默认开）。读不到时按「开」显示 —— 与后端
+     `DEFAULT_AUTO_TEST_AFTER_SYNC` 同一口径，避免界面显示关闭但实际在测 */
+  const [autoTest, setAutoTest] = React.useState(true)
   const [error, setError] = React.useState('')
 
   React.useEffect(() => {
@@ -286,6 +289,7 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
       if (!data) throw new Error(t('代理设置响应异常'))
       setTestUrl(data.testUrl || '')
       setDefaultUrl(data.defaults?.testUrl || '')
+      setAutoTest(data.autoTestAfterSync !== false)
     }).catch(cause => { if (alive) setError(errorMessage(cause)) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
@@ -301,7 +305,7 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
     setSaving(true)
     setError('')
     try {
-      await saveSettings({ testUrl: url })
+      await saveSettings({ testUrl: url, autoTestAfterSync: autoTest })
       toast(t('✅ 连通性测试设置已保存'))
       onClose()
     } catch (cause) {
@@ -322,6 +326,20 @@ export function ProxySettingsModal({ onClose }: { onClose: () => void }) {
         <p className='text-xs leading-[1.8] text-subtle'>
           {t('通过代理访问该网址，检查是否能收到 HTTP 响应。留空沿用网关默认值。')}
         </p>
+        {/* 自动测速：新节点同步进池时 lastTest 是 null（界面「未检测」），
+            不自动测的话每次重启 / 刷新订阅都会攒一批，只能手动点一键测速 */}
+        <div className='flex items-start gap-2.5 rounded-md border border-border bg-surface-2 px-3 py-2.5'>
+          <Switch id='proxy-settings-auto-test' checked={autoTest} disabled={loading || saving}
+            onCheckedChange={setAutoTest} />
+          <div className='flex flex-col gap-1'>
+            <Label htmlFor='proxy-settings-auto-test' className='cursor-pointer'>
+              {t('订阅同步后自动测速新节点')}
+            </Label>
+            <span className='text-xs leading-[1.8] text-subtle'>
+              {t('订阅更新（或内核重启）后，新出现的节点会自动跑一轮延迟测试，不必手动点一键测速。节点很多、或出口流量按量计费时建议关闭。')}
+            </span>
+          </div>
+        </div>
         {loading ? <p className='text-xs text-subtle'>{t('加载中…')}</p> : null}
         {error ? <p className='text-xs text-destructive'>❌ {error}</p> : null}
       </DialogBody>

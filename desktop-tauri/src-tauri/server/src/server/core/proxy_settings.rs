@@ -12,6 +12,10 @@
 //! 「账号引用不漂移」的承诺，改范围不该把既有端口作废，新分配才受范围约束。
 //!
 //! `testUrl` 为空时沿用网关默认目标。
+//!
+//! `autoTestAfterSync`：订阅同步后是否自动测速待测节点（默认开，见
+//! [`DEFAULT_AUTO_TEST_AFTER_SYNC`]）。2026-12-10 加，起因是「每次重启 / 刷新
+//! 订阅都会攒一批未检测」，详见 `sub_kernel::mod` 里 `spawn_auto_test` 的说明。
 
 use std::sync::OnceLock;
 
@@ -25,6 +29,18 @@ pub const DEFAULT_TEST_URL: &str = "https://www.google.com/";
 /// 节点监听端口范围的默认值（与历史编译期常量一致，迁移语义：没存过 = 默认）
 pub const DEFAULT_LISTENER_PORT_BASE: u16 = 19101;
 pub const DEFAULT_LISTENER_PORT_END: u16 = 19200;
+
+/// 「订阅同步后自动测速新节点」的默认值（没存过 = 开）。
+///
+/// ── 为什么默认开 ────────────────────────────────────────────
+/// 新节点同步进池时 `lastTest` 是 null（见 `proxy_pool::sync_subscription_nodes`
+/// 的新增分支），界面显示「未检测」。不自动测的话，每次内核重启 / 订阅刷新都会
+/// 攒下一批「未检测」，只能手动点一键测速 —— 2026-12-10 实测一次重启就攒了
+/// 152 条（14 + 138），用户的原话是「又变成未检测了」。
+///
+/// 关掉它的场景：机场节点很多（几百条）且用户只想按需测，或者出口流量按量
+/// 计费、不想为测速白跑。
+pub const DEFAULT_AUTO_TEST_AFTER_SYNC: bool = true;
 
 const MAX_URL_LENGTH: usize = 2048;
 static DB: OnceLock<Option<Db>> = OnceLock::new();
@@ -101,16 +117,29 @@ pub fn test_url() -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// 订阅同步后是否自动测速新节点（见 [`DEFAULT_AUTO_TEST_AFTER_SYNC`]）。
+///
+/// 只认布尔值：被外部工具改成 `"false"` 这类字符串时回落默认（开）—— 与端口
+/// 范围「解析不了就回默认」同一套恢复哲学，不让一个坏值把功能静默关掉。
+pub fn auto_test_after_sync() -> bool {
+    read_raw()
+        .get("autoTestAfterSync")
+        .and_then(Value::as_bool)
+        .unwrap_or(DEFAULT_AUTO_TEST_AFTER_SYNC)
+}
+
 pub fn get() -> Value {
     let (base, end) = listener_port_range();
     json!({
         "listenerPortBase": base,
         "listenerPortEnd": end,
         "testUrl": read_raw().get("testUrl").and_then(Value::as_str).unwrap_or(""),
+        "autoTestAfterSync": auto_test_after_sync(),
         "defaults": {
             "listenerPortBase": DEFAULT_LISTENER_PORT_BASE,
             "listenerPortEnd": DEFAULT_LISTENER_PORT_END,
             "testUrl": DEFAULT_TEST_URL,
+            "autoTestAfterSync": DEFAULT_AUTO_TEST_AFTER_SYNC,
         },
     })
 }
@@ -151,6 +180,12 @@ pub fn save(input: &Value) -> Result<Value, String> {
             }
         }
         next["testUrl"] = json!(text);
+    }
+    if let Some(value) = input.get("autoTestAfterSync") {
+        let flag = value
+            .as_bool()
+            .ok_or_else(|| "自动测速开关必须是 true 或 false".to_string())?;
+        next["autoTestAfterSync"] = json!(flag);
     }
     write_raw(&next)?;
     crate::server::logging::log("[Proxies]", "✅ 已更新连通性测试设置");
