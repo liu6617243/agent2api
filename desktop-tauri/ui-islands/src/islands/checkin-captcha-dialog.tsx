@@ -349,7 +349,7 @@ export function CheckinCaptchaDialog({ request, onClose }: {
   </Dialog>
 }
 
-/** 供签到行调起的入口（`AccountLine` 在状态为 captcha 时显示按钮）。 */
+/** 供签到结果调起的入口：插件报 `captcha` 时由 store 直接打开，无需用户点按钮。 */
 export function useCaptchaDialog(): {
   request: CaptchaRequest | null
   open: (request: CaptchaRequest) => void

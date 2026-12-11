@@ -190,6 +190,39 @@ function app(): SharedWindow['wbApp'] {
   return (window as unknown as SharedWindow).wbApp
 }
 
+type ClaimCaptchaRequest = { accountId: string; provider?: string; name?: string }
+let claimCaptchaOpener: ((request: ClaimCaptchaRequest) => void) | null = null
+
+/** 签到页挂载后登记弹窗入口；签到动作不认识 React 树，只通过这条回调唤起滑块。 */
+export function setClaimCaptchaOpener(opener: ((request: ClaimCaptchaRequest) => void) | null): void {
+  claimCaptchaOpener = opener
+}
+
+function accountMeta(accountId?: string): { provider?: string; name?: string } {
+  if (!accountId) return {}
+  for (const group of store.center?.daily.providers ?? []) {
+    const account = group.accounts.find(item => item.id === accountId)
+    if (account) return { provider: group.id, name: account.name }
+  }
+  return {}
+}
+
+function isCaptchaClaim(row: CheckinResultRow): boolean {
+  const claim = row.claim as (NonNullable<CheckinResultRow['claim']> & { dailyCheckin?: { status?: string } }) | null | undefined
+  return claim?.outcome === 'captcha' || claim?.dailyCheckin?.status === 'captcha'
+}
+
+/** 返回是否真的弹了窗；没人登记入口时不吞掉提示，仍按普通结果 toast。 */
+function openCaptchaFor(rows: CheckinResultRow[], fallbackAccountId?: string): boolean {
+  const target = rows.find(isCaptchaClaim)
+  if (!target) return false
+  const accountId = target.id || fallbackAccountId || ''
+  const meta = accountMeta(accountId)
+  if (!accountId || !meta.provider) return false
+  claimCaptchaOpener?.({ accountId, provider: meta.provider, name: target.name || meta.name })
+  return true
+}
+
 /** 提示：优先走壳的 toast（与其它页同一套），没有就退回 `console` */
 export function toast(message: string, tone: 'ok' | 'err' | 'warn' = 'ok'): void {
   const host = app()
@@ -475,7 +508,7 @@ export async function signSingle(accountId: string, mode: string): Promise<void>
     const result = mode === 'checkin'
       ? await bridge().checkinAllAccounts?.(accountId)
       : await bridge().runCheckinActivity?.(accountId, mode)
-    reportRunResult(result, true)
+    reportRunResult(result, true, accountId)
   } catch (error) {
     toast(`签到失败：${errorMessage(error)}`, 'err')
   } finally {
@@ -492,10 +525,13 @@ function rowMessage(row: CheckinResultRow): string {
 }
 
 /** 提示以逐账号执行结果为准，HTTP 成功仅表示整轮执行完毕。 */
-function reportRunResult(result: CheckinRunResult | null | undefined, single = false): void {
+function reportRunResult(result: CheckinRunResult | null | undefined, single = false, accountId?: string): void {
   if (!result) return
   const rows = Array.isArray(result.results) ? result.results
     : result.claim || result.activity || result.error ? [result] : []
+  // 需要人机验证 = 已经知道该滑了，直接把弹窗顶上来，不再让人找按钮。
+  // 弹窗组件自己会 poll → 加载 SDK → 自动点一次滑块，用户只需要亲手滑那一下。
+  if (openCaptchaFor(rows, accountId)) return
   if (single && rows.length === 1) {
     const row = rows[0]
     const completed = rowCompleted(row)
