@@ -22,7 +22,9 @@ import { t } from '../i18n'
  * ── 三步链路（与官方顺序一致）─────────────────────────────
  *   poll     → 插件调 `daily-claim/prepare` 拿 `claim_token`，连同
  *              `sceneId` / `prefix` / `region` 一起下发（`claim.verification.poll`）
- *   滑块     → 本组件加载 SDK、用户手动滑完，拿到 `captchaVerifyParam`
+ *   滑块     → 复用 `ui/aliyun-captcha.js` 的 `requestToken`：它会等 SDK 的
+ *              `getInstance` 回调、预热后再点绑定按钮，避免「SDK 还没挂好
+ *              就点」拿到空验证串（实测会回 `captcha_invalid`）
  *   complete → 带着 `claimToken` + `captchaParam` 回插件兑奖
  *              （`claim.verification.complete` → `POST points/v2/daily-claim`）
  *
@@ -30,8 +32,6 @@ import { t } from '../i18n'
  * 也就不存在「令牌早过期了界面还以为有效」的状态残留。
  */
 
-const SDK_SRC = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js'
-const SDK_TIMEOUT_MS = 15_000
 /** 兜底：阿里云组件初始化失败时，给用户一条明确的出路（官方页面自己签）。 */
 const FALLBACK_URL = 'https://xiaohuanxiong.com/work/home'
 
@@ -54,84 +54,52 @@ export type CaptchaRequest = {
   name?: string
 }
 
-type InitCaptchaOptions = {
-  SceneId: string
-  mode?: string
-  element?: string
-  button?: string
-  language?: string
-  slideStyle?: { width: number; height: number }
-  rem?: number
-  getInstance?: (instance: unknown) => void
-  captchaVerifyCallback?: (param: string) => Promise<{ captchaResult: boolean; bizResult: boolean }>
-  onBizResultCallback?: (success: boolean) => void
-  onError?: (error: unknown) => void
-  onClose?: (reason: unknown) => void
+type CaptchaHelper = {
+  requestToken?: (
+    config: { sceneId?: string; prefix?: string; region?: string; protocol?: string },
+    signal: AbortSignal,
+    options?: { protocol?: string; onPhase?: (phase: string) => void },
+  ) => Promise<{ param?: string } | null | undefined>
+  cancel?: () => void
 }
 
 type CaptchaWindow = Window & {
-  AliyunCaptchaConfig?: { region?: string; prefix?: string }
-  initAliyunCaptcha?: (options: InitCaptchaOptions) => Promise<unknown> | void
+  wbAliyunCaptcha?: CaptchaHelper
 }
 
 /**
- * 只加载一次 SDK。失败时把 promise 清空，下次点击可以重试 ——
- * 网络抖动不该让整个签到页永久失去这个能力。
+ * 只加载一次 `ui/aliyun-captcha.js`。正常桌面壳的 `index.html` 已经带了
+ * 这个脚本；这里兜底处理它尚未就绪的时序，避免弹窗刚好赶在脚本之前打开。
  */
-let sdkPromise: Promise<void> | null = null
+let helperPromise: Promise<CaptchaHelper> | null = null
 
-function loadSdk(): Promise<void> {
-  const scope = window as CaptchaWindow
-  if (typeof scope.initAliyunCaptcha === 'function') return Promise.resolve()
-  if (sdkPromise) return sdkPromise
-  sdkPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${SDK_SRC}"]`)
-    const script = existing ?? document.createElement('script')
-    const timer = window.setTimeout(() => {
-      cleanup()
-      sdkPromise = null
-      reject(new Error('验证组件加载超时，请检查网络后重试'))
-    }, SDK_TIMEOUT_MS)
-    const cleanup = () => {
-      window.clearTimeout(timer)
-      script.removeEventListener('load', onLoad)
-      script.removeEventListener('error', onError)
-    }
-    const onLoad = () => {
-      cleanup()
-      if (typeof (window as CaptchaWindow).initAliyunCaptcha === 'function') {
-        resolve()
+function loadHelper(): Promise<CaptchaHelper> {
+  const existing = (window as CaptchaWindow).wbAliyunCaptcha
+  if (existing?.requestToken) return Promise.resolve(existing)
+  if (helperPromise) return helperPromise
+  helperPromise = new Promise<CaptchaHelper>((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = new URL('aliyun-captcha.js', document.baseURI).href
+    script.async = true
+    script.addEventListener('load', () => {
+      const api = (window as CaptchaWindow).wbAliyunCaptcha
+      if (api?.requestToken) {
+        resolve(api)
         return
       }
-      script.remove()
-      sdkPromise = null
-      reject(new Error('验证组件已下载但未初始化，请稍后重试'))
-    }
-    const onError = () => {
-      cleanup()
-      script.remove()
-      sdkPromise = null
-      reject(new Error('验证组件加载失败，请检查网络后重试'))
-    }
-    script.addEventListener('load', onLoad)
-    script.addEventListener('error', onError)
-    if (!existing) {
-      script.src = SDK_SRC
-      script.async = true
-      document.head.appendChild(script)
-    }
+      helperPromise = null
+      reject(new Error(t('验证组件未初始化，请稍后重试')))
+    })
+    script.addEventListener('error', () => {
+      helperPromise = null
+      reject(new Error(t('验证组件加载失败，请检查网络后重试')))
+    })
+    document.head.appendChild(script)
   })
-  return sdkPromise
+  return helperPromise
 }
 
-/** 上游错误码 → 是否需要重新滑一次（对齐官网前端 `7052-*.js` 的判据） */
-function shouldReslide(message: string): boolean {
-  // 1000206 = 领取失败（可重试）；1000201/1000202 = 验证串无效或不可用
-  // 官网的判据是「只有 1000206 保留验证结果」，其余一律要求重滑。
-  return !message.includes('1000206')
-}
-
-type Phase = 'preparing' | 'ready' | 'verifying' | 'submitting' | 'done' | 'error'
+type Phase = 'preparing' | 'ready' | 'submitting' | 'done' | 'error'
 
 export function CheckinCaptchaDialog({ request, onClose }: {
   request: CaptchaRequest | null
@@ -140,28 +108,19 @@ export function CheckinCaptchaDialog({ request, onClose }: {
   const [phase, setPhase] = React.useState<Phase>('preparing')
   const [task, setTask] = React.useState<CaptchaTask | null>(null)
   const [message, setMessage] = React.useState('')
+  const [attempt, setAttempt] = React.useState(0)
 
-  // SDK 的 element / button 需要稳定的 DOM id；用 ref 生成一次，避免重渲染换 id
-  const ids = React.useRef({ element: '', button: '' })
-  if (!ids.current.element) {
-    const seed = Math.random().toString(36).slice(2, 10)
-    ids.current = { element: `ck-captcha-${seed}`, button: `ck-captcha-btn-${seed}` }
-  }
-
-  // 每次打开都重置状态（同一个弹窗复用，不在关闭后残留上一次的结果）
-  React.useEffect(() => {
-    if (!request) return
-    setPhase('preparing')
-    setTask(null)
-    setMessage('')
-  }, [request])
-
-  // ① poll：向插件要一次领取登记
+  // 每次打开 / 重试都从 poll 开始：claim_token 可复用，验证串必须重新生成。
   React.useEffect(() => {
     if (!request) return
     let alive = true
+    const controller = new AbortController()
+    setPhase('preparing')
+    setTask(null)
+    setMessage('')
     void (async () => {
       try {
+        // ① poll：向插件要一次领取登记
         const result = await bridgeApi().zcodeClaimVerification?.({
           action: 'poll',
           provider: request.provider,
@@ -184,118 +143,74 @@ export function CheckinCaptchaDialog({ request, onClose }: {
         }
         setTask(next)
         setPhase('ready')
-      } catch (error) {
-        if (!alive) return
-        setPhase('error')
-        setMessage(errorMessage(error))
-      }
-    })()
-    return () => { alive = false }
-  }, [request])
 
-  // ② 加载 SDK 并初始化（等 task 到手才做，因为 SceneId 由插件下发）
-  //
-  // 依赖用 `initKey` 而不是 `phase`：phase 在「ready → submitting → ready」
-  // 之间来回变，若把它放进依赖，每次提交都会先销毁再重建验证组件，
-  // 用户会看到滑块闪一下重新加载。key 里带 claimToken，令牌换了才重建。
-  const initKey = request && task?.claimToken ? `${request.accountId}:${task.claimToken}` : ''
-  React.useEffect(() => {
-    if (!initKey || !request || !task) return
-    let alive = true
-    let instance: unknown = null
-    void (async () => {
-      try {
-        await loadSdk()
+        // ② 滑块：交给项目里已验证过的 AliyunCaptcha 流程。
+        // 它会等 `getInstance` 回调 + 预热 2.1 秒再点触发按钮；直接初始化后
+        // 立刻 click 会在 SDK 尚未绑定按钮时拿到空串，complete 必回 captcha_invalid。
+        const helper = await loadHelper()
         if (!alive) return
-        const scope = window as CaptchaWindow
-        // 区域与前缀由插件下发（官网 JS 里是公开常量）；缺失时回落官网实测值
-        scope.AliyunCaptchaConfig = {
-          region: task.region || 'cn',
-          prefix: task.prefix || 'hk1r5l',
+        if (!helper.requestToken) throw new Error(t('验证组件不可用，请稍后重试'))
+        const token = await helper.requestToken(
+          {
+            sceneId: next.sceneId,
+            prefix: next.prefix,
+            region: next.region,
+            protocol: 'v2',
+          },
+          controller.signal,
+          {
+            protocol: 'v2',
+            onPhase: value => {
+              if (alive && value === 'verifying') setPhase('ready')
+            },
+          },
+        )
+        if (!alive) return
+        const param = token?.param
+        if (!param) throw new Error(t('未拿到验证结果，请重试'))
+
+        // ③ complete：把 SDK 给的验证串原样交给插件兑奖
+        setPhase('submitting')
+        const completed = await bridgeApi().zcodeClaimVerification?.({
+          action: 'complete',
+          provider: next.provider || request.provider,
+          accountId: next.accountId || request.accountId,
+          claimToken: next.claimToken,
+          // SDK 给的就是 JSON 字符串，原样透传（上游要的正是字符串）
+          captchaParam: param,
+        }) as { result?: { success?: boolean; msg?: string; credit?: string }; message?: string } | null
+        if (!alive) return
+        const claim = completed?.result ?? {}
+        if (claim.success) {
+          setPhase('done')
+          setMessage(claim.msg || t('已领取'))
+          void loadCenter(true)
+          return
         }
-        const init = scope.initAliyunCaptcha
-        if (typeof init !== 'function') throw new Error('验证组件未就绪，请稍后重试')
-        await Promise.resolve(init({
-          SceneId: task.sceneId || '1pkmy0x3',
-          mode: 'popup',
-          element: `#${ids.current.element}`,
-          button: `#${ids.current.button}`,
-          language: 'cn',
-          slideStyle: { width: 320, height: 40 },
-          rem: Math.min(1, (window.innerWidth - 32) / 320),
-          getInstance: (value: unknown) => { instance = value },
-          // ③ 用户滑完：把 SDK 给的验证串原样交给插件兑奖
-          captchaVerifyCallback: async (captchaVerifyParam: string) => {
-            if (!alive) return { captchaResult: false, bizResult: false }
-            setPhase('submitting')
-            setMessage('')
-            try {
-              const result = await bridgeApi().zcodeClaimVerification?.({
-                action: 'complete',
-                provider: task.provider || request.provider,
-                accountId: task.accountId || request.accountId,
-                claimToken: task.claimToken,
-                // SDK 给的就是 JSON 字符串，原样透传（上游要的正是字符串）
-                captchaParam: captchaVerifyParam,
-              }) as { result?: { success?: boolean; msg?: string; credit?: string }; message?: string } | null
-              const claim = result?.result ?? {}
-              if (claim.success) {
-                setPhase('done')
-                setMessage(claim.msg || t('已领取'))
-                void loadCenter(true)
-                return { captchaResult: true, bizResult: true }
-              }
-              // 业务失败：文案给用户看，是否重滑由错误码决定
-              const text = claim.msg || result?.message || t('领取未完成')
-              setPhase('ready')
-              setMessage(text)
-              return { captchaResult: shouldReslide(text), bizResult: false }
-            } catch (error) {
-              const text = errorMessage(error)
-              setPhase('ready')
-              setMessage(text)
-              return { captchaResult: shouldReslide(text), bizResult: false }
-            }
-          },
-          onBizResultCallback: (success: boolean) => {
-            if (!alive) return
-            if (success) {
-              setPhase('done')
-              void loadCenter(true)
-            }
-          },
-          onError: (error: unknown) => {
-            if (!alive) return
-            setPhase('error')
-            setMessage(typeof error === 'string' ? error : t('验证组件出错，请重试'))
-          },
-          onClose: () => { /* 用户关掉滑块不算失败，允许再点 */ },
-        }))
-        if (!alive) return
-        // 自动唤起一次滑块，省掉「再点一下按钮」这一步
-        window.setTimeout(() => {
-          if (!alive) return
-          document.getElementById(ids.current.button)?.click()
-        }, 120)
+        setPhase('error')
+        setMessage(claim.msg || completed?.message || t('领取未完成'))
       } catch (error) {
-        if (!alive) return
+        if (!alive || controller.signal.aborted) return
+        // 用户主动关掉滑块不算失败，允许直接再滑一次
+        if ((error as { name?: string } | null)?.name === 'CaptchaCancelledError') {
+          setPhase('ready')
+          setMessage(t('已取消验证，可重新验证'))
+          return
+        }
         setPhase('error')
         setMessage(errorMessage(error))
       }
     })()
     return () => {
       alive = false
-      // 卸载时销毁实例，避免下次打开叠出第二个滑块
-      const destroy = (instance as { destroy?: () => void } | null)?.destroy
-      if (typeof destroy === 'function') {
-        try { destroy.call(instance) } catch { /* 组件自己已经清过，忽略 */ }
-      }
+      controller.abort()
+      ;(window as CaptchaWindow).wbAliyunCaptcha?.cancel?.()
     }
-  }, [initKey])
+  }, [request, attempt])
 
   if (!request) return null
 
-  const busy = phase === 'preparing' || phase === 'verifying' || phase === 'submitting'
+  const busy = phase === 'preparing' || phase === 'submitting'
   const title = request.name
     ? t('{name} · 领取验证', { name: request.name })
     : t('领取验证')
@@ -317,9 +232,6 @@ export function CheckinCaptchaDialog({ request, onClose }: {
         {phase === 'ready' || phase === 'submitting'
           ? <p className='text-[12.5px] text-muted-foreground'>{t('请手动完成滑块验证，验证由上游服务端核验')}</p>
           : null}
-        {/* SDK 挂载点：滑块弹层由阿里云组件自己渲染在这里 */}
-        <div id={ids.current.element} className='flex min-h-[44px] items-center justify-center' />
-        <button id={ids.current.button} type='button' className='hidden' aria-hidden='true' tabIndex={-1} />
         {message
           ? <p className={`break-words text-[12.5px] ${phase === 'error' ? 'text-destructive' : 'text-muted-foreground'}`}>{message}</p>
           : null}
@@ -330,10 +242,10 @@ export function CheckinCaptchaDialog({ request, onClose }: {
           : null}
       </DialogBody>
       <DialogFooter>
-        {phase === 'ready'
-          ? <Button size='sm' variant='ghost' type='button' onClick={() => {
-              document.getElementById(ids.current.button)?.click()
-            }}>{t('重新验证')}</Button>
+        {phase === 'ready' || phase === 'error'
+          ? <Button size='sm' variant='ghost' type='button' onClick={() => setAttempt(value => value + 1)}>
+              {t('重新验证')}
+            </Button>
           : null}
         {/* 组件加载不出来时给一条明确的出路：官方页面自己签，结果一样进账 */}
         {phase === 'error'
@@ -366,4 +278,3 @@ export function useCaptchaDialog(): {
     },
   }
 }
-
