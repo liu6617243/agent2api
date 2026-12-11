@@ -1446,8 +1446,18 @@ function WebdavSync(): React.ReactElement {
           <Button
             type='button'
             size='sm'
-            onClick={() => (window as unknown as { wbSkillsHub?: { open?: (tab?: string) => void } })
-              .wbSkillsHub?.open?.('dedup')}
+            onClick={() => {
+              const host = window as unknown as {
+                wbApp?: { showPage?: (name: string) => void }
+                wbSkillsHub?: { open?: (tab?: string) => void }
+              }
+              // 必须先 open 再 showPage：技能仓库页是按需挂载的，用户此刻停在
+              // 同步页时它还没挂载。open() 只切页签、不导航（它假设本页已挂载），
+              // 所以先用它把 activeTab 记成 dedup（模块变量，挂载时首次渲染会读），
+              // 再 showPage 导航过去触发挂载。少了 showPage 就是「点了没反应」。
+              host.wbSkillsHub?.open?.('dedup')
+              host.wbApp?.showPage?.('skills-hub')
+            }}
           >
             {t('去技能仓库裁决技能冲突')}
           </Button>
