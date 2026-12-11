@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 use crate::server::db::Db;
 
 pub const KV_KEY: &str = "proxySettings";
-pub const DEFAULT_TEST_URL: &str = "https://www.google.com/";
+pub const DEFAULT_TEST_URL: &str = "https://www.google.com/generate_204";
 
 /// 节点监听端口范围的默认值（与历史编译期常量一致，迁移语义：没存过 = 默认）
 pub const DEFAULT_LISTENER_PORT_BASE: u16 = 19101;
@@ -41,7 +41,6 @@ pub const DEFAULT_LISTENER_PORT_END: u16 = 19200;
 /// 关掉它的场景：机场节点很多（几百条）且用户只想按需测，或者出口流量按量
 /// 计费、不想为测速白跑。
 pub const DEFAULT_AUTO_TEST_AFTER_SYNC: bool = true;
-
 const MAX_URL_LENGTH: usize = 2048;
 static DB: OnceLock<Option<Db>> = OnceLock::new();
 

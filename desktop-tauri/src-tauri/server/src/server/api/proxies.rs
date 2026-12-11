@@ -16,21 +16,30 @@ use crate::server::ServerState;
 use super::accounts::proxy_error;
 
 pub async fn list_proxies(state: &ServerState) -> Response {
-    let snapshot = state.store().list_accounts();
-    let accounts: Vec<Value> = snapshot.get("accounts").and_then(Value::as_array)
-        .map(|items| items.iter().map(|account| json!({
-            "id": account.get("id"),
-            "name": account.get("displayName").filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
-                .or_else(|| account.get("name")),
-            "priority": account.get("priority"),
-            "enabled": account.get("enabled"),
-            "proxy": account.get("proxy"),
-        })).collect()).unwrap_or_default();
-    ok_json(json!({
-        "accounts": accounts,
-        "clash": crate::server::core::proxies::clash_proxy_options(),
-        "note": "支持手动 HTTP / SOCKS5 地址与 Clash Verge / EasyClash 端点；未配置代理时直连",
-    }))
+    let state = state.clone();
+    match crate::server::core::blocking::run(move || {
+        let snapshot = state.store().routing_snapshot();
+        let accounts: Vec<Value> = snapshot
+            .public_accounts
+            .iter()
+            .map(|account| json!({
+                "id": account.get("id"),
+                "name": account.get("displayName").filter(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+                    .or_else(|| account.get("name")),
+                "priority": account.get("priority"),
+                "enabled": account.get("enabled"),
+                "proxy": account.get("proxy"),
+            }))
+            .collect();
+        json!({
+            "accounts": accounts,
+            "clash": crate::server::core::proxies::clash_proxy_options(),
+            "note": "支持手动 HTTP / SOCKS5 地址与 EasyClash 端点；未配置代理时默认跟随系统代理",
+        })
+    }).await {
+        Ok(data) => ok_json(data),
+        Err(error) => management_error(error.status_code, error.message),
+    }
 }
 
 pub async fn system_proxy() -> Response {
@@ -49,6 +58,7 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
         Err(_) => return management_error(400, "请求内容不是有效 JSON"),
     };
     let mut proxy = None;
+    let mut system_proxy = true;
     if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|value| !value.is_empty()) {
         let Some(creds) = state.store().get_credentials_by_id(id) else {
             return management_error(404, "账号不存在");
@@ -57,7 +67,10 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
             return management_error(400, error);
         }
         match crate::server::core::proxies::ResolvedProxy::from_json(&creds.proxy) {
-            Ok(resolved) => proxy = resolved,
+            Ok(resolved) => {
+                system_proxy = resolved.is_none() && !creds.proxy_direct;
+                proxy = resolved;
+            }
             Err(reason) => return management_error(400, reason),
         }
     } else if let Some(config_value) = payload.get("proxy") {
@@ -65,22 +78,40 @@ pub async fn test_proxy(state: &ServerState, body: &Bytes) -> Response {
             Ok(value) => value,
             Err(error) => return proxy_error(error),
         };
-        if let Some(config) = config {
-            if let Some(resolution) = crate::server::core::proxies::resolve_account_proxy(Some(&config)) {
-                if let Some(error) = resolution.error() {
-                    return management_error(400, error);
+        match config {
+            None => {
+                system_proxy = true;
+            }
+            Some(config) if crate::server::core::proxies::is_direct_config(Some(&config)) => {
+                system_proxy = false;
+            }
+            Some(config) => {
+                system_proxy = false;
+                if let Some(resolution) = crate::server::core::proxies::resolve_account_proxy(Some(&config)) {
+                    if let Some(error) = resolution.error() {
+                        return management_error(400, error);
+                    }
+                    proxy = resolution.resolved().cloned();
                 }
-                proxy = resolution.resolved().cloned();
             }
         }
     }
-    let result = egress::test_proxy(proxy.as_ref()).await;
-    logging::log_with_level("[Accounts]", &format!("代理测试{}: {}",
-        proxy.as_ref().map(|proxy| format!("（{}）", proxy.label)).unwrap_or_else(|| "（直连）".to_string()),
+    let result = egress::test_proxy_with_policy(proxy.as_ref(), system_proxy).await;
+    let label = proxy
+        .as_ref()
+        .map(|proxy| format!("（{}）", proxy.label))
+        .unwrap_or_else(|| if system_proxy { "（系统代理）".to_string() } else { "（直连）".to_string() });
+    logging::log_with_level("[Accounts]", &format!("代理测试{label}: {}",
         if result.success { format!("✅ 出口 IP {}", result.ip) } else { format!("❌ {}", result.error.clone().unwrap_or_default()) },
     ), if result.success { "info" } else { "error" });
     let mut data = result.to_json();
-    data["proxy"] = egress::describe_public(proxy.as_ref());
+    data["proxy"] = if proxy.is_some() {
+        egress::describe_public(proxy.as_ref())
+    } else if system_proxy {
+        json!({ "source": "system", "label": "系统代理" })
+    } else {
+        json!({ "source": "direct", "label": "直连" })
+    };
     ok_json(data)
 }
 

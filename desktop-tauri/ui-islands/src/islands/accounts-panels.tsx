@@ -67,7 +67,7 @@ import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-share
 import { LimiterStatus } from './accounts-limiter-status'
 import { limiterHit } from './accounts-limiter-model'
 import {
-  PROXY_CUSTOM_CURRENT, PROXY_CUSTOM_EDIT, applyProxyPick,
+  PROXY_DIRECT_VALUE, PROXY_CUSTOM_CURRENT, PROXY_CUSTOM_EDIT, applyProxyPick,
   connectionsOf, getStore, subscribe, subscribeProxyPool, groupSortRules, maskName, openGroupDialog, openSettingsDialog,
   poolError, proxyPoolSnapshot, queryGroupUsage, queryUsageOnce, setAccountEnabled, setGroupEnabled,
   tokenUsageOf, toggleGroupCollapsed, toggleNamesHidden, usageEntryOf, usageFailureOf, usageFailureStatusOf, usageUpdatedAtOf,
@@ -1662,19 +1662,18 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
   const pool = proxyPoolSnapshot()
   const poolItems = Array.isArray(pool) ? pool : []
 
-  // 当前值映射回下拉的值域：池条目用 `pool:<id>`、其余（Clash 直引 / custom /
-  // 轮询 / 坏形状）落到补位项 —— 绝不能回落成「直连」：那会把「配置坏了」显示成「没配」
+  // 当前值映射回下拉的值域：未设 / system → ''（系统代理）；direct → 显式直连；
+  // 池条目用 `pool:<id>`、其余（Clash 直引 / custom / 轮询 / 坏形状）落到补位项 ——
+  // 绝不能回落成默认项：那会把「配置坏了」显示成「系统代理」
   let current = ''
-  // `direct` 必须映射到固定项（空值）：它与「直连」是同一件事，只是
-  // 添加账号时默认落库 `{source:'direct'}`（见 add-account-bridge 的保存），
-  // 后端 describe 会返回 `label:"直连"` 的**非空**对象。若让它走下面的
-  // 补位项分支，下拉里就会再画一条「直连」—— 用户看到两个一模一样的项
-  // （2026-12-05 报障）。这条分支不要删。
-  if (source === 'direct') current = ''
+  if (source === 'direct') current = PROXY_DIRECT_VALUE
   else if (source === 'pool' && proxy?.config?.proxyId) current = `${POOL_VALUE_PREFIX}${proxy.config.proxyId}`
-  else if (proxy) current = PROXY_CUSTOM_CURRENT
+  else if (proxy && source !== 'system') current = PROXY_CUSTOM_CURRENT
 
-  const items: Array<{ value: string; label: string; disabled?: boolean }> = [{ value: '', label: t('直连') }]
+  const items: Array<{ value: string; label: string; disabled?: boolean }> = [
+    { value: '', label: t('系统代理') },
+    { value: PROXY_DIRECT_VALUE, label: t('直连') },
+  ]
   for (const item of poolItems) {
     // 文案是「名字（协议 主机:端口）」—— 名字是用户在「网络代理」页起的，
     // 地址是后端解析出来的实时值（见 poolItemLabel）。同一格里多条目同名时
@@ -1723,7 +1722,7 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
         : source === 'custom'
           ? t('当前：{label}（未经过代理池 —— 可在「网络代理」页添加相同地址后来这里改选）', { label })
           : t('当前：{label}；选项来自「网络代理」页；「自定义代理…」打开完整设置', {
-          label: proxy ? label : t('直连'),
+          label: source === 'direct' ? t('直连') : (proxy && source !== 'system' ? label : t('系统代理')),
         })
   const selected = items.find(item => item.value === current)
 
@@ -1734,7 +1733,7 @@ export function ProxyCell({ account }: { account: AccountRecord }) {
           所以把描边色直接写在工具类上（见最终报告里变死的 CSS） */}
       <SelectTrigger className={cn('w-full', broken && 'border-destructive-bd')}
         title={title} aria-label={t('出网代理')}>
-        <SelectValue>{selected?.label || t('直连')}</SelectValue>
+        <SelectValue>{selected?.label || t('系统代理')}</SelectValue>
       </SelectTrigger>
       <SelectContent>
         {items.map(item => (
