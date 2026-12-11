@@ -288,11 +288,17 @@ static SCHEMA: &[Knob] = &[
     knob("deep.enabled", Kind::Bool, Tier::Basic, "深层记忆", "深层记忆总开关", "true"),
     knob("deep.personaEnabled", Kind::Bool, Tier::Basic, "深层记忆", "生成人格画像", "true"),
     range(knob("deep.personaMinMemories", Kind::Number, Tier::Advanced, "深层记忆", "画像最少记忆数", "30"), 5.0, 500.0),
-    knob_d("deep.evidenceRequired", Kind::Bool, Tier::Advanced, "深层记忆", "画像结论必须附证据链",
-        "关掉后画像可无 #hash 锚点", "true"),
+    knob_d("deep.evidenceRequired", Kind::Bool, Tier::Advanced, "深层记忆", "派生结论必须附证据链",
+        "蒸馏与画像结论必须引用本轮真实素材 id", "true"),
     range(knob("deep.batchSize", Kind::Number, Tier::Advanced, "深层记忆", "单次处理条数", "50"), 5.0, 500.0),
     range(knob_d("deep.distillMaxPerProject", Kind::Number, Tier::Internal, "深层记忆", "单项目蒸馏素材上限",
-        "一次蒸馏喂给模型多少条素材（按重要度取前 N 条）", "60"), 20.0, 1000.0),
+        "一次蒸馏喂给模型多少条尚未处理的素材（从旧到新）", "60"), 20.0, 1000.0),
+    knob_d("deep.watermark", Kind::Bool, Tier::Advanced, "深层记忆", "只蒸馏尚未处理的 L1",
+        "成功解析后记录内容 hash 水位；正文变化会自动重蒸，失败不推进水位", "true"),
+    range(knob_d("deep.backfillDays", Kind::Number, Tier::Advanced, "深层记忆", "首次蒸馏回填天数",
+        "没有水位的新条目只回填最近 N 天；已处理过又被修改的条目不受此限", "90"), 1.0, 3650.0),
+    range(knob_d("deep.distillMinBodyChars", Kind::Number, Tier::Advanced, "深层记忆", "蒸馏素材最短字符数",
+        "短日志不进入蒸馏，也不占用单项目素材名额；0 = 不按长度过滤", "80"), 0.0, 5000.0),
     // ── 抽取的「攒够再跑」闸门 ────────────────────────────────
     // 只靠时间间隔不够：2 小时一轮 × 每轮 3 条 = 每天仍然能产 36 条结论，
     // 而真机一天的流水只有几十条 —— 等于每轮都在同一批素材上重复抽取。

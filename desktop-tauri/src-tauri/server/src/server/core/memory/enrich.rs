@@ -21,7 +21,7 @@
 //! 摘要写进「新增的一条 `l2 / insight`」，原文一个字都不动。记忆是历史陈述，
 //! 改写历史等于伪造证据链。用户想看生成物就去看新条目，不想看就删掉它。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -150,11 +150,148 @@ A different angle or an extra detail is not obsolescence. Output strict JSON, no
 /// 裁决后蒸馏仍会自己写库，那不是开关，是漏水。
 /// 现在还会先比对已有结论：能强化（追加证据锚点）的不再新建，确实没有才 new ——
 /// 重复从生成端就被拦住，否则每跑一轮 distill 都净增几条同义 l2。
+const DISTILL_STATE_KEY: &str = "distill.watermarks.v1";
+
+type DistillMarks = BTreeMap<String, String>;
+
+fn load_distill_marks() -> DistillMarks {
+    index::global()
+        .sync_get(DISTILL_STATE_KEY)
+        .and_then(|(text, _)| serde_json::from_str::<DistillMarks>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_distill_marks(marks: &DistillMarks) {
+    if let Ok(text) = serde_json::to_string(marks) {
+        index::global().sync_set(DISTILL_STATE_KEY, &text);
+    }
+}
+
+fn distill_mark_key(entry: &model::MemoryEntry) -> String {
+    // 同 id 在旧库里可能对应多个路径；水位必须指向具体文件，不能互相覆盖。
+    format!("{}\u{1}{}", entry.id, entry.path)
+}
+
+/// 一条 L1 是否该进入本轮蒸馏。
+///
+/// 未见过的新条受首次回填窗口约束；见过但 hash 变了的条目不受年龄限制，
+/// 因为那是用户或同步刚改过的内容，必须允许重蒸。
+fn distill_eligible(
+    entry: &model::MemoryEntry,
+    previous_hash: Option<&String>,
+    watermark: bool,
+    since: i64,
+    min_body_chars: usize,
+) -> bool {
+    if entry.body.trim().chars().count() < min_body_chars {
+        return false;
+    }
+    if !watermark {
+        return true;
+    }
+    match previous_hash {
+        Some(hash) if hash == &entry.hash => false,
+        Some(_) => true,
+        None => entry.created_at >= since,
+    }
+}
+
+fn clean_evidence(item: &Value, source_ids: &HashSet<String>) -> Vec<String> {
+    let mut evidence: Vec<String> = item
+        .get("evidence")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|id| source_ids.contains(*id))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen = HashSet::new();
+    evidence.retain(|id| seen.insert(id.clone()));
+    evidence.truncate(3);
+    evidence
+}
+
+/// 自动任务没指定项目时逐项目跑，绝不把全库流水混进同一个「某项目」prompt。
+fn distill_all_projects(limit: usize) -> Outcome {
+    if !config::bool_of("deep.enabled") {
+        return Outcome::Skipped("深层记忆已关闭（deep.enabled）".into());
+    }
+    let mut projects: Vec<Option<String>> = store::load_all()
+        .iter()
+        .filter(|entry| entry.is_trusted() && entry.layer == Layer::L1)
+        .filter(|entry| entry.agent.as_deref() != Some(model::AUTO_EXTRACT_AGENT))
+        .map(|entry| entry.project.clone())
+        .collect();
+    projects.sort();
+    projects.dedup();
+    if projects.is_empty() {
+        return Outcome::Skipped("没有可蒸馏的 L1 素材".into());
+    }
+
+    let mut totals = json!({
+        "projects": 0, "queued": 0, "applied": 0, "keptForReview": 0,
+        "reinforced": 0, "material": 0, "tokens": 0, "failedProjects": 0,
+    });
+    let mut details = Vec::new();
+    let mut skipped = 0usize;
+    let mut failed = Vec::new();
+    for scope in projects {
+        let label = scope.as_deref().unwrap_or("general").to_string();
+        match distill_one(scope.as_deref(), limit) {
+            Outcome::Done(payload) => {
+                for key in ["queued", "applied", "keptForReview", "reinforced", "material", "tokens"] {
+                    let old = totals.get(key).and_then(Value::as_i64).unwrap_or(0);
+                    let add = payload.get(key).and_then(Value::as_i64).unwrap_or(0);
+                    totals[key] = json!(old + add);
+                }
+                totals["projects"] = json!(totals.get("projects").and_then(Value::as_i64).unwrap_or(0) + 1);
+                details.push(json!({ "project": label, "result": payload }));
+            }
+            Outcome::Skipped(reason) => {
+                skipped += 1;
+                details.push(json!({ "project": label, "skipped": reason }));
+            }
+            Outcome::Failed(error) => {
+                failed.push(format!("{label}: {error}"));
+            }
+        }
+    }
+    totals["failedProjects"] = json!(failed.len());
+    totals["details"] = Value::Array(details);
+    if totals.get("projects").and_then(Value::as_i64).unwrap_or(0) == 0 {
+        if !failed.is_empty() {
+            return Outcome::Failed(format!("所有项目蒸馏失败：{}", failed.join("；")));
+        }
+        return Outcome::Skipped(format!("{skipped} 个项目均不足 5 条未蒸馏素材"));
+    }
+    if !failed.is_empty() {
+        totals["errors"] = json!(failed);
+    }
+    Outcome::Done(totals)
+}
+
 pub fn distill(project: Option<&str>, limit: usize) -> Outcome {
+    if project.is_none() {
+        return distill_all_projects(limit);
+    }
+    distill_one(project, limit)
+}
+
+fn distill_one(project: Option<&str>, limit: usize) -> Outcome {
     if !config::bool_of("deep.enabled") {
         return Outcome::Skipped("深层记忆已关闭（deep.enabled）".into());
     }
     let cap = if limit == 0 { config::usize_of("deep.distillMaxPerProject").max(20) } else { limit };
+    let watermark = config::bool_of("deep.watermark");
+    let backfill_days = config::usize_of("deep.backfillDays").clamp(1, 3650) as i64;
+    let since = crate::server::logging::now_ms() - backfill_days * 86_400_000;
+    let min_body_chars = config::usize_of("deep.distillMinBodyChars").min(5000);
+    let mut marks = if watermark { load_distill_marks() } else { DistillMarks::new() };
     let all = store::load_all();
     let mut source: Vec<model::MemoryEntry> = all
         .iter()
@@ -165,22 +302,32 @@ pub fn distill(project: Option<&str>, limit: usize) -> Outcome {
         // 事被改写两遍，正是这一轮要消灭的重复。它们只作为「已有结论清单」出现，
         // 走 reinforce 那条路。
         .filter(|entry| entry.agent.as_deref() != Some(model::AUTO_EXTRACT_AGENT))
-        // 项目口径统一走 `super::in_scope`：`entry.project` 是 slug，而调用方
-        // 传的是原始名字（`aimod-cc/Agent2API`），直接比字符串会让过滤静默
-        // 失效 —— 素材池看起来「一条都没有」，任务每轮都跳过。
-        .filter(|entry| super::in_scope(entry.project.as_deref(), project))
+        .filter(|entry| super::project_matches(entry.project.as_deref(), project))
+        .filter(|entry| {
+            distill_eligible(
+                entry,
+                marks.get(&distill_mark_key(entry)),
+                watermark,
+                since,
+                min_body_chars,
+            )
+        })
         .cloned()
         .collect();
     if source.len() < 5 {
-        return Outcome::Skipped(format!("L1 素材只有 {} 条，至少需要 5 条", source.len()));
+        return Outcome::Skipped(format!("未蒸馏 L1 素材只有 {} 条，至少需要 5 条", source.len()));
     }
-    // 重要度 + 新近度排序后截断：一次蒸馏喂给模型的条数是有限的，
-    // 挑「重要且新」的比挑「最早的」有用
+    // 增量队列从旧到新消费：按重要度/新近度截断会永远挑中同一批头部素材，
+    // 老条目反而一直轮不到。重要性留给模型判断，不进水位调度。
     source.sort_by(|left, right| {
-        let score = |entry: &model::MemoryEntry| entry.importance * 0.6 + recency_score(entry.updated_at) * 0.4;
-        score(right).partial_cmp(&score(left)).unwrap_or(std::cmp::Ordering::Equal)
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.id.cmp(&right.id))
     });
     source.truncate(cap.min(200));
+    // 证据只能指向本轮真正喂给模型的素材。提示词里的要求不是安全闸：模型可能
+    // 复述错 id，也可能引用 known catalog 里的旧结论；落地前必须按 id 集合重验。
+    let source_ids: HashSet<String> = source.iter().map(|entry| entry.id.clone()).collect();
 
     // 已有结论清单：口径与 extract 一致 —— l2（真沉淀）+ auto-extract 候选都算
     // 「已经有人提过」。只喂 l2 的话，候选会先被 distill 原样造一遍，等于把上一轮
@@ -230,11 +377,12 @@ pub fn distill(project: Option<&str>, limit: usize) -> Outcome {
         .join("\n\n---\n\n");
 
     let ask = format!(
-        "以下是某个项目最近的工作流水，请你把它们蒸馏成 3-8 条长期结论。\n\
+        "以下是同一个项目尚未蒸馏的工作流水，请提炼成 3-8 条长期结论。\n\
          每条结论落在 decision（做过什么选择及理由）/ knowledge（外部事实与约束）/ \
          insight（可跨项目复用的规律）/ pitfall（踩过的坑）/ \
          preference（用户明确提过的长期要求、禁止事项、做法偏好）之一。\n\
-         只写仍然成立的东西；被后来推翻的内容不要写。\n\n\
+         只写仍然成立的东西；被后来推翻的内容不要写。\n\
+         每条新结论必须引用素材里真实存在的 1-3 个 id 作为 evidence，不要引用已有结论清单里的 id。\n\n\
          ── preference 特别说明 ────────────────────────────────\n\
          用户说过「不要这样做」「以后都这样」「保持 X 不变」这类话，就是 preference。\n\
          写成命令句（「版本号保持 3.5.0-beta.1，不要自行 bump」），不要写成汇报\n\
@@ -328,13 +476,9 @@ pub fn distill(project: Option<&str>, limit: usize) -> Outcome {
             }
             continue;
         }
-        let evidence: Vec<String> = item
-            .get("evidence")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(|id| id.as_str().map(str::to_string)).collect())
-            .unwrap_or_default();
-        // 证据链要求：`deep.evidenceRequired` 开时，无引用的结论不入队 ——
-        // 一条说不出出处的「结论」正是最容易被模型编出来的东西
+        let evidence = clean_evidence(item, &source_ids);
+        // 无引用、或模型给的 id 全部不属于本轮素材，都不入队。
+        // 伪造 id 不能因为数组非空就获得一条看似可追溯的长期结论。
         if config::bool_of("deep.evidenceRequired") && evidence.is_empty() {
             continue;
         }
@@ -374,6 +518,14 @@ pub fn distill(project: Option<&str>, limit: usize) -> Outcome {
     // 几条结论」；这里不等结果，与 `detect_supersede` 同一处理。
     let resolved = super::auto_resolve_ids(&queued_ids);
     let applied_count = resolved.applied;
+    // 只有模型调用与 JSON 解析都成功才会走到这里。即使本轮没有值得新增的结论，
+    // 也证明这批素材已经被完整看过，必须记水位，否则每轮都会白烧同一批 token。
+    if watermark {
+        for entry in &source {
+            marks.insert(distill_mark_key(entry), entry.hash.clone());
+        }
+        save_distill_marks(&marks);
+    }
     if queued == 0 && reinforced == 0 {
         return Outcome::Skipped("模型既没给出新结论，也没确认任何已有结论".into());
     }
@@ -905,30 +1057,36 @@ pub fn build_profile(sub: Option<&str>, force: bool) -> Outcome {
     //
     // 所以素材池必须与检索/注入同一口径：还在 l1 的 auto-extract 产物不参与。
     //
-    // ── 为什么再收窄成「l2 或高重要度」（2026-11-23，对齐 AgentHub）──
-    // 原来是「全部可信非草稿条目按 importance 排，截 `deep.batchSize` 条」。
-    // 本机实测：214 条素材池里前 50 条恰好全是 l2，所以没出过事 —— 但这是
-    // 排序碰巧，不是判据。一旦 l1 里出现几条 importance 0.9 的导入流水，
-    // 它们就会挤掉真结论进画像 prompt，画出来的「画像」是某次会话的转述。
-    //
-    // AgentHub 的原判据是 `layer = 'l2' OR importance >= 4`（importance 满分
-    // 5，即 >= 0.8）。这里照抄：画像的输入必须是「已经沉淀过的结论」或
-    // 「有人主动抬过高重要度的条目」，不是任意流水。
+    // ── 为什么改成 L1 原文优先（2026-12-11）──────────────────
+    // 旧判据 `layer = 'l2' OR importance >= 0.8` 会让 L2 摘要占满前 N 条，
+    // 下一轮画像再复述上一轮摘要。现在先用高重要度 L1，原文不足才补 L2。
+    let score = |entry: &model::MemoryEntry| {
+        entry.importance * 0.5
+            + recency_score(entry.updated_at) * 0.3
+            + if entry.pinned { 0.2 } else { 0.0 }
+    };
+    // 先读高重要度 L1 原文。只有原文不足时才补少量 L2，避免反复根据摘要
+    // 生成摘要，让偶然措辞在多轮画像里被自我强化成「稳定偏好」。
     let mut material: Vec<&model::MemoryEntry> = live
         .iter()
         .copied()
         .filter(|entry| entry.kind != MemoryKind::Profile)
         .filter(|entry| !super::is_auto_draft(entry))
-        .filter(|entry| entry.layer == Layer::L2 || entry.importance >= 0.8)
+        .filter(|entry| entry.layer == Layer::L1 && entry.importance >= 0.8)
         .collect();
-    material.sort_by(|left, right| {
-        let score = |entry: &model::MemoryEntry| {
-            entry.importance * 0.5
-                + recency_score(entry.updated_at) * 0.3
-                + if entry.pinned { 0.2 } else { 0.0 }
-        };
-        score(right).partial_cmp(&score(left)).unwrap_or(std::cmp::Ordering::Equal)
-    });
+    material.sort_by(|left, right| score(right).partial_cmp(&score(left)).unwrap_or(std::cmp::Ordering::Equal));
+    if material.len() < 10 {
+        let known: HashSet<String> = material.iter().map(|entry| entry.id.clone()).collect();
+        let mut fallback: Vec<&model::MemoryEntry> = live
+            .iter()
+            .copied()
+            .filter(|entry| entry.kind != MemoryKind::Profile)
+            .filter(|entry| !super::is_auto_draft(entry))
+            .filter(|entry| entry.layer == Layer::L2 && !known.contains(&entry.id))
+            .collect();
+        fallback.sort_by(|left, right| score(right).partial_cmp(&score(left)).unwrap_or(std::cmp::Ordering::Equal));
+        material.extend(fallback.into_iter().take(30));
+    }
     material.truncate(config::usize_of("deep.batchSize").max(20).min(200));
 
     // 四类的定义直接取自 `PROFILE_SUBS`：这里再抄一遍的话，改分类就得改两处，
@@ -1176,6 +1334,40 @@ mod tests {
         assert_eq!(Outcome::Done(json!({})).label(), "done");
         assert_eq!(Outcome::Skipped("x".into()).label(), "skipped");
         assert!(Outcome::Failed("x".into()).is_failed());
+    }
+
+    #[test]
+    fn distill_watermark_accepts_only_new_or_changed_material() {
+        let now = crate::server::logging::now_ms();
+        let since = now - 90 * 86_400_000;
+        let mut entry = model::MemoryEntry::draft("m1", "t", MemoryKind::Daily, &"字".repeat(100));
+        entry.created_at = now - 10 * 86_400_000;
+        entry.hash = "old".into();
+        assert!(distill_eligible(&entry, None, true, since, 80));
+        assert!(!distill_eligible(&entry, Some(&"old".into()), true, since, 80));
+        assert!(distill_eligible(&entry, Some(&"old".into()), false, since, 80));
+
+        // 老条正文被改过：即使超出首次回填窗口，也必须允许重蒸。
+        entry.created_at = now - 365 * 86_400_000;
+        assert!(distill_eligible(&entry, Some(&"previous".into()), true, since, 80));
+        assert!(!distill_eligible(&entry, None, true, since, 80));
+        entry.body = "短".into();
+        assert!(!distill_eligible(&entry, Some(&"previous".into()), true, since, 80));
+    }
+
+    #[test]
+    fn distill_evidence_is_real_unique_and_capped() {
+        let source_ids: HashSet<String> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let item = json!({"evidence":["a", "a", "fabricated", " b ", "c", "d"]});
+        assert_eq!(
+            clean_evidence(&item, &source_ids),
+            vec!["a".to_string(), "b".to_string(), "c".to_string()]
+        );
+        let invalid = json!({"evidence":["fabricated"]});
+        assert!(clean_evidence(&invalid, &source_ids).is_empty());
     }
 
     /// 摘要按 5 条一块调用，而不是 20 条一口气。

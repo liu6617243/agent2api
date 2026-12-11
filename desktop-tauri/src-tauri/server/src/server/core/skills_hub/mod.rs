@@ -914,12 +914,46 @@ pub fn run_daily_check(auto_mount: bool) -> Value {
             "{tools_hit}/{tools_total} 个渠道连通 · 失效挂载 {broken} 处 · 待裁决 {conflicts}{pending}"
         )
     };
+    let empty_scanned = Vec::new();
+    let scanned = planned.get("scanned").and_then(Value::as_array).unwrap_or(&empty_scanned);
+    let empty_mounts = Vec::new();
+    let mount_health = planned.get("mountHealth").and_then(Value::as_array).unwrap_or(&empty_mounts);
+    let channel_details: Vec<Value> = tool_rows
+        .iter()
+        .map(|row| {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+            let enabled = row.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let dir = row.get("dir").and_then(Value::as_str).unwrap_or("");
+            let skill_count = scanned
+                .iter()
+                .filter(|skill| skill.get("tool").and_then(Value::as_str) == Some(id))
+                .count();
+            let broken_mounts = mount_health
+                .iter()
+                .filter(|mount| {
+                    mount.get("tool").and_then(Value::as_str) == Some(id)
+                        && mount.get("valid").and_then(Value::as_bool) != Some(true)
+                        && mount.get("external").and_then(Value::as_bool) != Some(true)
+                })
+                .count();
+            json!({
+                "id": id,
+                "name": row.get("name").cloned().unwrap_or(json!(id)),
+                "enabled": enabled,
+                "hit": enabled && !dir.is_empty(),
+                "dir": if dir.is_empty() { Value::Null } else { json!(dir) },
+                "skillCount": skill_count,
+                "brokenMounts": broken_mounts,
+            })
+        })
+        .collect();
     let payload = json!({
         "ok": ok,
         "checkedAt": store::now_ms(),
         "summary": summary,
         "toolsHit": tools_hit,
         "toolsTotal": tools_total,
+        "channelDetails": channel_details,
         "brokenMounts": broken,
         "repaired": repaired,
         "conflicts": conflicts,

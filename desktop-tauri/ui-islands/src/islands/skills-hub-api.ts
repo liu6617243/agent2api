@@ -330,6 +330,15 @@ export type DailyCheck = {
   summary: string
   toolsHit: number
   toolsTotal: number
+  channelDetails?: Array<{
+    id: string
+    name: string
+    enabled: boolean
+    hit: boolean
+    dir: string | null
+    skillCount: number
+    brokenMounts: number
+  }>
   brokenMounts: number
   repaired: number
   conflicts: number

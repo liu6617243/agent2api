@@ -1665,6 +1665,25 @@ export function dedupScan(): Promise<DedupScan> {
   return api('POST', '/api/memory/dedup/scan')
 }
 
+export type GovernanceReport = {
+  ok: boolean
+  readOnly: boolean
+  generatedAt: number
+  total: number
+  exactDuplicates: { groups: number; redundant: number; items: unknown[] }
+  titleNearDuplicates: { pairs: number; items: unknown[] }
+  noise: { count: number; items: unknown[] }
+  coldCandidates: { count: number; olderThanDays: number; maxBodyChars: number; items: unknown[] }
+  pending: { count: number; byKind: Record<string, number>; oldestAt: number | null; scanned: number }
+  evidence: { missing: number; inactive: number; reusedSets: number; items: unknown[] }
+  l2ByProject: Record<string, number>
+}
+
+/** 存量治理体检：端点级只读，不创建计划、不写队列、不自动归档。 */
+export function governanceReport(): Promise<GovernanceReport> {
+  return api('GET', '/api/memory/governance')
+}
+
 /* ─── 项目卡操作 ──────────────────────────────────────────── */
 
 export function updateProject(slug: string, patch: { name?: string; pinned?: boolean; archived?: boolean }): Promise<{ slug: string; items: MemoryProject[]; general: MemoryGeneral }> {

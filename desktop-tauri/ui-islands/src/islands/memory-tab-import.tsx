@@ -3,6 +3,7 @@ import { Badge, Button, Input, Popover, PopoverContent, PopoverTrigger } from '@
 import { t } from '../i18n'
 import * as m from './memory-api'
 import { Empty, Panel, Section, num, stamp, timeText, useLoad } from './memory-shared'
+import { GovernancePanel } from './memory-governance-panel'
 
 /**
  * 导入页：来源清册（一屏卡片）+ 干跑预览 + 真导入 + 全库去重巡检。
@@ -599,6 +600,8 @@ function Import(): React.ReactElement {
               : t('巡检扫了 {scanned} 条：没有发现重复。', { scanned: num(scan.scanned) })}
         </div>
       ) : null}
+
+      <GovernancePanel />
 
       {/* ── 来源清册 ────────────────────────────────────────────
           「路径写在本机配置」这句灰色说明按截图摆在标题行右侧，和「添加来源」

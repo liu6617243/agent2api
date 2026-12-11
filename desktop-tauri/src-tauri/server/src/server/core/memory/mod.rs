@@ -44,6 +44,7 @@ pub mod agents;
 pub mod config;
 pub mod dedup;
 pub mod enrich;
+pub mod governance;
 pub mod import;
 pub mod import_registry;
 pub mod index;
@@ -1019,6 +1020,24 @@ pub(super) fn project_matches(entry_project: Option<&str>, wanted: Option<&str>)
         .map(store::slugify)
         .unwrap_or_else(|| store::GLOBAL_SLUG.to_string());
     actual == target
+}
+
+/// 自动去重的最小作用域：同项目、同类型。
+///
+/// 跨项目的同文或近似结论可以有关联，但不能由后台任务合并。否则两个项目各自
+/// 独立作出的决定会被压成一条，其中一份上下文随被取代方退出活跃检索。
+fn same_dedup_scope(left: &MemoryEntry, right: &MemoryEntry) -> bool {
+    left.kind == right.kind && project_matches(left.project.as_deref(), right.project.as_deref())
+}
+
+/// 精确重复分组键。hash 只回答「正文相同」，项目与类型必须另进键。
+fn exact_dedup_key(entry: &MemoryEntry) -> (String, String, String) {
+    let project = entry
+        .project
+        .as_deref()
+        .map(store::slugify)
+        .unwrap_or_else(|| store::GLOBAL_SLUG.to_string());
+    (project, entry.kind.as_str().to_string(), entry.hash.clone())
 }
 
 /// 素材池口径：`None` = 「不限定项目」= 全部项目都收。
@@ -2106,7 +2125,7 @@ fn near_duplicate(entry: &MemoryEntry) -> Option<(String, f64)> {
         if other.id == entry.id || !other.is_trusted() || other.layer != Layer::L2 {
             continue;
         }
-        if other.kind != entry.kind {
+        if !same_dedup_scope(entry, other) {
             continue;
         }
         let score = pair_similarity(entry, other);
@@ -2777,13 +2796,13 @@ pub fn dedup_scan() -> Value {
     // 于是一条草稿抄了用户三天前写的一句话，分组里草稿排第一，用户原文被当成
     // 「多余的旧条」入队 —— 批准后，人写的记忆被一条没人确认过的草稿取代。
     // 所以排序键先按「是不是草稿」分层：真记忆永远排在草稿前面。
-    let mut by_hash: std::collections::HashMap<String, Vec<&MemoryEntry>> =
+    let mut by_hash: std::collections::HashMap<(String, String, String), Vec<&MemoryEntry>> =
         std::collections::HashMap::new();
     for entry in &live {
         if entry.hash.is_empty() || entry.layer != Layer::L1 {
             continue;
         }
-        by_hash.entry(entry.hash.clone()).or_default().push(entry);
+        by_hash.entry(exact_dedup_key(entry)).or_default().push(entry);
     }
 
     let mut queued = 0usize;
@@ -2835,7 +2854,7 @@ pub fn dedup_scan() -> Value {
         let take = l2.len().min(400);
         for i in 0..take {
             for j in (i + 1)..take {
-                if l2[i].kind != l2[j].kind {
+                if !same_dedup_scope(l2[i], l2[j]) {
                     continue;
                 }
                 // ── 判过的配对别再问第二遍 ────────────────────────────────
@@ -3315,6 +3334,11 @@ fn pair_outcome(row: &index::ReviewRow, all: &[MemoryEntry]) -> PairOutcome {
     // ── dedup ───────────────────────────────────────────────────
     if !this_entry.is_trusted() || !other_entry.is_trusted() {
         return PairOutcome::Retire("auto-untrusted");
+    }
+    // 历史队列里可能还躺着旧版产生的跨项目建议。即使模型或词面分给出合并结论，
+    // 也只能连边，不能把另一个项目的条目标成失效。
+    if row.kind == "dedup" && !same_dedup_scope(this_entry, other_entry) {
+        return PairOutcome::Relate;
     }
     // ── L4：模型裁决优先于词面判据 ────────────────────────────────
     // 载荷里有 `modelOp` 就是 `dedup::judge` 已经判过这一对。它在词面判据之前
@@ -4669,6 +4693,12 @@ pub(super) fn similar_l1_candidate(
 
 /// 把一条「派生建议」（蒸馏 / 合并）落成真正的记忆条目。
 ///
+/// 派生结论会取代哪些来源：只有 consolidate 的 sources 有「取代」语义。
+/// distill 的 evidence 只是证据，必须保留原始 L1 的有效性。
+fn derived_supersedes(is_merge: bool, sources: &[String]) -> Vec<String> {
+    if is_merge { sources.to_vec() } else { Vec::new() }
+}
+
 /// 载荷形状由 `enrich::distill` / `schedule::consolidate` 产出。合并类载荷带
 /// `sources`：落盘新条目后把来源逐条标记为「被这条取代」—— 不删除来源，
 /// 演化链要能倒着走回去（这是全模块的一条硬约束）。
@@ -4874,7 +4904,7 @@ fn apply_derived(payload: &Value) -> Result<(), String> {
         tags: Vec::new(),
         importance: payload.get("importance").and_then(Value::as_f64),
         files,
-        supersedes: sources.clone(),
+        supersedes: derived_supersedes(is_merge, &sources),
         pinned: Some(false),
         starred: Some(false),
         cwd: None,
@@ -5008,6 +5038,30 @@ mod tests {
     fn dedup_keeps_order_and_drops_blank() {
         let out = dedup(vec![" a ".into(), "a".into(), "".into(), "b".into()]);
         assert_eq!(out, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn dedup_scope_blocks_cross_project_and_cross_type_merges() {
+        let mut left = MemoryEntry::draft("a", "t", MemoryKind::Decision, "same body");
+        left.project = Some("project-a".into());
+        left.hash = "same-hash".into();
+        let mut right = MemoryEntry::draft("b", "t", MemoryKind::Decision, "same body");
+        right.project = Some("project-b".into());
+        right.hash = "same-hash".into();
+
+        assert!(!same_dedup_scope(&left, &right));
+        assert_ne!(exact_dedup_key(&left), exact_dedup_key(&right));
+        right.project = left.project.clone();
+        assert!(same_dedup_scope(&left, &right));
+        right.kind = MemoryKind::Knowledge;
+        assert!(!same_dedup_scope(&left, &right));
+    }
+
+    #[test]
+    fn distill_evidence_never_becomes_supersede_sources() {
+        let sources = vec!["mem_a".to_string(), "mem_b".to_string()];
+        assert!(derived_supersedes(false, &sources).is_empty());
+        assert_eq!(derived_supersedes(true, &sources), sources);
     }
 
     #[test]

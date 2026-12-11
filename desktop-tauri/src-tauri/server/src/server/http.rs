@@ -408,6 +408,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/memory/projects/update", post(api::memory::post_project_update))
         .route("/api/memory/projects/merge", post(api::memory::post_project_merge))
         .route("/api/memory/status", get(api::memory::get_status))
+        // 存量治理：只读体检，报告重复 / 噪声 / 冷存候选 / 证据异常，不自动清理。
+        .route("/api/memory/governance", get(api::memory::get_governance))
         // 待确认队列：AI 建议（去重 / 归类 / 事实失效）先进这里，人工点头才落盘。
         // GET 带 ?status=&type= 过滤；POST 裁决（{id, approve} 或 {rejectAll}）。
         .route("/api/memory/review", get(api::memory::get_review).post(api::memory::post_review))

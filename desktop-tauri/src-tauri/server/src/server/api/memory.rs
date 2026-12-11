@@ -273,6 +273,15 @@ pub async fn get_status(State(_state): State<ServerState>, Query(params): Query<
     ok_json(memory::status_with(flag(&params, "tables").unwrap_or(false)))
 }
 
+/// `GET /api/memory/governance` —— 全库只读体检，不写正文、队列或归档状态。
+pub async fn get_governance(State(_state): State<ServerState>) -> Response {
+    let result = crate::server::core::blocking::run(memory::governance::report).await;
+    match result {
+        Ok(value) => ok_json(value),
+        Err(error) => errors::management_error(500, error.message),
+    }
+}
+
 pub async fn get_review(State(_state): State<ServerState>, Query(params): Query<HashMap<String, String>>) -> Response {
     let status = text(&params, "status");
     let kind = text(&params, "type").or_else(|| text(&params, "kind"));

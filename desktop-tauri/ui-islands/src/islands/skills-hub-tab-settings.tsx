@@ -621,6 +621,28 @@ function Settings({ onChanged }: Props): React.ReactElement {
                       </Button>
                     </div>
                     <div className='sk-check-strip-summary'>{check.data.last.summary}</div>
+                    {check.data.last.channelDetails && check.data.last.channelDetails.length > 0 ? (
+                      <details className='sk-check-channel-details'>
+                        <summary className='sk-field-hint'>
+                          {t('查看各渠道明细（{count}）', { count: check.data.last.channelDetails.length })}
+                        </summary>
+                        <div className='sk-check-strip-summary'>
+                          {check.data.last.channelDetails.map(row => (
+                            <div key={row.id} title={row.dir ?? undefined}>
+                              {!row.enabled
+                                ? t('{name}：已停用', { name: row.name })
+                                : !row.hit
+                                  ? t('{name}：未找到技能目录', { name: row.name })
+                                  : t('{name}：{count} 个技能 · 失效挂载 {broken} 处', {
+                                    name: row.name,
+                                    count: row.skillCount,
+                                    broken: row.brokenMounts,
+                                  })}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
