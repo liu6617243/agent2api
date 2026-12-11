@@ -139,12 +139,21 @@ export function CheckinCaptchaDialog({ request, onClose }: {
   const [task, setTask] = React.useState<CaptchaTask | null>(null)
   const [message, setMessage] = React.useState('')
   const [attempt, setAttempt] = React.useState(0)
+  // 成功提示只留 2.4 秒就自己收起：领到了不需要用户再点一次「完成」，
+  // 拖着不走反而挡住下一家账号的滑块。
+  const closeRef = React.useRef(onClose)
+  closeRef.current = onClose
 
   // 每次打开 / 重试都从 poll 开始：claim_token 可复用，验证串必须重新生成。
   React.useEffect(() => {
     if (!request) return
     let alive = true
+    let dismiss = 0
     const controller = new AbortController()
+    const scheduleDismiss = () => {
+      window.clearTimeout(dismiss)
+      dismiss = window.setTimeout(() => { if (alive) closeRef.current() }, 2400)
+    }
     setPhase('preparing')
     setTask(null)
     setMessage('')
@@ -162,6 +171,7 @@ export function CheckinCaptchaDialog({ request, onClose }: {
           setPhase('done')
           setMessage(payload.message || t('今日积分已入账，无需再验证'))
           void loadCenter(true)
+          scheduleDismiss()
           return
         }
         const next = payload.task ?? null
@@ -209,6 +219,7 @@ export function CheckinCaptchaDialog({ request, onClose }: {
               setPhase('done')
               setMessage(claim.msg || t('已领取'))
               void loadCenter(true)
+              scheduleDismiss()
               return { captchaResult: true, bizResult: true }
             }
             failure = claim.msg || completed?.message || t('领取未完成')
@@ -256,6 +267,7 @@ export function CheckinCaptchaDialog({ request, onClose }: {
     })()
     return () => {
       alive = false
+      window.clearTimeout(dismiss)
       controller.abort()
       ;(window as CaptchaWindow).wbAliyunCaptcha?.cancel?.()
     }

@@ -12,6 +12,42 @@ use crate::server::ServerState;
 
 fn unsupported() -> Response { ok_json(json!({ "supported": false, "active": false, "task": null })) }
 
+/// 每日领取（`raccoon`）走的是「领取验证」这条独立通道，不经过签到任务，
+/// 所以这里必须自己把「今日已签」写进账本 —— 否则上游确实入账了，签到中心
+/// 刷新后仍显示「待签」，界面与事实分叉。
+///
+/// 只对 `raccoon` 生效：`zcode` 的领取验证是「领套餐」，不是每日签到，
+/// 给它写 `dailyCheckin` 会把套餐领取错标成当天已签。
+///
+/// 口径与签到任务一致（见 `plugin_host/rpc.rs` 的同名构造）：`completed` 必须
+/// 与 `status` 同为成功态，且 `completedCount == totalCount > 0` +
+/// `sourcesComplete`，否则 `checkin_state::apply` 会直接拒收。
+fn record_daily_claim(
+    store: &crate::server::core::account_store::AccountStore,
+    provider: &str,
+    account: &str,
+    value: &mut Value,
+) {
+    if provider != "raccoon" || account.is_empty() { return; }
+    let Some(result) = value.get("result").filter(|result| result.is_object()) else { return; };
+    let success = result.get("success").and_then(Value::as_bool) == Some(true)
+        || result.get("alreadyCompleted").and_then(Value::as_bool) == Some(true);
+    if !success { return; }
+    let message = result.get("msg").and_then(Value::as_str).map(str::trim)
+        .filter(|text| !text.is_empty()).unwrap_or("已领取").to_string();
+    let daily = json!({
+        "at": crate::server::logging::now_ms(),
+        "completed": true, "completedCount": 1, "totalCount": 1,
+        "sourcesComplete": true, "status": "claimed", "message": message,
+    });
+    if let Err(error) = store.plugin_set_ledger(account, "dailyCheckin", &daily) {
+        crate::server::logging::verbose("[Claim]", &format!("今日领取状态未能落盘：{error}"));
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("dailyCheckin".to_string(), daily);
+    }
+}
+
 pub async fn verification(State(state): State<ServerState>, body: Bytes) -> Response {
     if body.len() > bridge::MAX_MESSAGE { return management_error(413, "领取验证请求超过大小限制"); }
     let mut payload = match parse_body(&body) {
@@ -81,7 +117,11 @@ pub async fn verification(State(state): State<ServerState>, body: Bytes) -> Resp
     let Some(adapter) = adapter::adapter_by_id(&provider) else { return unsupported(); };
     if let Some(fields) = payload.as_object_mut() { fields.remove("action"); }
     match adapter.claim_verification_action(state.store(), &account, complete, &payload).await {
-        Ok(value) => ok_json(value),
+        Ok(mut value) => {
+            // 兑奖成功 = 今天确实领到了，状态必须跟着变，不能只回一句成功文案
+            if complete { record_daily_claim(state.store(), &provider, &account, &mut value); }
+            ok_json(value)
+        }
         Err(error) if !complete && error.status_code == 501 => unsupported(),
         Err(error) => management_error(error.status_code, error.message),
     }
