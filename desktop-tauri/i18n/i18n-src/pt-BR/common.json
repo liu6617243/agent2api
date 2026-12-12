@@ -1646,7 +1646,6 @@
   "另含画像 {n} 条": "Inclui {n} perfis",
   "另有 {n} 个孤儿目录（渠道里有、中央还没有）。收纳由同步统一完成，去同步页确认执行即可。": "Restam {n} pastas órfãs (existem no canal, ainda não no central). A coleta é feita pela sincronização — vá à página de sincronização e confirme.",
   "另有 {n} 个技能两边已经一致，无需处理。": "Mais {n} habilidades já são idênticas dos dois lados — nada a fazer.",
-  "只列记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态。用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，设备清单不在这张卡里。「最后同步」的本机行取本机记录的时刻，其他设备取远端包的修改时间 —— 那个包是它上传的那一刻写的。": "",
   "只剩手动同步": "",
   "只显示已连接的渠道": "Somente canais conectados são exibidos.",
   "只显示最新的 {shown} 个文件（共 {n} 个）。更早的请先「清理超期文件」。": "Mostrando os {shown} arquivos mais recentes de {n}. Use \"Limpar arquivos expirados\" para os mais antigos.",
@@ -2652,5 +2651,7 @@
   "另有 {n} 个新技能要先收纳进中央才能分发，这次不计入。": "Outras {n} skills novas precisam ser adotadas no central antes de poderem ser distribuídas, por isso não entram nesta contagem.",
   "暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。": "Nada para distribuir agora: primeiro adote as skills listadas acima no central.",
   "自动同步": "Sincronização automática",
-  "决定「什么时候自动跑」；手动「立即同步」不受这两项影响": "Define quando a sincronização roda sozinha. O \"Sincronizar agora\" manual ignora os dois itens."
+  "决定「什么时候自动跑」；手动「立即同步」不受这两项影响": "Define quando a sincronização roda sozinha. O \"Sincronizar agora\" manual ignora os dois itens.",
+  "设备清单本身只来自记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态（用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，各有各的包）。「最后同步」本机行取四个模块里最近的那一次，悬停看是哪一个；其他设备取它那个记忆包的修改时间 —— 那个包是它上传的那一刻写的。": "A lista de dispositivos vem apenas dos pacotes do hub de memória: cada dispositivo envia um pacote para a própria raiz, então isto lista pacotes, não status online (Uso / Habilidades / Pool de contas têm cada um sua pasta remota e seu pacote). Em \"Última sincronização\", a linha local usa a execução mais recente entre os quatro módulos — passe o mouse para ver qual; os outros dispositivos usam o mtime do pacote de memória, gravado no momento do envio.",
+  "{name}：{time}": "{name}: {time}"
 }

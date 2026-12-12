@@ -684,6 +684,32 @@ function WebdavSync(): React.ReactElement {
   const modulesReady = modules.data?.ready ?? ready
 
   /**
+   * 四个模块里**最近**跑过的那一次：`{ id, at }`，一个都没跑过是 `null`。
+   *
+   * ── 为什么需要它（2026-12-12）──────────────────────────────
+   * 「同步设备」卡的本机行原先只读记忆中枢的 `sync.last.at`，于是刚同步完
+   * 号池管家、那一行已经显示「刚刚」，这张卡却还是几天前的时刻 —— 用户以为
+   * 同步没生效。四个模块各有独立远端目录、各自记录自己的上次运行，本机行该
+   * 回答的问题是「这台机器最近一次同步是什么时候」，取最大值才对应这个问题。
+   *
+   * 判据用 `row.state.lastAt`（四行显示的那同一个字段），不另开一套口径 ——
+   * 否则这张卡和上面四行会在同一时刻给出两个不同的时间，比现在更难解释。
+   *
+   * 与 `moduleRows` 一样**不能用 `useMemo`**：它在三个提前 `return` 之后执行，
+   * 首帧 `loading=true` 会跳过这个 hook，次帧才调用 —— 两次渲染的 hook 数量
+   * 不一致，React 抛「Rendered more hooks than during the previous render」。
+   */
+  const latestModule = (() => {
+    let best: { id: string; at: number } | null = null
+    for (const row of moduleRows) {
+      const at = row.state?.lastAt
+      if (typeof at !== 'number' || at <= 0) continue
+      if (!best || at > best.at) best = { id: row.id, at }
+    }
+    return best
+  })()
+
+  /**
    * 一键同步：按四模块固定顺序**串行**跑一遍。
    *
    * ── 为什么定义在这里而不是跟其它动作放一起 ───────────────────
@@ -1527,10 +1553,18 @@ function WebdavSync(): React.ReactElement {
 
                 两条解释都进 title：卡片下面不再挂一行说明。目标界面这张卡就是
                 「标题 + 表」，多一行小字会让它比上面两张卡显得更重，而设备列表
-                恰恰是最不需要读的一张。 */}
+                恰恰是最不需要读的一张。
+
+                ── 2026-12-12 补：清单仍是记忆的包，时间不再是 ──────────
+                改短名 + 把限定挪进 `i` 之后，出现了改名时没料到的一种误读：
+                用户同步完号池管家，回来问「最后同步时间怎么没更新」。原因是
+                本机那格的时间也来自记忆引擎。现在**清单**仍然只来自记忆的包
+                （跨模块设备并集是另一件事，没做），但**本机那行的时间**改成
+                四个模块里最近的一次 —— 一个数字属于哪一行就画在哪一行，这一格
+                回答的是「这台机器最近同步过没有」，不该只由记忆一个模块代言。 */}
             <span
               className='mm-sync-info'
-              title={t('只列记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态。用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，设备清单不在这张卡里。「最后同步」的本机行取本机记录的时刻，其他设备取远端包的修改时间 —— 那个包是它上传的那一刻写的。')}
+              title={t('设备清单本身只来自记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态（用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，各有各的包）。「最后同步」本机行取四个模块里最近的那一次，悬停看是哪一个；其他设备取它那个记忆包的修改时间 —— 那个包是它上传的那一刻写的。')}
             >
               i
             </span>
@@ -1550,31 +1584,54 @@ function WebdavSync(): React.ReactElement {
               <span>{t('设备')}</span>
               <span>{t('最后同步')}</span>
             </div>
-            {devices.map(item => (
-              <div key={item.package} className={item.self ? 'mm-device-row is-self' : 'mm-device-row'}>
-                <span className='mm-device-name'>
-                  {/* 主名用人看得懂的显示名（`sync.deviceName`），设备 id 进 title：
-                      「我的笔记本」是给人认的，`3f7a1c0e` 是用来对包的。
-                      名字没读到过（这台设备还没被同步过）就退回设备 id，
-                      而不是显示一片空白。
-                      不把 id 也排在名字后面：这一列只有 120px（见
-                      `page-memory.css` 的注释），两段挤在一行会把名字截成省略号，
-                      而这一列唯一的用途就是「哪台设备」。 */}
-                  <code title={item.name ? `${item.name} · ${item.device}` : item.device}>
-                    {item.name || item.device}
-                  </code>
-                </span>
-                <span
-                  className={item.self ? 'mm-device-when self' : 'mm-device-when'}
-                  title={item.lastSyncAt ? fullTime(item.lastSyncAt) : undefined}
-                >
-                  {/* 「多久以前」是这一列真正要回答的问题：它在读的时候是
-                      「另一台还活着吗」，而不是「那是哪一天」。绝对时刻放
-                      title 里，要精确定位时悬停即可。 */}
-                  {item.lastSyncAt ? agoText(item.lastSyncAt) : '—'}
-                </span>
-              </div>
-            ))}
+            {devices.map(item => {
+              /* ── 本机那一行为什么不再直接用 `item.lastSyncAt`（2026-12-12）──
+                 用户的困惑原话：「我刚刚已经同步了，但是最后同步时间没有更新，
+                 它什么时候会更新？」
+
+                 根因是这一格与「记忆中枢」绑死了：后端 `devices()` 给本机行
+                 塞的是记忆引擎的 `sync.last.at`，而用户刚点的是**号池管家**的
+                 「立即同步」—— 那只写 `syncModuleState.pool.lastAt`。于是号池那
+                 一行已经显示「刚刚」，这张卡却纹丝不动，看着像没生效。
+
+                 四模块各自有独立的远端目录与自己的「上次跑」记录，本来就没有
+                 单一时刻可以代表「这台机器同步过了」。所以本机行取**四个模块里
+                 最近的那一次**，并把是哪个模块写在 title 里 —— 既不假装存在一个
+                 「整体同步时间」，也不会让刚跑完的模块在这一格上隐身。
+                 一个都没跑过（`latest` 为 null）才退回后端给的记忆时刻。 */
+              const latest = item.self ? latestModule : null
+              const when = latest ? latest.at : item.lastSyncAt
+              const whenTitle = latest
+                ? t('{name}：{time}', { name: moduleLabel(latest.id), time: fullTime(latest.at) })
+                : when
+                  ? fullTime(when)
+                  : undefined
+              return (
+                <div key={item.package} className={item.self ? 'mm-device-row is-self' : 'mm-device-row'}>
+                  <span className='mm-device-name'>
+                    {/* 主名用人看得懂的显示名（`sync.deviceName`），设备 id 进 title：
+                        「我的笔记本」是给人认的，`3f7a1c0e` 是用来对包的。
+                        名字没读到过（这台设备还没被同步过）就退回设备 id，
+                        而不是显示一片空白。
+                        不把 id 也排在名字后面：这一列只有 120px（见
+                        `page-memory.css` 的注释），两段挤在一行会把名字截成省略号，
+                        而这一列唯一的用途就是「哪台设备」。 */}
+                    <code title={item.name ? `${item.name} · ${item.device}` : item.device}>
+                      {item.name || item.device}
+                    </code>
+                  </span>
+                  <span
+                    className={item.self ? 'mm-device-when self' : 'mm-device-when'}
+                    title={whenTitle}
+                  >
+                    {/* 「多久以前」是这一列真正要回答的问题：它在读的时候是
+                        「另一台还活着吗」，而不是「那是哪一天」。绝对时刻放
+                        title 里，要精确定位时悬停即可。 */}
+                    {when ? agoText(when) : '—'}
+                  </span>
+                </div>
+              )
+            })}
           </div>
         )}
       </section>

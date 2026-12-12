@@ -719,6 +719,18 @@ export type SyncStatus = {
       /** 人看得懂的名字（别的设备报上来的 `sync.deviceName`）；空串 = 还没读到过 */
       name?: string
       self: boolean
+      /**
+       * 「最后同步」时刻（epoch ms）。
+       *
+       * 后端 `devices()` 只给**记忆中枢**那一侧的值：本机行是记忆引擎的
+       * `sync.last.at`，别的设备是它那个记忆包的修改时间。
+       *
+       * 2026-12-12 起，界面**不再直接把本机行显示成这个值** —— 用户同步完
+       * 号池管家，这一格纹丝不动，看着像没生效。本机行改取四个模块里最近的
+       * 一次（`webdav-sync-page.tsx` 的 `latestModule`），这个字段退化成
+       * 「四个模块都没跑过时」的兜底。别以为改前端这里就没用了：它仍是
+       * 本机从来没同步过时唯一能显示的时刻。
+       */
       lastSyncAt?: number
     }[]
     configured: boolean
