@@ -2494,18 +2494,22 @@ async fn run_embedded_with_proxy(
     let mut monkeycode_submitted = false;
     let mut deepseek_submitted = false;
     let mut deepseek_capture = crate::deepseek_login::CredentialCapture::default();
-    // ── CodeArts：票根必须在窗口还停在 `auth.huaweicloud.com` 时就抓 ──────
+    // ── CodeArts：票根与会话都必须在窗口还活着时抓 ──────────────
     // 等到 `PollOutcome::Done` 再抓是**抓不到的**：CodeArts 的回调是 portal
     // 直接打到网关 loopback（`direct_callback`，见下面 `on_navigation`），
-    // 成功后窗口已经导航到 `http://127.0.0.1:<port>/oauth/callback`，
-    // 而 `window.cookies()` 只返回**当前页面域**的 cookie ——
-    // `auth.huaweicloud.com` 上那枚 `SSOTGC` 那时已经读不到了。
+    // 成功后窗口已经导航到 `http://127.0.0.1:<port>/oauth/callback`，而
+    // `window.cookies()` 只返回**当前页面域**的 cookie —— 门户域与 SSO 域
+    // 那时都已经读不到了。
     //
-    // 2026-12-12 实证：网页登录 21 秒完成、账号落库、`hasSsoTgc=false`，
-    // 逐批明细整段缺席（`credits[]` 退回聚合行、有效期列空着），而用户
-    // 浏览器里票根明明还在。所以在等待循环里**边等边抓**，抓到就暂存，
-    // 成功之后再写进账号（写入仍走 `capture_codearts_tgc`，与手工粘贴同一条实现）。
-    let mut codearts_tgc: Option<String> = None;
+    // 2026-12-12 实证：网页登录 2 秒完成、账号落库、`hasSsoTgc=false`、
+    // `hasSessionCookie=false`，逐批明细整段缺席（`credits[]` 退回聚合行、
+    // 有效期列空着），而用户浏览器里票根明明还在。所以在等待循环里**边等边抓**，
+    // 抓到就暂存，成功之后再写进账号（写入仍走 `capture_codearts_web`，
+    // 与手工粘贴同一条 PATCH 实现）。
+    //
+    // 抓取用 `cookies_for_url` 按域读，**不受窗口当前停在哪一页影响** ——
+    // 这是这条链能不能成的关键，详见 `read_window_cookies_for_url` 的注释。
+    let mut codearts_capture = crate::codearts_login::Captured::default();
 
     // 导航拦截与弹窗拦截**共用同一个标志**：两种入口收到的可能是同一个回调
     // （页面先改 location、再被 WebView2 派生出一条弹窗请求），分开各一个标志
@@ -2795,14 +2799,22 @@ async fn run_embedded_with_proxy(
                 Err(error) => eprintln!("[login] 豆包工作 Cookie 读取失败：{error}"),
             }
         }
-        // ── CodeArts：边等边抓 SSO 票根（详见上面 `codearts_tgc` 的说明）──
-        // 只在还没抓到时读一次：抓到之后票根就不会变（除非上游滚动换新，
-        // 那种情况下写进账号的旧票根仍可用，插件侧 `roll` 会把它推新）。
-        // 每 2 秒一拍，一次 `cookies()` 是毫秒级本地调用，代价可以忽略。
-        if provider == "codearts" && codearts_tgc.is_none() {
-            codearts_tgc = crate::codearts_login::capture(&window).await;
-            if codearts_tgc.is_some() {
-                eprintln!("[login] CodeArts 登录窗口中已捕获 SSO 票根，待登录成功后写入账号");
+        // ── CodeArts：边等边抓（详见上面 `codearts_capture` 的说明）──
+        // 两样都齐了就不再读；缺哪个补哪个。每 2 秒一拍，一次
+        // `cookies_for_url` 是毫秒级本地调用，代价可以忽略。
+        //
+        // 这里只是「尽量早地攒」，**不是唯一机会**：登录成功那一拍还会用
+        // 同一个按域读取再补一次（`cookies_for_url` 与窗口当前页面无关），
+        // 所以即使整轮登录不到 2 秒、一次轮询都没跑到，也不会漏。
+        if provider == "codearts" && !codearts_capture.complete() {
+            if codearts_capture.session.is_none() {
+                codearts_capture.session = crate::codearts_login::capture_session(&window).await;
+            }
+            if codearts_capture.tgc.is_none() {
+                codearts_capture.tgc = crate::codearts_login::capture(&window).await;
+            }
+            if codearts_capture.complete() {
+                eprintln!("[login] CodeArts 登录窗口中已捕获门户会话与 SSO 票根，待登录成功后写入账号");
             }
         }
         match poll_once(target, login_state).await {
@@ -2828,9 +2840,8 @@ async fn run_embedded_with_proxy(
                 // `panic=abort` —— 一次形状意外的 `/wait` 响应会把整个应用带走。
                 let mut payload = payload;
                 if provider == "codearts" && !payload_has_warning(&payload) {
-                    let captured = codearts_tgc.as_deref();
                     if let Some(warning) =
-                        capture_codearts_tgc(&window, &payload, captured).await
+                        capture_codearts_web(&window, &payload, &codearts_capture).await
                     {
                         if let Some(object) = payload.as_object_mut() {
                             object.insert("warning".to_string(), json!(warning));
@@ -2900,6 +2911,49 @@ pub(crate) async fn read_window_cookies(
     let nested = tokio::time::timeout(Duration::from_secs(10), handle).await;
     // 三层 Result 逐层展开：Elapsed（超时）→ JoinError（任务失败）→
     // tauri::Error（cookies() 本身），最后拿到 Vec<Cookie>。
+    let inner = match nested {
+        Ok(result) => result,
+        Err(_) => return Err("读取登录窗口 Cookie 超时（WebView2 未响应）".to_string()),
+    };
+    let joined = match inner {
+        Ok(result) => result,
+        Err(error) => return Err(format!("读取登录窗口 Cookie 的后台任务失败: {error}")),
+    };
+    match joined {
+        Ok(list) => Ok(list),
+        Err(error) => Err(format!("读取登录窗口 Cookie 失败: {error}")),
+    }
+}
+
+/// 按**指定 URL** 读登录窗口的 Cookie 存储。
+///
+/// ── 为什么需要它（`cookies()` 不够）──────────────────────────
+/// `cookies()` 在 Windows/WebView2 上走 `ICoreWebView2CookieManager::GetCookies`
+/// 并**按窗口当前 URL 过滤**，所以它只回「当前页面那个域」的 cookie。CodeArts
+/// 的登录链恰好是跨域的：`codearts.huaweicloud.com`（授权页 + 会话 cookie）
+/// 与 `auth.huaweicloud.com`（SSO 票根）是两个域，而登录成功那一刻窗口已经被
+/// 导航到 `http://127.0.0.1:<port>/oauth/callback` —— 用 `cookies()` 去读，
+/// 两个域**都读不到**，这正是 2026-12-12 之前每次网页登录都「账号建好了、
+/// 票根与会话却都是空」的原因。
+///
+/// `cookies_for_url(url)` 直接按 URL 匹配 cookie store，与窗口当前停在哪一页
+/// 无关。所以登录成功后无论窗口已经跳到 loopback 还是还没跳，都能把两个域
+/// 各读一次。
+///
+/// 线程模型与超时**与 [`read_window_cookies`] 完全一致**（同样是 `spawn_blocking`
+/// + 超时兜底）：Windows 上同步调 WebView2 的 cookie API 会与消息循环互等而死锁，
+/// 那道防线只该有一处口径。
+pub(crate) async fn read_window_cookies_for_url(
+    window: &tauri::WebviewWindow,
+    url: tauri::Url,
+) -> Result<Vec<tauri::webview::Cookie<'static>>, String> {
+    let window_owned = window.clone();
+    let handle = tokio::task::spawn_blocking(
+        move || -> Result<Vec<tauri::webview::Cookie<'static>>, tauri::Error> {
+            window_owned.cookies_for_url(url)
+        },
+    );
+    let nested = tokio::time::timeout(Duration::from_secs(10), handle).await;
     let inner = match nested {
         Ok(result) => result,
         Err(_) => return Err("读取登录窗口 Cookie 超时（WebView2 未响应）".to_string()),
@@ -2997,33 +3051,35 @@ fn payload_has_warning(payload: &Value) -> bool {
         || non_empty(payload.pointer("/payload/warning"))
 }
 
-/// **CodeArts 专有**：登录刚刚落定成功时，趁登录窗口还在，从它的 Cookie 存储
-/// 里把 `SSOTGC` 票根读出来并写进账号。
+/// **CodeArts 专有**：登录刚刚落定成功时，趁登录窗口还在，把**门户会话 cookie**
+/// 与 `SSOTGC` 票根读出来写进账号。
+///
+/// ── 为什么会话 cookie 才是主角（2026-12-12 更正）──────────────
+/// 界面上「最先到期 X 天后 Y 积分」的唯一来源是插件读 `portal/.../credit/*`
+/// 的逐批明细，而那条链**只需要门户会话 cookie**（`devclouddevuibjJ_SESSION_ID`
+/// + `devclouddevuibjtcftk`）。原先只抓票根、指望插件拿票根铸会话，但实测
+/// 网页登录的 OAuth 授权链并不保证留下票根 —— 会话于是永远铸不出来，界面
+/// 一直空着。所以这里先收会话（立刻见效），再收票根（长期保活）。
 ///
 /// ── 返回值语义（务必读）──────────────────────────────────────
 /// `Some(文案)` = **要告诉用户一件事**（抓到了但没存进去、或压根没抓到）。
 /// `None` = 没什么可说的（存进去了，或这次不需要提示）。
 ///
-/// 为什么「没抓到」也要提示：这条链的期望是「网页登录一次，票根就自动配好」。
-/// 用户下次重启发现会话没了、又不知道票根是空的，只会以为是产品坏了。所以
-/// 抓不到时明说「没抓到，需要自己贴」—— 那正是账号设置弹窗里那个输入框的用途。
-///
 /// ── 失败为什么都不阻断登录 ───────────────────────────────────
-/// 票根是**可选增强**（没有它，会话 cookie 手工贴也照样能用一阵）。自动抓取
-/// 任何一步失败都只降级成一条 warning，账号本身已经落库了 —— 把一次成功的
-/// 登录变回失败是更坏的交换。
+/// 会话与票根都是**可选增强**（没有它们，转发与余额照常，只是看不到到期时间、
+/// 会话过期后不能自动续）。自动抓取任何一步失败都只降级成一条 warning，
+/// 账号本身已经落库了 —— 把一次成功的登录变回失败是更坏的交换。
 ///
 /// ── `cached` 为什么是必需参数（不是可选优化）────────────────────
 /// 登录成功那一刻，窗口**已经**导航到 `http://127.0.0.1:<port>/oauth/callback`
-/// 了（CodeArts 的回调由 portal 直接打到网关 loopback，见 `direct_callback`），
-/// 而 `window.cookies()` 只返回当前页面域的 cookie —— 此时再 `capture(window)`
-/// 读 `auth.huaweicloud.com` 上的 `SSOTGC` **永远是空的**。所以优先用等待循环
-/// 里趁窗口还停在 SSO 域时抓到的那份；只有那份没拿到时，才回落现场读一次
-/// （覆盖「回调域恰好也是 auth.huaweicloud.com」这类上游变体，读不到就当没抓到）。
-async fn capture_codearts_tgc(
+/// 了（CodeArts 的回调由 portal 直接打到网关 loopback，见 `direct_callback`）。
+/// 用 `window.cookies()` 读会按当前页面域过滤，两个域都是空。这里的读取走
+/// `cookies_for_url`（按域读，与当前页面无关），所以现场补读本身是有效的；
+/// `cached` 只是把等待循环里更早抓到的值优先用上，少一次读。
+async fn capture_codearts_web(
     window: &tauri::WebviewWindow,
     payload: &Value,
-    cached: Option<&str>,
+    cached: &crate::codearts_login::Captured,
 ) -> Option<String> {
     let account_id = payload
         .pointer("/session/accountUid")
@@ -3031,40 +3087,55 @@ async fn capture_codearts_tgc(
         .map(str::trim)
         .filter(|id| !id.is_empty());
     let Some(account_id) = account_id else {
-        eprintln!("[login] CodeArts 登录已完成，但载荷里没有账号 id：跳过自动抓取 SSO 票根");
+        eprintln!("[login] CodeArts 登录已完成，但载荷里没有账号 id：跳过自动抓取积分凭证");
         return None;
     };
-    let tgc = match cached.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(tgc) => {
-            eprintln!("[login] CodeArts：用登录等待期间捕获的 SSO 票根写入账号（账号 {account_id}）");
-            tgc.to_string()
-        }
-        None => match crate::codearts_login::capture(window).await {
-            Some(tgc) => tgc,
-            None => {
-                eprintln!("[login] CodeArts 登录窗口里没有 SSOTGC（本次未自动配好 SSO 票根）");
-                return Some(
-                    "这次网页登录没有抓到 SSO 票根（SSOTGC），账号的「自动续会话」暂时不可用。\
-                     不影响转发与余额查询；想让它自动续，可在账号设置里手工贴一次票根\
-                     （它在 auth.huaweicloud.com 域，取法见弹窗里的说明）。"
-                        .to_string(),
-                );
+    let mut captured = cached.clone();
+    if captured.session.is_none() {
+        captured.session = crate::codearts_login::capture_session(window).await;
+    }
+    if captured.tgc.is_none() {
+        captured.tgc = crate::codearts_login::capture(window).await;
+    }
+    let mut problems: Vec<String> = Vec::new();
+    if let Some(session) = captured.session.as_deref() {
+        match crate::codearts_login::save_session(account_id, session).await {
+            Ok(()) => {
+                eprintln!("[login] CodeArts 登录态已顺手写入门户会话 cookie（账号 {account_id}）")
             }
-        },
-    };
-    match crate::codearts_login::save(account_id, &tgc).await {
-        Ok(()) => {
-            eprintln!("[login] CodeArts 登录态已顺手写入 SSO 票根（账号 {account_id}）");
-            None
-        }
-        Err(error) => {
-            eprintln!("[login] CodeArts SSO 票根已抓到但未能写入账号：{error}");
-            Some(format!(
-                "这次登录抓到了 SSO 票根，但没能写进账号（{error}）。\
-                 不影响转发与余额查询；想让它自动续会话，可在账号设置里手工贴一次。"
-            ))
+            Err(error) => {
+                eprintln!("[login] CodeArts 门户会话已抓到但未能写入账号：{error}");
+                problems.push(format!("门户会话没能写进账号（{error}）"));
+            }
         }
     }
+    if let Some(tgc) = captured.tgc.as_deref() {
+        match crate::codearts_login::save(account_id, tgc).await {
+            Ok(()) => eprintln!("[login] CodeArts 登录态已顺手写入 SSO 票根（账号 {account_id}）"),
+            Err(error) => {
+                eprintln!("[login] CodeArts SSO 票根已抓到但未能写入账号：{error}");
+                problems.push(format!("SSO 票根没能写进账号（{error}）"));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Some(format!(
+            "这次登录抓到了积分凭证，但{}。不影响转发与余额查询；有效期会在下次刷新时补上。",
+            problems.join("；")
+        ));
+    }
+    if captured.session.is_none() && captured.tgc.is_none() {
+        eprintln!(
+            "[login] CodeArts 登录窗口里既没有门户会话也没有 SSOTGC（本次未自动配好积分凭证）"
+        );
+        return Some(
+            "这次网页登录没有抓到积分凭证（门户会话与 SSO 票根都为空），\
+             所以「最先到期」那一行暂时显示不出来。\
+             不影响转发与余额查询；重新登录一次通常就能拿到。"
+                .to_string(),
+        );
+    }
+    None
 }
 
 

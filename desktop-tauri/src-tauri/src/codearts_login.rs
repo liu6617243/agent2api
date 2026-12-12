@@ -1,12 +1,25 @@
 //! CodeArts 网页登录时**顺手收下 SSO 票根**（`SSOTGC`），登录成功后自动写进账号。
 //!
 //! ── 为什么这条能自动、而「读系统浏览器 Cookie 库」不能 ──────────
-//! 票根在 `auth.huaweicloud.com`（`Path=/authui/`），门户会话 cookie 在
-//! `codearts.huaweicloud.com` —— **两个域**。登录窗口（`login.rs` 的
-//! `run_embedded_with_proxy`）每次都用**全新临时数据目录**（`LoginProfile`），
-//! 因此每次网页登录都必然完整走一遍华为云 SSO：用户在窗口里登录 → 上游把
-//! `SSOTGC` 写进**这个窗口自己的** Cookie 存储 → 壳侧用
-//! `WebviewWindow::cookies()` 就能读到（含 HttpOnly）。
+//! 两样东西分在两个域：门户会话 cookie（`devclouddevuibjJ_SESSION_ID` +
+//! `devclouddevuibjtcftk`）在 `codearts.huaweicloud.com`，SSO 票根（`SSOTGC`）
+//! 在 `auth.huaweicloud.com`。登录窗口（`login.rs` 的 `run_embedded_with_proxy`）
+//! 每次都用**全新临时数据目录**（`LoginProfile`），所以两样都只存在于**这个窗口
+//! 自己的** Cookie 存储里 —— 壳侧读得到（含 HttpOnly），别处拿不到。
+//!
+//! ── 2026-12-12 实测更正：别指望「必然走一遍 SSO」──────────────
+//! 这里原先写着「每次网页登录都必然完整走一遍华为云 SSO，于是必然留下票根」。
+//! **那是错的**，代价是两次出包都没修好「有效期列空着」：
+//!   - `portal/authorize` 收到请求就先 `Set-Cookie` 一条 `SESSION_ID`，然后返回
+//!     一段 804 字节脚本 `location.replace('…/authui/login?service=…')` ——
+//!     跳转是**页面 JS** 干的，服务端不保证它跑完；
+//!   - 实测整轮网页登录可以在 **2 秒**内结束（`logs` 表 12:52:16 发起 → 12:52:18
+//!     完成），窗口未必真的留下 `SSOTGC`，`hasSsoTgc` 于是恒为 false；
+//!   - 而插件读逐批明细**只需要会话 cookie**（2026-12-12 用一条浏览器会话直接打
+//!     `package/overview` 与 `credit/campaign/34`，都 200 且带回 `expireAt`）。
+//! 所以抓取目标改成**会话优先、票根其次**，且读取一律走 `cookies_for_url`
+//! （按域读）而不是 `cookies()`（按窗口当前页面域过滤 —— 登录成功那一刻窗口已经
+//! 在 `127.0.0.1`，用它两个域都读不到，这是第一版修复无效的真正原因）。
 //!
 //! 与之相对，「去读系统浏览器的 Cookie 库」这条路在本仓走不通，两条硬理由：
 //!   1. `LoginProfile` 是临时目录，系统浏览器的库根本不在它管辖内 —— 要去读
@@ -39,6 +52,26 @@ use std::time::Duration;
 use serde_json::json;
 use tauri::WebviewWindow;
 
+/// 门户会话所在的域（`devclouddevuibjJ_SESSION_ID` / `devclouddevuibjtcftk` 在这里）。
+///
+/// ── 为什么这一条比票根更重要（2026-12-12 实测更正）────────────
+/// 本模块原先只抓票根，前提是「票根 → 插件 `portal_session::mint` 铸出会话」。
+/// 实测推翻了这个前提的一半：**网页登录的 OAuth 授权链不产生票根**
+/// （`portal/authorize` 收到请求就 `Set-Cookie` 一条 `SESSION_ID` 并 302 到
+/// `authui/login`，但整个授权可以在 2 秒内完成、窗口未必真的留下 `SSOTGC`）。
+/// 而插件 `credits.rs` 读逐批明细**只需要会话 cookie 本身** —— 2026-12-12 用
+/// 一条浏览器会话 cookie 直接打 `package/overview` 与 `credit/campaign/34`，
+/// 两条都 200 且带回 `expireAt`。所以登录成功那一拍**直接收会话 cookie**
+/// 比「先收票根再铸会话」少一跳、也少一个必然失败的假设。
+const PORTAL_HOST: &str = "codearts.huaweicloud.com";
+/// 会话 cookie 的主键（与插件 `codearts/credentials.rs::SESSION_COOKIE_KEY` 同值）。
+pub const SESSION_COOKIE_KEY: &str = "devclouddevuibjJ_SESSION_ID";
+/// 会话 cookie 的 CSRF 伴生键（与插件 `CFTK_COOKIE` 同值）。
+///
+/// 两个必须**成对**取：插件 POST `package/credit/page` 时把 `cftk` 当请求头，
+/// 值取自这一条。只拿到主键、缺它，逐批明细那条 POST 会被门户回 400
+/// `csrf validate fail` —— 那时界面照样空着，但原因和「没 cookie」完全不同。
+pub const CFTK_COOKIE: &str = "devclouddevuibjtcftk";
 /// 票根所在的域（**不是**门户域 `codearts.huaweicloud.com`）。
 const TGC_HOST: &str = "auth.huaweicloud.com";
 /// 带点的后缀形态：Cookie 的 Domain 属性常写成 `.auth.huaweicloud.com`。
@@ -103,14 +136,93 @@ pub fn tgc_of(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
     fallback
 }
 
+/// 登录过程中已经收下的东西（等待循环里抓到就攒着，成功那一拍统一写库）。
+///
+/// 两样各自独立、都可能缺席：
+/// - `session`：门户会话行，**能直接读逐批明细**（界面上的到期时间靠它）；
+/// - `tgc`：SSO 票根，用来在会话过期后由插件重铸一条新会话（长期保活）。
+///
+/// 只收到其中一个也是有用的（会话能立刻显示到期时间；票根能自动续），所以
+/// 这里不用「要么全有」的结构 —— 缺哪个就补哪个，两个都缺才提示用户。
+#[derive(Default, Clone)]
+pub struct Captured {
+    pub session: Option<String>,
+    pub tgc: Option<String>,
+}
+
+impl Captured {
+    /// 两样都拿到了：等待循环不必再读 Cookie。
+    pub fn complete(&self) -> bool {
+        self.session.is_some() && self.tgc.is_some()
+    }
+}
+
+/// 从一批窗口 Cookie 里挑出**门户会话 cookie**，拼成插件认的那一行。
+///
+/// 插件 `codearts/credentials.rs` 里的 `session_cookie` 是一整行
+/// `devclouddevuibjJ_SESSION_ID=<值>; devclouddevuibjtcftk=<值>`：主键定位会话，
+/// `cftk` 供 POST 的 `cftk` 头。**两条必须同时存在**才返回 —— 只给主键会让
+/// 逐批明细那条 POST 撞 `csrf validate fail`，那比「没配 cookie」更难解释。
+///
+/// 域判据与 `tgc_of` 同形：`Domain` 可能带前导点（`.codearts.huaweicloud.com`），
+/// 也可能不带（host-only），两种都认。
+pub fn session_of(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String> {
+    let mut session: Option<String> = None;
+    let mut cftk: Option<String> = None;
+    for cookie in cookies {
+        let host = cookie.domain().unwrap_or("").trim_start_matches('.');
+        if host != PORTAL_HOST && !host.ends_with(&format!(".{PORTAL_HOST}")) {
+            continue;
+        }
+        let value = cookie.value().trim();
+        if value.is_empty() {
+            continue;
+        }
+        let name = cookie.name();
+        if name == SESSION_COOKIE_KEY {
+            session = Some(value.to_string());
+        } else if name == CFTK_COOKIE {
+            cftk = Some(value.to_string());
+        }
+    }
+    match (session, cftk) {
+        (Some(session), Some(cftk)) => Some(format!("{SESSION_COOKIE_KEY}={session}; {CFTK_COOKIE}={cftk}")),
+        _ => None,
+    }
+}
+
+/// 读登录窗口在**门户域**上的 cookie 并拼出会话行（`None` = 没读到 / 不完整）。
+///
+/// 用 `cookies_for_url` 而不是 `cookies()`：后者按窗口当前 URL 过滤，而登录成功
+/// 那一刻窗口已跳到 `127.0.0.1`，用它读门户域恒为空（详见
+/// `login::read_window_cookies_for_url` 的注释）。
+pub async fn capture_session(window: &WebviewWindow) -> Option<String> {
+    let Ok(url) = tauri::Url::parse(&format!("https://{PORTAL_HOST}/portal/settings/personal-usage")) else {
+        return None;
+    };
+    match crate::login::read_window_cookies_for_url(window, url).await {
+        Ok(cookies) => session_of(&cookies),
+        Err(error) => {
+            eprintln!("[login] CodeArts 读取登录窗口门户 Cookie 失败（本次不抓会话）：{error}");
+            None
+        }
+    }
+}
+
 /// 读登录窗口的 Cookie 存储并挑出票根（`None` = 没读到 / 没有 / 形状不对）。
 ///
-/// 读取本身复用 `crate::login::read_window_cookies` —— **不要在这里另写一份**
-/// `spawn_blocking + timeout`：Windows 上直接同步调 `cookies()` 会与 WebView2
-/// 的消息循环互相等待而**死锁**，那道防线只该有一处实现（漂移一次就是一次
-/// 「点登录后窗口卡死，日志什么都没有」的故障）。这里只负责挑值。
+/// 读取本身复用 `crate::login::read_window_cookies_for_url` —— **不要在这里另写
+/// 一份** `spawn_blocking + timeout`：Windows 上直接同步调 `cookies()` 会与
+/// WebView2 的消息循环互相等待而**死锁**，那道防线只该有一处实现（漂移一次
+/// 就是一次「点登录后窗口卡死，日志什么都没有」的故障）。这里只负责挑值。
+///
+/// 用**票根所在域**的 URL 去读（而不是 `cookies()` 的当前域）：登录成功后窗口
+/// 已经跳到 loopback，当前域读不到 `auth.huaweicloud.com` 上的票根。
 pub async fn capture(window: &WebviewWindow) -> Option<String> {
-    match crate::login::read_window_cookies(window).await {
+    let Ok(url) = tauri::Url::parse(&format!("https://{TGC_HOST}/authui/")) else {
+        return None;
+    };
+    match crate::login::read_window_cookies_for_url(window, url).await {
         Ok(cookies) => tgc_of(&cookies),
         Err(error) => {
             eprintln!("[login] CodeArts 读取登录窗口 Cookie 失败（本次不抓票根）：{error}");
@@ -133,11 +245,26 @@ pub async fn capture(window: &WebviewWindow) -> Option<String> {
 /// 这不是真的冲突，隔 300ms 再试一次就过（实测）。只重试一次：第三次仍失败
 /// 说明是真问题（账号被删 / 记录形态不认识），继续重试只是刷日志。
 pub async fn save(account_id: &str, tgc: &str) -> Result<(), String> {
+    patch_account(account_id, "ssoTgc", tgc).await
+}
+
+/// 把**门户会话 cookie** 写进账号（`PATCH /api/accounts/{id}` 的 `sessionCookie` 键）。
+///
+/// 后端对 CodeArts 认这个键（`accounts.rs` 的 `supports_session_cookie` 分支，
+/// 与 Qoder 走同一个 `update_qoder_session_cookie`），所以自动写入不需要新开接口。
+/// 前端设置弹窗里**没有** CodeArts 的会话输入框（注释写的是「插件拿票根铸出来的
+/// 产物」），因此这条自动链路是它唯一的来源 —— 抓不到就只能靠下次登录再试。
+pub async fn save_session(account_id: &str, cookie: &str) -> Result<(), String> {
+    patch_account(account_id, "sessionCookie", cookie).await
+}
+
+/// 打一条账号 PATCH。`save` / `save_session` 共用同一套 409 重试语义。
+async fn patch_account(account_id: &str, field: &str, value: &str) -> Result<(), String> {
     if !safe_segment(account_id) {
         return Err(format!("账号 id 含需要转义的字符（{account_id}），已跳过自动保存"));
     }
     let path = format!("/api/accounts/{account_id}");
-    let body = json!({ "ssoTgc": tgc.trim() });
+    let body = json!({ field: value.trim() });
     let mut last = String::new();
     for attempt in 0..2 {
         match crate::gateway::call("PATCH", &path, Some(&body)).await {

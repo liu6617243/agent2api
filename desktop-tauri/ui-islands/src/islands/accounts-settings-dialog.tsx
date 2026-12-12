@@ -208,8 +208,25 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   // 插件写回 cookie 仍然走那个字段；这里只决定「要不要给用户一个输入框」。
   const supportsCookie = supportsSessionCookie(target)
   const isCodearts = providerOf(target) === 'codearts'
-  const cookiePlaceholder = t('qoder_session_cookie=…（整条 Cookie 串，可多行）')
-  const cookieDescription = t('用于读取每批积分的到期时间（「有效期」列）。浏览器登录后按 F12 → Application → Cookies 复制 qoder_session_cookie 那一行，整条 Cookie 串或多行粘贴都行。原值不会回显，填好后点「保存更改」生效。')
+  // ── CodeArts 的会话 cookie 输入框（2026-12-12 加回来）──────────────
+  // 原先这里刻意没有输入框，理由是「会话 cookie 由插件拿 SSO 票根现场铸出来」。
+  // 实测推翻了这个前提：网页登录的 OAuth 授权链**不保证留下票根**（授权页收到
+  // 请求就下发一条匿名 `SESSION_ID` 并 302 去 `authui/login`，整轮可以在 2 秒内
+  // 结束），于是票根为空 → 会话铸不出来 → 「有效期」列一直是空的。
+  // 而插件读逐批明细**只需要会话 cookie 本身**（2026-12-12 实测：带
+  // `devclouddevuibjJ_SESSION_ID` + `devclouddevuibjtcftk` 打
+  // `package/overview` 与 `credit/campaign/34` 都 200 且带回 `expireAt`）。
+  // 所以：自动抓取（`src-tauri/src/codearts_login.rs`）优先，抓不到时用户能手工补
+  // —— 没有这个输入框，那条链断了就只剩「删号重登」一条路。
+  const cookiePlaceholder = isCodearts
+    ? t('devclouddevuibjJ_SESSION_ID=…; devclouddevuibjtcftk=…（整条 Cookie 串，可多行）')
+    : t('qoder_session_cookie=…（整条 Cookie 串，可多行）')
+  // CodeArts 的描述复用 2026-11-09 那版文案（当时界面上还有这个输入框，删框时
+  // 译文留在了 `account-settings.json` 里，五语言齐全）—— 它已经写清了「哪个域、
+  // 按 F12 去哪一栏、cftk 会自动当 csrf 头」这几件最容易踩错的事，重写只会漂移。
+  const cookieDescription = isCodearts
+    ? t('用于读取每份积分的到期时间（「有效期」列）。浏览器登录 codearts.huaweicloud.com 后按 F12 → Application → Cookies 复制整条 Cookie 串（其中 devclouddevuibtcftk 那一项会自动用作 csrf 头，不必单独贴）。原值不会回显，填好后点「保存更改」生效。')
+    : t('用于读取每批积分的到期时间（「有效期」列）。浏览器登录后按 F12 → Application → Cookies 复制 qoder_session_cookie 那一行，整条 Cookie 串或多行粘贴都行。原值不会回显，填好后点「保存更改」生效。')
   // ── CodeArts 的 SSO 票根（`SSOTGC`）────────────────────────
   // 这一段是「换电脑也能用」的关键：门户那条会话 cookie 是**会话级**的（签发时
   // 没有 Max-Age/Expires，浏览器一退就没了），票根能现场把它铸出来 —— 插件拿它走
@@ -645,16 +662,16 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       // 输入框永远是空的；若把「空」解释成清除，用户每次保存设置都会把配好的凭证删掉）。
       // 清除走上面那个显式按钮。
       const balancePatch = isCatpaw && balanceToken.trim() ? { balanceToken: balanceToken.trim() } : {}
-      // 网页会话 cookie（只剩 Qoder 两家）：与上面同一形制 —— 空值 = 不修改（原值
+      // 网页会话 cookie（Qoder 两家 + CodeArts）：与上面同一形制 —— 空值 = 不修改（原值
       // 不回显，把「空」当清除会让每次保存设置都删掉配好的 cookie），清除走那个
       // 显式按钮。尾部只剩分号时也按「没填」处理：后端压平后是空串 = 清除，那会让
       // 这次保存变成一次意图外的撤销（`accountPatchConfirmed` 也会因此判「结果未确认」）。
       //
-      // CodeArts 不在此列：那条 cookie 是插件拿票根铸出来的产物（见上面的注释），
-      // 界面上没有输入框，`cookieDraft` 恒为空 —— 这里仍显式排除它，避免以后有人
-      // 「顺手」把字段加回来又忘了这套语义。
+      // CodeArts 也认这个键（2026-12-12 起界面上也有输入框，理由见上面
+      // `cookiePlaceholder` 那段注释）：它是「逐批积分到期时间」的唯一凭证，
+      // 而票根只负责在会话过期后把它重新铸出来，两者不冲突、可各自单独存在。
       const cookieValue = cookieDraftValue(cookieDraft)
-      const cookiePatch = supportsCookie && !isCodearts && cookieValue ? { sessionCookie: cookieValue } : {}
+      const cookiePatch = supportsCookie && cookieValue ? { sessionCookie: cookieValue } : {}
       // SSO 票根（CodeArts）：同一形制 —— 空 = 不修改，清除走那个显式按钮。
       // 只在 CodeArts 账号上提交（后端也按 provider 挡，见 `accounts.rs` 的
       // `ssoTgc` 分支）。
@@ -846,7 +863,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                             value={name} onChange={event => setName(event.currentTarget.value)} />
                         </Field>
                         <div className='acct-dlg-readonly'><span>{t('账号 ID')}</span><code>{target.id}</code></div>
-                        {supportsCookie && !isCodearts ? <Field className='acct-dlg-field acct-dlg-cookie-field'>
+                        {supportsCookie ? <Field className='acct-dlg-field acct-dlg-cookie-field'>
                           <div className='acct-dlg-field-head'>
                             <FieldLabel htmlFor='account-session-cookie'>{t('网页会话 cookie')}</FieldLabel>
                             <span className='acct-dlg-cookie-actions'>

@@ -9,6 +9,7 @@
   "SSOTGC=…（整条 Cookie 串或只粘这一项都行）": "SSOTGC=…（Cookie 文字列全体でも、この 1 項目だけでも可）",
   "TGTX--…-sso（只粘 SSOTGC 这一项的值）": "TGTX--…-sso（SSOTGC のこの項目の値だけを貼り付け）",
   "qoder_session_cookie=…（整条 Cookie 串，可多行）": "qoder_session_cookie=…（Cookie 文字列全体、複数行も可）",
+  "devclouddevuibjJ_SESSION_ID=…; devclouddevuibjtcftk=…（整条 Cookie 串，可多行）": "devclouddevuibjJ_SESSION_ID=…; devclouddevuibjtcftk=…（Cookie 文字列全体、複数行も可）",
   "{count} 个分区有未保存的更改": "{count} 個のセクションに未保存の変更があります",
   "{count} 个账号共用": "{count} 個のアカウントで共有",
   "{count} 个账号共用提供商的连接配置。": "このプロバイダーの接続設定は {count} 個のアカウントで共有されています。",
