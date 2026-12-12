@@ -281,7 +281,7 @@ fn base_url() -> String {
 /// `sync.url` 的存储值仍然是空串（默认值不写进配置），所以：
 ///   · 用户没填过 → 这里返回默认地址，界面显示它；
 ///   · 用户填了别的 → 用他填的；
-///   · 用户想过「我不同步」→ 走「清除配置」或者关 `sync.enabled`，
+///   · 用户想过「我不同步」→ 走「清除配置」或者关掉「自动同步」，
 ///     而不是清空地址框（清空了下一帧又会回到默认值）。
 /// 这个取舍是为了「打开就能用」，代价是「清空地址」不再等于「关闭同步」——
 /// 后者本来就该由开关表达，而不是由一个输入框是否为空表达。
@@ -769,9 +769,6 @@ pub fn run(manual: bool) -> super::enrich::Outcome {
     if !config::bool_of(config::ENABLE_KEY) {
         return Outcome::Skipped("记忆中枢已关闭".into());
     }
-    if !manual && !config::bool_of("sync.enabled") {
-        return Outcome::Skipped("同步总开关已关闭（sync.enabled）".into());
-    }
     if !manual && !config::bool_of("sync.auto") {
         return Outcome::Skipped("自动同步已关闭（sync.auto）".into());
     }
@@ -1159,16 +1156,65 @@ fn clamp_interval(value: f64) -> i64 {
     }
 }
 
-/// 现在该不该自动跑：记忆中枢开着 + 同步总开关 + 自动同步 + 填过账号。
+/// 现在该不该自动跑：记忆中枢开着 + 自动同步 + 填过账号。
 ///
 /// 与 `run(false)` 里的判据同一口径，但先在这里问一遍：否则每 60 秒都会进一次
 /// `run(false)` 拿回一条 `Skipped`，而那条跳过会把 `last_attempt` 推进 ——
 /// 「配置不全导致的跳过」不该被算成一次尝试。
+///
+/// ── 为什么不再有 `sync.enabled`（2026-12-12）──────────────
+/// 它原先在这里和 `sync.auto` 做 `&&`，于是「总开关关着」和「自动同步关着」
+/// 表达的是同一件事 —— 两个开关串在一条 `&&` 上，界面上却摆成两行、还要写
+/// 「先打开上面的总开关」解释联动，读的人第一反应是「那下面这个是不是坏的」。
+/// 后端只剩一条判据，界面也只剩一行。老配置的 `false` 在
+/// `migrate_legacy_enabled` 里并进了 `sync.auto`，升级不会静默改变行为。
 fn auto_ready() -> bool {
-    config::bool_of(config::ENABLE_KEY)
-        && config::bool_of("sync.enabled")
-        && config::bool_of("sync.auto")
-        && has_credentials()
+    config::bool_of(config::ENABLE_KEY) && config::bool_of("sync.auto") && has_credentials()
+}
+
+/// 把老的「同步总开关」并进 `sync.auto`（2026-12-12 一次性迁移）。
+///
+/// ── 为什么必须迁移，不能直接删 ─────────────────────────────
+/// 旧模型是 `auto_ready() = enabled && auto`。用户把总开关关掉、`auto` 留成
+/// `true` 是一种常见状态（界面就在诱导这么点：关总开关时下面那个不动）。
+/// 直接删掉 `enabled`，这批机器升级后会突然开始定时往远端传整包 —— **用户的
+/// 设置没变、行为却变了**，而且是从「安静」变成「有出网流量」。
+///
+/// 迁移不需要清掉老键：词表里已经没有 `sync.enabled`，`explicit()` 会一直
+/// 返回它，但判据层再也不读 —— 这条函数多跑几次也无副作用（只在 `spawn_auto`
+/// 里跑一次，且多数情况直接 return）。
+///
+/// ── 读老值必须用 `explicit()`，不能用 `get` ──────────────────
+/// `get` 对缺失键回默认 `true`（`sync.enabled` 的默认值），于是「根本没存过」
+/// 和「用户设成 true」分不开 —— 而前者是绝大多数机器（这个键从没被点过）。
+/// 分不开的后果：每台机器都会在启动时认为「老配置存在」，白写一次盘。
+/// `explicit()` 只给显式存过的键，正好是这里要的判据。
+fn migrate_legacy_enabled() {
+    let Some(legacy) = config::explicit()
+        .get("sync.enabled")
+        .and_then(serde_json::Value::as_bool)
+    else {
+        return;
+    };
+    let auto = config::bool_of("sync.auto");
+    // 旧行为 = `enabled && auto`。三种情况里两种不需要改 auto：
+    //   · legacy=true  → auto 原样就是对的；
+    //   · legacy=false 且 auto=false → 结果仍是 false，等价。
+    // 只有「总开关关、auto 开」这一种要落成 false —— 不落的话这台机器升级后
+    // 会突然开始定时上传，是本次改动唯一真正会改变用户行为的点。
+    if legacy || !auto {
+        return;
+    }
+    match config::patch(&serde_json::json!({ "sync.auto": false })) {
+        Ok(_) => crate::server::logging::log(
+            "[Memory]",
+            "同步总开关已并入「自动同步」：老配置里总开关是关的，自动同步随之置为关（手动同步不受影响）",
+        ),
+        Err(error) => crate::server::logging::log(
+            "[Memory]",
+            &format!("⚠️ 同步总开关迁移失败（自动同步可能仍按老值跑）：{error}"),
+        ),
+    }
 }
 
 /// 启动自动同步线程。重复调用无副作用。
@@ -1176,7 +1222,7 @@ fn auto_ready() -> bool {
 /// ── 为什么它是一条独立线程，而不是 `schedule.rs` 里的一个任务 ──
 /// `schedule.rs` 的任务表是「记忆中枢的 AI / 维护任务」：每个任务有 intervalMin
 /// 或 daily 节奏、有 `auto.tasks` 里的开关、跑完写 `task_run` 台账。同步不属于
-/// 那一族 —— 它的开关是 `sync.enabled` + `sync.auto`，节奏是 `sync.intervalMin`，
+/// 那一族 —— 它的开关是 `sync.auto`，节奏是 `sync.intervalMin`，
 /// 做的是网络传输而不是模型调用。塞进任务表会让「同步」出现在自动化页的任务
 /// 列表里，而那一页的「立即执行」按钮对它毫无意义（同步页自己有「立即同步」）。
 ///
@@ -1191,6 +1237,7 @@ pub fn spawn_auto() {
     if AUTO_RUNNING.swap(true, Ordering::SeqCst) {
         return;
     }
+    migrate_legacy_enabled();
     let spawned = std::thread::Builder::new()
         .name("memory-sync".to_string())
         .spawn(|| {
@@ -1448,7 +1495,10 @@ pub fn summary() -> Value {
         // 这里不再看 `base_url()`：地址有默认值，恒非空。判据是「有没有账号」，
         // 与 `status()` / 快速同步 / 自动同步的跳过条件同一口径。
         "configured": has_credentials(),
-        "enabled": config::bool_of("sync.enabled"),
+        // `enabled` 仍在：同步页的「未启用」徽标读它。但读数已经**只由
+        // `sync.auto` 决定** —— 总开关删掉后，这条链路里唯一能让定时同步
+        // 停下来的就是它。字段名保持不变是为了少动一处接口，语义已收窄。
+        "enabled": config::bool_of("sync.auto"),
         "provider": provider,
         "lastSyncAt": if last_at > 0 { json!(last_at) } else { Value::Null },
     })
@@ -1513,7 +1563,9 @@ pub fn status() -> Value {
         // 取不到时是空串，不是 `"unknown"`：那个词会被当成一个真实的机器名
         // 写进配置、再传到别的设备的列表里。
         "hostName": store::hostname(),
-        "enabled": config::bool_of("sync.enabled"),
+        // 与 `status()` 同一口径：总开关删掉后，`enabled` 就是 `sync.auto`。
+        // 两个字段都留着（前端 `SyncStatus` 声明了这两个名字），值恒等。
+        "enabled": config::bool_of("sync.auto"),
         "auto": config::bool_of("sync.auto"),
         "intervalMin": config::number("sync.intervalMin") as i64,
         "packSizeLimitMB": config::number("sync.packSizeLimitMB") as i64,

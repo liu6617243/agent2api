@@ -103,7 +103,7 @@ pub struct Knob {
     ///   · `auto.tasks` / `import.sources` / `agents.custom` 这类**结构化值**：
     ///     形状是嵌套对象或对象数组，配置页唯一的兜底画法就是一个 `<textarea>`
     ///     里显示 `[]` 让人手写 JSON —— 那不是设置项，那是一道考试；
-    ///   · `sync.enabled` / `sync.auto` / `sync.intervalMin`：它们和「填地址、
+    ///   · `sync.auto` / `sync.intervalMin`：它们和「填地址、
     ///     测连接、看远端有没有包」是同一个动作的上下一步，拆到两页反而要来回跳。
     ///
     /// 取值：
@@ -636,12 +636,20 @@ static SCHEMA: &[Knob] = &[
     // 记忆中枢那一格就是它的编辑入口，改动走新键 `syncModuleRoots.memory`，
     // 本键降级为老配置回落（`sync_roots::legacy_root` 读它）。
     // 细节见下方 `sync.remoteDir` 定义处。
-    owned_by(knob("sync.enabled", Kind::Bool, Tier::Basic, "同步", "同步总开关", "true"), "webdav-sync"),
     owned_by(opts(knob_d("sync.provider", Kind::Enum, Tier::Basic, "同步", "存储类型",
         "本仓只实现 WebDAV；S3 需要重写打包与列目录，尚未接入",
         "\"webdav\""), &["webdav", "s3"]), "webdav-sync"),
-    owned_by(knob_d("sync.auto", Kind::Bool, Tier::Basic, "同步", "自动定时同步",
-        "开：后台线程按「自动同步间隔」定期跑一次；关：只在点「立即同步」时传。手动同步不受影响",
+    // `sync.enabled`（同步总开关）已于 2026-12-12 从词表里删除 —— 它和
+    // `sync.auto` 串在同一条 `&&` 上（见 `auto_ready`），两个开关表达同一件事，
+    // 界面上却摆成两行、还要写「先打开上面的总开关」。老配置里那个键仍然会
+    // 被读一次，由 `migrate_legacy_auto` 并进 `sync.auto` 后再也不看。
+    //
+    // 删词表条目的副作用要清楚：`find(key)` 返回 `None` ⇒ `POST /sync/setup`
+    // 对 `sync.enabled` 直接 400「未知的同步配置项」。这正是我们要的 ——
+    // 界面已经不发这个键，老前端（浏览器缓存里的旧 ui.js）再发就会被明确拒绝，
+    // 不会静默写进一个没人读的值。
+    owned_by(knob_d("sync.auto", Kind::Bool, Tier::Basic, "同步", "自动同步",
+        "开：后台线程按下面的间隔定期跑一次；关：只在点「立即同步」时传。手动同步不受影响",
         "true"), "webdav-sync"),
     owned_by(knob_d("sync.url", Kind::Text, Tier::Basic, "同步", "WebDAV 地址",
         "留空 = 用默认地址（坚果云 dav.jianguoyun.com）；换别家网盘就填它给的地址", "\"\""), "webdav-sync"),

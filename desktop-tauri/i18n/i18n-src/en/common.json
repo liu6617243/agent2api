@@ -2660,5 +2660,7 @@
   "本次分发结果": "Distribution result",
   "本次执行结果": "Run result",
   "另有 {n} 个新技能要先收纳进中央才能分发，这次不计入。": "Another {n} new skills must be adopted into central before they can be distributed, so they are not counted here.",
-  "暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。": "Nothing to distribute right now: adopt the skills listed above into central first."
+  "暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。": "Nothing to distribute right now: adopt the skills listed above into central first.",
+  "自动同步": "Auto sync",
+  "决定「什么时候自动跑」；手动「立即同步」不受这两项影响": "Controls when syncing runs on its own. A manual \"Sync now\" ignores both settings."
 }

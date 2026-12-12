@@ -1334,50 +1334,28 @@ function WebdavSync(): React.ReactElement {
         <div className='mm-cfg-card-head'>
           <div className='mm-cfg-card-title'>{t('同步行为')}</div>
           <span className='mm-cfg-card-note'>
-            {t('决定「什么时候自动跑」；手动「立即同步」不受这三项影响')}
+            {t('决定「什么时候自动跑」；手动「立即同步」不受这两项影响')}
           </span>
         </div>
 
         <div className='mm-sync-grid mm-sync-behave'>
-          <span>{t('同步总开关')}</span>
+          <span>{t('自动同步')}</span>
           <div className='mm-sync-cell'>
             <Switch
-              aria-label={t('同步总开关')}
-              checked={data.enabled}
-              disabled={busy === 'enabled'}
-              onCheckedChange={next => {
-                // 只在真的变了时发请求：Base UI 的开关在点按时总会回调，
-                // 同值提交会让 `act()` 白跑一轮 reload（页面闪一下）。
-                if (next === data.enabled) return
-                void act('enabled', () => m.saveSyncSetup({ 'sync.enabled': next }))
-              }}
-            />
-            <span className='mm-muted'>
-              {data.enabled
-                ? t('定时同步按下面的节奏触发')
-                : t('定时同步已停；手动「立即同步」仍然会跑')}
-            </span>
-          </div>
-
-          <span>{t('自动定时同步')}</span>
-          <div className='mm-sync-cell'>
-            <Switch
-              aria-label={t('自动定时同步')}
+              aria-label={t('自动同步')}
               checked={data.auto}
-              /* 总开关关着时它没有意义（后端 `auto_ready()` 要求两者都为真），
-                 但值仍然照实显示 —— 关掉总开关不该顺手把用户的自动同步偏好抹掉。 */
-              disabled={!data.enabled || busy === 'auto'}
+              /* 原来这里还受「同步总开关」管。那个开关删了（2026-12-12）：
+                 它和 `sync.auto` 在后端是同一条 `&&` 的两个操作数，表达的是
+                 同一件事，界面上却摆成两行、还要写「先打开上面的总开关」解释
+                 联动 —— 用户第一反应是「下面这个是不是坏了」。现在只剩一行。 */
+              disabled={busy === 'auto'}
               onCheckedChange={next => {
                 if (next === data.auto) return
                 void act('auto', () => m.saveSyncSetup({ 'sync.auto': next }))
               }}
             />
-            <span className={data.enabled && data.auto ? 'mm-sync-on' : 'mm-muted'}>
-              {!data.enabled
-                ? t('先打开上面的总开关')
-                : data.auto
-                  ? intervalText(data.intervalMin)
-                  : t('只剩手动同步')}
+            <span className={data.auto ? 'mm-sync-on' : 'mm-muted'}>
+              {data.auto ? intervalText(data.intervalMin) : t('只剩手动同步')}
             </span>
           </div>
 

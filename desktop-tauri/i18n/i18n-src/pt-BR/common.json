@@ -2650,5 +2650,7 @@
   "本次分发结果": "Resultado da distribuição",
   "本次执行结果": "Resultado da execução",
   "另有 {n} 个新技能要先收纳进中央才能分发，这次不计入。": "Outras {n} skills novas precisam ser adotadas no central antes de poderem ser distribuídas, por isso não entram nesta contagem.",
-  "暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。": "Nada para distribuir agora: primeiro adote as skills listadas acima no central."
+  "暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。": "Nada para distribuir agora: primeiro adote as skills listadas acima no central.",
+  "自动同步": "Sincronização automática",
+  "决定「什么时候自动跑」；手动「立即同步」不受这两项影响": "Define quando a sincronização roda sozinha. O \"Sincronizar agora\" manual ignora os dois itens."
 }

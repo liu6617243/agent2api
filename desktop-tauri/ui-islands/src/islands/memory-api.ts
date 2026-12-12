@@ -692,6 +692,11 @@ export type SyncStatus = {
    * 那个词会被当成真实的机器名写进配置、再传到别的设备的列表里）。
    */
   hostName?: string
+  /**
+   * 「自动同步开着吗」。2026-12-12 之后它恒等于 `auto` —— 「同步总开关」删了，
+   * 后端只剩 `sync.auto` 一条判据，但字段名没改（同步页的「未启用」徽标读它，
+   * 改一次要连带动徽标与测试）。新代码判自动同步请直接读 `auto`。
+   */
   enabled: boolean
   auto: boolean
   intervalMin: number
