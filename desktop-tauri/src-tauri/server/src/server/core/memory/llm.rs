@@ -34,10 +34,11 @@
 //! 「不发」不是「不想」，而是「让它随便想」。真机 `summarize` 一半调用正文为 0、
 //! `completion_tokens` 打满 `max_tokens`，就是这个形状。
 //!
-//! 所以现在反过来：**每个任务都显式发一档**，见 [`effort_for`] —— 机械任务
-//! （打标签 / 写摘要 / 抽条目…）发 `minimal`，判断类（`distill` / `profile`）发
-//! `low`。本机实测同一 prompt：不发 → reasoning 723 / 20 条时正文 0；发 `minimal`
-//! → reasoning 17 / 20 条正文一条不少。网关会优先采用客户端这份档位
+//! 所以现在反过来：**每个任务都显式发一档**，见 [`effort_for`] —— 一律发 `low`
+//! （2026-12-12 从 `minimal` 退回：`minimal` 并非所有上游都认，exosai 直接 400，
+//! 详见 `effort_for` 的说明）。本机实测同一 prompt：不发 → reasoning 723 / 20 条
+//! 时正文 0；发 `minimal` → reasoning 17 / 20 条正文一条不少；`low` 同样出齐。
+//! 网关会优先采用客户端这份档位
 //! （`upstream::payload` 的 `read_client_level` → `apply_reasoning`）。
 //!
 //! 模型那一层（`light` / `heavy` 档位池）已在 2026-11-25 拆掉，见上面「模型
@@ -128,6 +129,11 @@ impl Request {
         //   不发 effort + 7424  → reasoning 仍吃 700+，靠加预算硬扛
         //   发 minimal + 2000   → reasoning 仅 0~30、正文 20 条一条不少
         //
+        // ⚠ 上表是 2026-11-25 的历史实测，档位现为 `low`（`minimal` 有上游不认，
+        // 见 [`effort_for`]）。`low` 的 reasoning 比 0~30 略高但仍在百级以内
+        // （台账 `llm_call` 实测多在 200~900），`CONTENT_HEADROOM` 的 400 余量
+        // 足够吸收，不必因换档而调大预算。
+        //
         // 所以「给思考留预算」是治标：模型会一路把预算吃满（2000 吃满、5600 也吃
         // 满、正文照样空）。真正的旋钮是 `reasoning_effort`。预算只需覆盖正文 +
         // 一个小垫底（JSON 骨架、字段名转义、偶发的少量思考）。
@@ -165,25 +171,44 @@ impl Request {
 /// `upstream::payload` 会优先用客户端这份（见 `read_client_level` → `apply_reasoning`
 /// 的 `injected.or_else(outbound_reasoning_of(..))`）。
 ///
-/// 所以现在反过来：**每个任务都发**，只是分档 ——
-///   · 机械任务（打标签 / 写摘要 / 抽条目 / 失效判定 / 合并 / 分类 / 画像数据整理）
-///     用 `minimal`：输入已给全、输出是短 JSON，不需要推理，实测正文一字不差还更快；
-///   · 判断类任务（`distill` 蒸馏取舍、`profile` 跨条目归纳）用 `low`：实测
-///     `minimal` 也照样出合法 JSON（distill 150 条素材 → 5 条结论），`low` 再稳一档，
-///     给「压成几条、哪些该 reinforce」这类取舍留一点点思考，但不至于像默认档那样
-///     把预算全吃掉。
+/// 所以现在反过来：**每个任务都发**，且统一发 `low` ——
+///   · 机械任务（打标签 / 写摘要 / 抽条目 / 失效判定 / 合并 / 分类 / 画像数据整理）：
+///     输入已给全、输出是短 JSON，不需要推理，实测正文一字不差；
+///   · 判断类任务（`distill` 蒸馏取舍、`profile` 跨条目归纳）也给 `low`：实测
+///     `minimal` 与 `low` 都出合法 JSON（distill 150 条素材 → 5 条结论），`low`
+///     已足够稳，还不至于像默认档那样把预算全吃掉。
+///
+/// ── 机械任务为什么从 `minimal` 退回 `low`（2026-12-12）──────────
+/// **`minimal` 不是所有上游都认的档位**。`low` 才是覆盖面最广的安全下限：
+///   · exosai（`custom-05dcc81d13ad`）直接 400 —
+///     `This model does not support thinking level "minimal".`
+///     `Choose Auto or a supported level: low, medium, high, xhigh, max.`
+///     文案把它的全部档位列了出来，`minimal` **不在其中**；
+///   · 实测（`agent2api.db` 的 `requests.attempt_details`）近 69 次记忆请求里，
+///     400 全部来自这一家，共 6 次，跳转链都是
+///     `exosai(minimal)=400 → minimax/qwenwork=200` —— 最终都成功，但白多一跳、
+///     多烧一次额度，且界面上留下一条看得见的失败；
+///   · 对照：`workbuddy-intl` 收 `low`、`raccoon` 收 `high` 都 200，说明「这家收
+///     什么」是上游自己声明的，网关里**没有**任何一张档位能力表可以查
+///     （`modelRules` 的 281 条映射无一条绑 reasoning）。
+///
+/// 代价与取舍：`low` 比 `minimal` 多花一点思考 token。台账 `llm_call` 显示
+/// `minimal` 时代 `reasoning` 常在 0~30（少数家 400 后换家会跳到数百），换成 `low`
+/// 后预计略增；而**省下来的是一整次 400 + 换家往返**，对机械任务（输出是短 JSON、
+/// 单次 prompt 约 9.5k token）得不偿失的是重发那一份 prompt，不是多想的几十 token。
+/// 真正的根治是「按家能力表 + 不支持时降级」，那需要每个上游声明档位，
+/// 现在没有；在拿到那份数据之前，`low` 是唯一对所有家都成立的值。
 ///
 /// 为什么不用 `off`/`none`：网关对这两档**不向上游注入任何字段**（
 /// `model_rules::is_thinking_off`，Qoder 关思考会让 Qwen 异常、CatPaw 没这档），
-/// 等于退回「不发 = 默认狂想」。`minimal` 才是真正意义上「尽量少想」的下限。
-pub fn effort_for(task: &str) -> &'static str {
-    match task {
-        // 判断类：需要一点点取舍，给低档而非最小档。
-        "distill" | "profile" | "consolidate" | "supersede" => "low",
-        // 其余（extract / summarize / tag / classify / dedup / insight / …）都是
-        // 结构化抽取，最小思考足够，且实测正文更完整、更快。
-        _ => "minimal",
-    }
+/// 等于退回「不发 = 默认狂想」。`low` 才是真正意义上「想得最少且发得出去」的下限。
+///
+/// ── 为什么现在是「所有任务同一个值」而不是分档 ──────────────────
+/// 分档的收益是「判断类多留一点思考」，但两档都落到 `low` 之后这个区分已无意义。
+/// 保留 `task` 形参是该函数的公开契约（调用方按任务名传，将来若真出现「某任务
+/// 该给 medium」的实测依据，改这里的 match 即可），**不要**因为没有区分就删参数。
+pub fn effort_for(_task: &str) -> &'static str {
+    "low"
 }
 
 /// 每个任务默认要多少输出 token。
@@ -572,7 +597,8 @@ fn complete_once(request: &Request) -> Result<Reply, LlmError> {
         // 见 [`effort_for`]：不发时模型默认按最高档狂想，`max_tokens` 被吃满、
         // 正文为空。本机实测同一 prompt：不发 → reasoning 723、正文 191；
         // 发 minimal → reasoning 17、正文 188；20 条 + 2000 时更极端（不发=正文 0、
-        // 发 minimal=20 条全齐）。网关会优先采用客户端这份档位
+        // 发 minimal=20 条全齐）。现发 `low`（`minimal` 有上游不认，见 `effort_for`）。
+        // 网关会优先采用客户端这份档位
         // （`read_client_level` → `apply_reasoning` 的 `injected.or_else(...)`）。
         "reasoning_effort": effort_for(&request.task),
     });
@@ -580,8 +606,8 @@ fn complete_once(request: &Request) -> Result<Reply, LlmError> {
     // 整个删掉，以为「不发 = 不想」；真机证明恰好相反 —— 不发 = 按上游默认最高档想。
     // `deepseek-v4.1-flash` 别名背后几十个上游的 mapping 绑定的 reasoning 全是
     // `null`，网关不注入，模型就用默认（很高）的档位，于是把共享预算烧光。
-    // 把档位显式压到 `minimal`/`low` 才是从源头解决，[`for_items`] 的预算因此
-    // 也不需要再为「默认狂想」预留一大块。
+    // 把档位显式压到最低的**通用**档（`low`）才是从源头解决，[`for_items`] 的预算
+    // 因此也不需要再为「默认狂想」预留一大块。
 
     let timeout = config::number("models.timeout").max(5.0) as u64;
     let url = format!("{}/v1/chat/completions", gateway_base());
@@ -972,11 +998,21 @@ mod tests {
             let effort = effort_for(task);
             assert!(!effort.is_empty(), "任务 {task} 没有思考档位：会退回默认狂想");
         }
-        // 机械任务用 minimal（实测正文更全更快），判断类用 low（留一点取舍）。
-        assert_eq!(effort_for("summarize"), "minimal");
-        assert_eq!(effort_for("tag"), "minimal");
+        // 全部任务统一 `low`：`minimal` 不是所有上游都认（exosai 直接 400，
+        // 它的合法档位是 low/medium/high/xhigh/max），见 `effort_for` 的说明。
+        // 这条断言锁住「谁都别再往 minimal 上改回去」。
+        assert_eq!(effort_for("summarize"), "low");
+        assert_eq!(effort_for("tag"), "low");
+        assert_eq!(effort_for("extract"), "low");
         assert_eq!(effort_for("distill"), "low");
         assert_eq!(effort_for("profile"), "low");
+        // 断言的是**没有任何任务**发 `minimal`：那是有上游会 400 的档位。
+        for task in [
+            "extract", "summarize", "tag", "classify", "distill", "profile", "consolidate",
+            "supersede", "dedup", "insight",
+        ] {
+            assert_ne!(effort_for(task), "minimal", "任务 {task} 又发回了 minimal：exosai 这类上游会 400");
+        }
     }
 
     /// 截断后重试：翻倍，但不越过上限，也不在已经触顶时无意义地重跑。

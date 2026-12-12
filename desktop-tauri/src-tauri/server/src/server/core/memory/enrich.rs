@@ -706,7 +706,8 @@ fn tag_chunk(
 /// 真机 `request_raw` 的铁证：一次 20 条素材 → `max_tokens=2000` 全被
 /// `reasoning_tokens` 吃光（`finish_reason=length`，正文 0 字）。根因是没发
 /// `reasoning_effort`，模型默认狂想 —— 已由 `llm::effort_for` 从源头压到
-/// `minimal`（见该函数说明，实测思考从 2000 降到 0~30）。切块是第二道保险：
+/// `low`（见该函数说明；`minimal` 时代实测思考从 2000 降到 0~30，现用所有上游
+/// 都认的 `low`）。切块是第二道保险：
 /// 单块素材少、即便偶发多想也不会把预算吃光；且**一块失败不连累整批** ——
 /// 原来的实现是「20 条一次调用，截断即全部丢弃」，切块后最坏只丢一块。
 ///
@@ -827,7 +828,7 @@ fn summarize_chunk(
     );
     // 每条摘要是 `{"id":"mem_xxx","summary":"不超过 40 字"}`。40 个汉字约
     // 60-80 token，加 id 与骨架取 100；`for_items` 再加固定余量，思考已由
-    // `effort_for` 压到 minimal，不再另加思考预留。
+    // `effort_for` 压到 `low`，不再另加思考预留。
     let reply = match llm::complete(Request::new("summarize", SYSTEM_EXTRACT, ask).for_items(targets.len(), 100)) {
         Ok(reply) => reply,
         Err(error) => {

@@ -1669,7 +1669,8 @@ fn extract(project: Option<&str>, manual: bool) -> Outcome {
     // 固定 2400 的失败形态和 summarize 一模一样：真机 `llm_call` 里 extract
     // 失败 26 次、completion 打满 1200/2400 上限、正文被思考挤空
     // （`finish_reason=length`）。根因是没发 `reasoning_effort`，模型默认狂想
-    // 吃满共享预算 —— 已由 `llm::effort_for` 从源头压到 `minimal`（见该函数说明）。
+    // 吃满共享预算 —— 已由 `llm::effort_for` 从源头压到 `low`（见该函数说明；
+    // 2026-12-12 从 `minimal` 退回，那档有上游不认会 400）。
     // 这里 `for_items(batch, 120)` 只按「每条素材 120 token 正文 + 固定余量」估，
     // 真被截断时 `complete` 还会自己翻倍重试一次，所以不必再包一层重试。
     let reply = match super::llm::complete(

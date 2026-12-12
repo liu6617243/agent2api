@@ -554,9 +554,9 @@ static SCHEMA: &[Knob] = &[
     // 返回空 `content` + `finish_reason=length`，整批丢弃。台账：`summarize`
     // 78 次失败烧 707k token、`tag` 25 次失败烧 134k token。
     //
-    // 现在档位由代码对每个任务固定发（`llm::effort_for`：机械任务 minimal、
-    // 判断类 low），这个键没有读取点，已删除 —— 用户不该有机会把「更认真」
-    // 调成「一次都不成功」。
+    // 现在档位由代码对每个任务固定发（`llm::effort_for`：一律 `low`，
+    // 2026-12-12 从 `minimal` 退回 —— 那档有上游不认，会 400），这个键没有
+    // 读取点，已删除 —— 用户不该有机会把「更认真」调成「一次都不成功」。
     // 各任务输出 token 上限。没列到的任务走 `llm::max_tokens_for` 里的默认表。
     //
     // 为什么这必须是一个可见的旋钮：`distill` / `profile` 一次要产出 3-8 条带证据
