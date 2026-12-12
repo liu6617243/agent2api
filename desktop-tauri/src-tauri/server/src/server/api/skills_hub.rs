@@ -241,8 +241,18 @@ pub async fn delete_custom_dir(State(_state): State<ServerState>, body: Bytes) -
 
 // ─── 同步写 ──────────────────────────────────────────────────
 
-pub async fn post_sync(State(_state): State<ServerState>) -> Response {
-    ok_json(skills_hub::sync_now())
+/// 执行一次同步。
+///
+/// `?scope=adopt` 只做收纳（收进中央 + 原位转挂载），`?scope=publish` 只做分发
+/// （把中央已有的铺到缺它的工具），缺省 / `all` 两者都做（与改动前同行为）。
+/// 分 scope 是因为界面上「收纳」与「分发到工具」本来就是分开的两节 ——
+/// 只给一颗按钮跑全量，等于「分开显示却不能分开执行」（2026-12-12 报障）。
+pub async fn post_sync(
+    State(_state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let scope = skills_hub::Scope::parse(params.get("scope").map(String::as_str).unwrap_or(""));
+    ok_json(skills_hub::sync_now(scope))
 }
 
 pub async fn post_resolve(State(_state): State<ServerState>, body: Bytes) -> Response {

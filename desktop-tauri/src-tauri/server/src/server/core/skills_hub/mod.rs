@@ -44,7 +44,7 @@ mod tools;
 
 use serde_json::{json, Value};
 
-pub use plan::{normalize_name, plan as sync_plan, pending_hub_extra};
+pub use plan::{normalize_name, plan as sync_plan, pending_hub_extra, Scope};
 pub use schedule::spawn as spawn_daily_check;
 pub use schedule::spawn_dispatch as spawn_auto_dispatch;
 /// 技能真身目录（`WebDAV 同步`页的技能仓库通道要它）。
@@ -745,9 +745,12 @@ pub fn preview() -> Value {
 }
 
 /// 执行一次同步（重新规划后重放）。
-pub fn sync_now() -> Value {
+///
+/// `scope` 决定做「收纳」「分发」还是两者都做 —— 见 `plan::Scope` 的说明。
+/// 自动分发线程（`schedule`）与旧的无参入口一律传 `Scope::All`，与改动前同行为。
+pub fn sync_now(scope: plan::Scope) -> Value {
     let config = tools::load_config();
-    let out = plan::execute(&config);
+    let out = plan::execute(&config, scope);
     // 同步会建/摘链接、搬真身，磁盘已经变了 —— 缓存必须立刻失效，
     // 否则紧接着的列表请求会拿旧指纹比对（同一次请求内 mtime 精度不够）。
     invalidate();

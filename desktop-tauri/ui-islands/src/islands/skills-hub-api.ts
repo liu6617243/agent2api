@@ -249,6 +249,8 @@ export type SyncResult = {
   manifestDiff: string[]
   reportFile: string
   mode: string
+  /** 本次执行的范围：`adopt` 只收纳 / `publish` 只分发 / `all` 两者都做 */
+  scope?: 'adopt' | 'publish' | 'all'
 }
 
 /* ─── 报告（`store::list_reports` / `store::read_report`）───── */
@@ -415,8 +417,17 @@ export function loadPreview(): Promise<Plan> {
   return once(`${BASE}/preview`, () => api('GET', `${BASE}/preview`))
 }
 
-export function runSync(): Promise<SyncResult> {
-  return api('POST', `${BASE}/sync`, {})
+/**
+ * 执行同步。
+ *
+ * `scope` 决定做哪一半 —— 与界面上「收纳」「分发到工具」两节对应：
+ *   - `adopt`  ：只做收纳（收进中央 + 原位转挂载）
+ *   - `publish`：只做分发（把中央已有的铺到缺它的工具）
+ *   - `all`    ：两者都做（缺省，旧行为）
+ */
+export function runSync(scope: 'adopt' | 'publish' | 'all' = 'all'): Promise<SyncResult> {
+  const query = scope === 'all' ? '' : `?scope=${scope}`
+  return api('POST', `${BASE}/sync${query}`, {})
 }
 
 export function resolveConflict(id: string, choice: string): Promise<{ resolved: boolean; message: string }> {

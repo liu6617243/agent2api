@@ -32,35 +32,54 @@ type SyncRow = {
   detail: string
   kind: string
   conflictId: string
+  /** 原始技能名（不含 `@ 工具` 后缀）。判断「中央有没有」要用它，不能用展示名。 */
+  rawSkill: string
 }
 
 function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
   const preview = useLoad(() => s.loadPreview(), [], { refreshOnEnter: true })
   const reports = useLoad(() => s.loadReports(12), [])
-  const [running, setRunning] = React.useState(false)
+  const [running, setRunning] = React.useState<'' | 'adopt' | 'publish'>('')
   const [result, setResult] = React.useState<s.SyncResult | null>(null)
   const [reportFile, setReportFile] = React.useState('')
   const [reportBody, setReportBody] = React.useState('')
   const [reportError, setReportError] = React.useState('')
 
-  const run = async () => {
-    // 执行前必须先说清影响面。AgentHub 用 confirm 列出「收进中央 N 个 ·
-    // 挂载变更 M 处 · K 条冲突进入人工裁决」并声明「所有覆盖/删除先进入
-    // 回收站，可还原」—— 收纳会动几十个目录，用户不该在完全不知情的
-    // 情况下点一下就交出磁盘。
+  // 收纳与分发是**两个方向**，必须能分开执行（2026-12-12 用户原话：「分开显示
+  // 有啥意义啊？分开就是为了让我可以选择是只做收纳还是只做分发」）。原先一颗
+  // 按钮 `runSync()` 跑全量 —— 想只收 1 个进中央，顺带把 110 个技能全铺到各工具
+  // 目录，这不是用户点的。现在两颗按钮各带一个 scope，`?scope=` 传给后端过滤。
+  const run = async (scope: 'adopt' | 'publish') => {
+    // 执行前按方向说清影响面。收纳会动几十个目录；分发会一次性创建上百条挂载，
+    // 更要说清「这次不做收纳」。两种都声明「覆盖/删除先进回收站，可还原」。
+    //
+    // ⚠️ 孤儿目录**不单列**：它本来就算在 `counts.import` 里（同一批 import 动作，
+    // 界面上「收进中央 1」与「待确认的孤儿目录 1」常是同一个技能）。两边都报
+    // 会让用户以为要做 2 件事。
     const planCounts = preview.data?.counts ?? {}
-    const confirmed = await confirmDialog(
-      t('确认执行收纳吗？\n收进中央 {i} 个 · 挂载变更 {m} 处 · {c} 条冲突进入人工裁决。\n所有覆盖/删除先进入回收站，可还原。', {
-        i: planCounts.import ?? 0,
-        m: (planCounts.replace ?? 0) + (planCounts.publish ?? 0),
-        c: planCounts.conflict ?? 0,
-      }),
-      { title: t('确认执行收纳'), confirmText: t('确认执行') },
-    )
+    const confirmed = scope === 'adopt'
+      ? await confirmDialog(
+          t('只执行收纳吗？\n收进中央 {i} 个 · 改为共用 {r} 处 · {c} 条冲突进入人工裁决。\n分发到工具的 {p} 处这次不做。\n所有覆盖/删除先进入回收站，可还原。', {
+            i: planCounts.import ?? 0,
+            r: planCounts.replace ?? 0,
+            c: planCounts.conflict ?? 0,
+            p: planCounts.publish ?? 0,
+          }),
+          { title: t('确认执行收纳'), confirmText: t('确认收纳') },
+        )
+      : await confirmDialog(
+          t('只执行分发到工具吗？\n会把中央已有的技能铺到 {p} 处缺它的工具目录，创建对应挂载。\n收纳方向的 {i} 个动作这次不做。\n所有覆盖/删除先进入回收站，可还原。', {
+            // 用「实际能分发的条数」而不是计划里的全部 publish：后者含还没收进
+            // 中央的新技能，后端会跳过它们，报大数字会让用户以为漏做了。
+            p: publishRows.length,
+            i: planCounts.import ?? 0,
+          }),
+          { title: t('确认执行分发'), confirmText: t('确认分发') },
+        )
     if (!confirmed) return
-    setRunning(true)
+    setRunning(scope)
     try {
-      const outcome = await s.runSync()
+      const outcome = await s.runSync(scope)
       setResult(outcome)
       const summary = outcome.summary
       toast(
@@ -78,7 +97,7 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
     } catch (error) {
       toast(t('收纳失败：{error}', { error: String(error instanceof Error ? error.message : error) }), 'err')
     } finally {
-      setRunning(false)
+      setRunning('')
     }
   }
 
@@ -131,6 +150,7 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
         detail: action.note,
         kind,
         conflictId: '',
+        rawSkill: action.skill,
       })
     }
     for (const conflict of plan?.conflicts ?? []) {
@@ -140,6 +160,7 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
         detail: conflict.detail,
         kind: 'conflict',
         conflictId: conflict.id,
+        rawSkill: conflict.skill || '',
       })
     }
     return list
@@ -155,7 +176,24 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
   //
   // 2026-12-12 用户原话：「收纳界面又将收纳与分发到工具混合在一起，很混乱」。
   const adoptRows = React.useMemo(() => rows.filter(row => row.kind !== 'publish'), [rows])
-  const publishRows = React.useMemo(() => rows.filter(row => row.kind === 'publish'), [rows])
+
+  // 本轮要收进中央的技能名（`import` 行的 rawSkill）。
+  //
+  // 这些技能此刻**中央还没有**，所以「只分发」时不该把它们列进分发清单 ——
+  // 后端 `Scope::Publish` 会把它们过滤掉（硬挂只会报「中央真身不存在」）。
+  // 列表若不跟着过滤，用户会看到 110 行、点下去只成了 109 个，以为漏了。
+  const importing = React.useMemo(
+    () => new Set(rows.filter(row => row.kind === 'import').map(row => row.rawSkill)),
+    [rows],
+  )
+  const publishRows = React.useMemo(
+    () => rows.filter(row => row.kind === 'publish' && !importing.has(row.rawSkill)),
+    [rows, importing],
+  )
+  // 计划里全部 publish 条数（含等收纳后才能分发的那些），用于「还有 N 个要先收纳」
+  // 的提示；实际能分发的是 publishRows.length。
+  const publishPlanned = (plan?.counts.publish ?? 0)
+  const publishDeferred = Math.max(0, publishPlanned - publishRows.length)
   const modeText = plan?.mode === 'copy' ? t('复制模式') : t('Junction 共用模式')
 
   return (
@@ -193,14 +231,14 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
 
         <Section
           title={t('这次收纳会做什么')}
-          hint={t('（{mode}）确认执行前不会改任何文件。', { mode: modeText })}
+          hint={t('（{mode}）确认收纳前不会改任何文件。', { mode: modeText })}
           action={
             <span className='sk-row-actions'>
-              <Button type='button' size='sm' variant='ghost' disabled={running} onClick={preview.reload}>
+              <Button type='button' size='sm' variant='ghost' disabled={running !== ''} onClick={preview.reload}>
                 {t('重新扫描')}
               </Button>
-              <Button type='button' size='sm' variant='default' disabled={running} onClick={() => void run()}>
-                {running ? t('收纳中…') : t('确认执行')}
+              <Button type='button' size='sm' variant='default' disabled={running !== ''} onClick={() => void run('adopt')}>
+                {running === 'adopt' ? t('收纳中…') : t('确认收纳')}
               </Button>
             </span>
           }
@@ -229,7 +267,7 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
         {plan && plan.orphans.length > 0 ? (
           <Section
             title={t('待确认的孤儿目录（{n}）', { n: num(plan.orphans.length) })}
-            hint={t('待收纳的陌生目录；程序只标记、不会删除它们。点一次「确认执行」就会被收进中央库并在原位转为挂载。')}
+            hint={t('待收纳的陌生目录；程序只标记、不会删除它们。点「确认收纳」会被收进中央库并在原位转为挂载。')}
           >
             <div className='sk-table'>
               <div className='sk-table-head'>
@@ -248,23 +286,47 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
           </Section>
         ) : null}
 
-        {/* ── 分发到工具：另一个方向，单独成节 ──
+        {/* ── 分发到工具：另一个方向，单独成节、单独一颗按钮 ──
             不折进上面那张表（会淹没收纳行），也不默认收起（收起就等于把
-            「确认执行会创建上百条挂载」这件事藏起来）。标题写「同时会…」，
-            是因为执行入口仍只有上面那一颗按钮 —— 说清楚它一并执行，比给两个
-            按钮让人猜哪个是哪个更诚实。 */}
-        {publishRows.length > 0 ? (
+            「分发会创建上百条挂载」这件事藏起来）。它与收纳是**两个独立的
+            执行入口**：想只收纳就点上面的「确认收纳」，想只分发就点这里的
+            「确认分发」，各自只动自己方向的动作（后端用 `?scope=` 过滤）。 */}
+        {publishRows.length > 0 || publishDeferred > 0 ? (
           <Section
-            title={t('同时会分发到工具')}
-            hint={t('中央仓库已有、这些工具目录里还没有的技能；上面点「确认执行」会按（{mode}）一并铺到各工具目录。', { mode: modeText })}
+            title={t('分发到工具')}
+            hint={
+              <>
+                {t('中央仓库已有、这些工具目录里还没有的技能；点「确认分发」会按（{mode}）铺到各工具目录，不与收纳混合执行。', { mode: modeText })}
+                {publishDeferred > 0
+                  ? ` ${t('另有 {n} 个新技能要先收纳进中央才能分发，这次不计入。', { n: num(publishDeferred) })}`
+                  : null}
+              </>
+            }
+            action={
+              publishRows.length > 0 ? (
+                <span className='sk-row-actions'>
+                  <Button type='button' size='sm' variant='default' disabled={running !== ''} onClick={() => void run('publish')}>
+                    {running === 'publish' ? t('分发中…') : t('确认分发')}
+                  </Button>
+                </span>
+              ) : null
+            }
           >
-            <SyncTable rows={publishRows} onGo={onGo} />
+            {publishRows.length > 0 ? (
+              <SyncTable rows={publishRows} onGo={onGo} />
+            ) : (
+              // 只剩「等收纳后才能分发」的技能：没有可点的动作，说明白就行，
+              // 不要给一颗点了什么都不会发生的按钮。
+              <Empty>{t('暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。')}</Empty>
+            )}
           </Section>
         ) : null}
 
         {result ? (
           <Section
-            title={t('本次收纳结果')}
+            title={result.scope === 'publish'
+              ? t('本次分发结果')
+              : result.scope === 'adopt' ? t('本次收纳结果') : t('本次执行结果')}
             hint={resolvedReportHint(result)}
             action={
               result.reportFile ? (

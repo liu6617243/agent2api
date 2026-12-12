@@ -319,7 +319,7 @@ fn auto_dispatch_tick(config: &Value, now: i64) -> Option<Value> {
             "conflicts": 0,
         }));
     }
-    let dispatched = super::sync_now();
+    let dispatched = super::sync_now(super::plan::Scope::All);
     crate::server::access::kv_put(PENDING_KEY, "");
     // 这一批已经办掉了 → 上次留的「困境记录」必须清掉。否则下一批如果恰好
     // 签名撞上（同名同数的一批反复出现），会莫名其妙被旧冷却挡住。

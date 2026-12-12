@@ -1033,8 +1033,66 @@ fn mount_mode(config: &Value) -> String {
 
 // ─── 执行 ────────────────────────────────────────────────────
 
-/// 执行同步：**重新规划**后逐条重放（不信任调用方传回的预览）。
-pub fn execute(config: &Value) -> Value {
+/// 同步执行范围。
+///
+/// ── 为什么要分范围（2026-12-12 报障）──────────────────────────
+/// 「收纳」与「分发到工具」是**两个方向**，界面上本来就是分开列的两节。
+/// 用户原话：「分开显示有啥意义啊？分开就是为了让我可以选择是只做收纳
+/// 还是只做分发」。原先只有一颗「确认执行」跑全量 —— 想只收那 1 个进中央，
+/// 结果顺手把 110 个技能全铺到了各个工具目录，这不是他点的。
+///
+/// 所以执行入口跟着分成两颗按钮，各带一个 scope：
+///   - `adopt`   ：只做「收进中央 + 原位转挂载」（import + mount@replace_real）
+///   - `publish` ：只做「分发到工具」（mount@!replace_real，中央已有→铺到缺它的工具）
+///   - `all`     ：两者都做（自动分发线程与旧入口沿用，保持原行为）
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Adopt,
+    Publish,
+}
+
+impl Scope {
+    /// 从查询参数解析。未知值一律退回 `All`（与改动前同行为，宁可多做不静默少做）。
+    pub fn parse(text: &str) -> Scope {
+        match text {
+            "adopt" => Scope::Adopt,
+            "publish" => Scope::Publish,
+            _ => Scope::All,
+        }
+    }
+
+    /// 这条动作是否属于本范围。
+    ///
+    /// `skip` / `error` 属于「体检」而非「动作」，只在 `All` 与 `Adopt` 里带着
+    /// （收纳方向才关心「中央真身丢了」这类异常）；纯 `publish` 时它们没有意义，
+    /// 不带，免得把收纳侧的红字混进分发结果。
+    ///
+    /// ── 为什么 `Publish` 还要判「中央真身在不在」──────────────
+    /// B 段会为**本轮新收纳**的技能也生成 `publish`（铺到别的工具）。那条动作
+    /// 依赖 A 段的 `import` 先跑 —— 全量执行时队列顺序保证了这一点，但「只分发」
+    /// 把 `import` 滤掉了，此时中央还没有这个真身，硬挂只会报「中央真身不存在」
+    /// 的假冲突。所以纯分发时只放行**中央已有**的那些；新技能等用户先点
+    /// 「确认收纳」，重新扫描后再分发。
+    fn accepts(self, action: &Action) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Adopt => match action.kind {
+                "mount" => action.replace_real,
+                "import" | "skip" | "error" => true,
+                _ => true,
+            },
+            Scope::Publish => {
+                matches!(action.kind, "mount")
+                    && !action.replace_real
+                    && store::skills_dir().join(&action.skill).is_dir()
+            }
+        }
+    }
+}
+
+/// 执行同步：**重新规划**后按 `scope` 过滤，再逐条重放（不信任调用方传回的预览）。
+pub fn execute(config: &Value, scope: Scope) -> Value {
     let planned = plan_actions(config);
     let mode = mount_mode(config);
     let trash_days = config.get("trashDays").and_then(Value::as_i64).unwrap_or(7);
@@ -1048,7 +1106,11 @@ pub fn execute(config: &Value) -> Value {
     let mut conflicts: Vec<Value> = planned.conflicts.clone();
     let mut diff: Vec<String> = Vec::new();
 
-    let mut queue: VecDeque<Action> = planned.actions.into_iter().collect();
+    let mut queue: VecDeque<Action> = planned
+        .actions
+        .into_iter()
+        .filter(|action| scope.accepts(action))
+        .collect();
     while let Some(action) = queue.pop_front() {
         match action.kind {
             "import" => import_action(&action, &mut summary, &mut imports, &mut conflicts, &mut diff),
@@ -1096,7 +1158,7 @@ pub fn execute(config: &Value) -> Value {
         let _ = store::save_manifest(&manifest);
     }
 
-    let report = render_report(&summary, &imports, &merges, &mounts, &conflicts, &diff);
+    let report = render_report(&summary, &imports, &merges, &mounts, &conflicts, &diff, scope);
     let report_file = store::write_report(&report).unwrap_or_default();
 
     json!({
@@ -1108,6 +1170,12 @@ pub fn execute(config: &Value) -> Value {
         "manifestDiff": diff,
         "reportFile": report_file,
         "mode": mode,
+        // 报告标题与「本次结果」都靠它区分「这次做的是哪一半」。
+        "scope": match scope {
+            Scope::All => "all",
+            Scope::Adopt => "adopt",
+            Scope::Publish => "publish",
+        },
     })
 }
 
@@ -1908,10 +1976,17 @@ fn render_report(
     mounts: &[Value],
     conflicts: &[Value],
     diff: &[String],
+    scope: Scope,
 ) -> String {
     let num = |key: &str| summary.get(key).and_then(Value::as_i64).unwrap_or(0);
     let mut out = String::new();
-    out.push_str("# 技能仓库 · 收纳报告\n\n");
+    // 标题跟着 scope 走：只分发时写「收纳报告」会让回看的人以为动过中央库。
+    let title = match scope {
+        Scope::All => "技能仓库 · 收纳报告",
+        Scope::Adopt => "技能仓库 · 收纳报告（只收纳）",
+        Scope::Publish => "技能仓库 · 分发报告（只分发）",
+    };
+    out.push_str(&format!("# {title}\n\n"));
     out.push_str(&format!("- 时间：{}\n", store::now_iso()));
     out.push_str(&format!("- 中央仓库：{}\n", store::hub_dir().display()));
     out.push_str(&format!(
