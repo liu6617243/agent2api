@@ -61,7 +61,7 @@ pub fn is_link(path: &Path) -> bool {
         Ok(value) => value,
         Err(_) => return false,
     };
-    is_link_like(&meta)
+    is_link_meta(&meta)
 }
 
 /// 元数据是否是链接类目录项（符号链接 / Windows 重解析点）。

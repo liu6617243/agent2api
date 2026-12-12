@@ -735,6 +735,8 @@ fn plan_actions(config: &Value) -> Planned {
                             && item.get("enabled").and_then(Value::as_bool).unwrap_or(true)
                     });
                     if recorded_copy {
+                        // `tool` 要 move 进结构体，note 先备好（同上方 skip 分支）
+                        let note = format!("{tool} 副本与中央一致（复制模式），无需处理");
                         actions.push(Action {
                             kind: "skip",
                             skill: name.clone(),
@@ -742,7 +744,7 @@ fn plan_actions(config: &Value) -> Planned {
                             dir: tool_dir.clone(),
                             mount_name: name.clone(),
                             replace_real: false,
-                            note: format!("{tool} 副本与中央一致（复制模式），无需处理"),
+                            note,
                             sources: Vec::new(),
                             entry: None,
                         });
