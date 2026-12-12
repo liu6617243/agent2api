@@ -1856,6 +1856,16 @@ async fn run_dynamic_login(
     let mut dumate_submitted = false;
     let mut dumate_cookie_seen: Option<(String, tokio::time::Instant)> = None;
     let mut monkeycode_submitted = false;
+    // ── CodeArts：会话与票根只能在登录窗口还活着时抓 ──────────────
+    //
+    // ⚠️ **位置就是这条链的全部**（2026-12-12 三次修复的教训）：
+    // CodeArts 走的是**本函数**（`start_with_options` → `run_dynamic_login`），
+    // 而 `run_embedded_with_proxy` 只服务 raccoon / kuku / orcaterm / catpaw
+    // 这些专用入口。前两次修复（`a393b1b2` 的「等待循环里攒票根」、
+    // `a89e8c4d` 的「`cookies_for_url` 按域读」）都写在那边 —— 对 CodeArts
+    // 是**死代码**，一次都没执行过，所以「有效期列空着」始终没修好。
+    // 抓取实现本身（`capture_codearts_web`）是共用的，不要再复制一份。
+    let mut codearts_capture = crate::codearts_login::Captured::default();
     let result = loop {
         if !login_is_current_for(app, flow, target) { break Ok(json!({ "ok": false, "canceled": true })); }
         if tokio::time::Instant::now() >= deadline { break Err(format!("登录等待超时（{} 分钟），请重试", timeout.as_secs() / 60)); }
@@ -1974,6 +1984,20 @@ if !login_is_current_for(app, flow, target) { break Ok(json!({"ok":false,"cancel
                 eprintln!("[Dumate] 没有内置窗口（系统浏览器模式），无法自动捕获");
             }
         }
+        // ── CodeArts：边等边抓（详见上面 `codearts_capture` 的说明）──
+        // 每 2 秒一拍，缺哪个补哪个；两样都齐了就不再读。一次
+        // `cookies_for_url` 是毫秒级本地调用，代价可以忽略。
+        // 这一拍不是唯一机会 —— 成功那一拍还会再补一次（见下面 Done 分支）。
+        if provider == "codearts" && !codearts_capture.complete() {
+            if let Some(window) = &window {
+                if codearts_capture.session.is_none() {
+                    codearts_capture.session = crate::codearts_login::capture_session(window).await;
+                }
+                if codearts_capture.tgc.is_none() {
+                    codearts_capture.tgc = crate::codearts_login::capture(window).await;
+                }
+            }
+        }
         match poll_once(target, flow).await {
             _ if !login_is_current_for(app, flow, target) => break Ok(json!({ "ok": false, "canceled": true })),
             _ if managed && tokio::time::Instant::now() >= deadline => break Err("托管登录已过期，请重新发起".into()),
@@ -1991,7 +2015,25 @@ if !login_is_current_for(app, flow, target) { break Ok(json!({"ok":false,"cancel
                     Err(error) => break Err(error),
                 }
             }
-            PollOutcome::Done(payload) => break Ok(json!({ "ok": true, "payload": payload, "external": mode == "external" })),
+            PollOutcome::Done(payload) => {
+                // CodeArts：**窗口销毁之前**把门户会话与票根收下来。
+                // 这段必须留在本函数 —— 见上面 `codearts_capture` 的注释。
+                let mut payload = payload;
+                if provider == "codearts" && !payload_has_warning(&payload) {
+                    if let Some(window) = window.as_ref() {
+                        if let Some(warning) =
+                            capture_codearts_web(window, &payload, &codearts_capture).await
+                        {
+                            // 走 `as_object_mut` 而不是 `payload["warning"] = …`：
+                            // 对非对象值 IndexMut 会 panic，而 release 是 panic=abort。
+                            if let Some(object) = payload.as_object_mut() {
+                                object.insert("warning".to_string(), json!(warning));
+                            }
+                        }
+                    }
+                }
+                break Ok(json!({ "ok": true, "payload": payload, "external": mode == "external" }))
+            }
             PollOutcome::Failed(error, Some(diagnostic)) => break Ok(json!({
                 "ok": false, "canceled": false, "done": true, "error": error, "diagnostic": diagnostic,
             })),
@@ -2494,22 +2536,10 @@ async fn run_embedded_with_proxy(
     let mut monkeycode_submitted = false;
     let mut deepseek_submitted = false;
     let mut deepseek_capture = crate::deepseek_login::CredentialCapture::default();
-    // ── CodeArts：票根与会话都必须在窗口还活着时抓 ──────────────
-    // 等到 `PollOutcome::Done` 再抓是**抓不到的**：CodeArts 的回调是 portal
-    // 直接打到网关 loopback（`direct_callback`，见下面 `on_navigation`），
-    // 成功后窗口已经导航到 `http://127.0.0.1:<port>/oauth/callback`，而
-    // `window.cookies()` 只返回**当前页面域**的 cookie —— 门户域与 SSO 域
-    // 那时都已经读不到了。
-    //
-    // 2026-12-12 实证：网页登录 2 秒完成、账号落库、`hasSsoTgc=false`、
-    // `hasSessionCookie=false`，逐批明细整段缺席（`credits[]` 退回聚合行、
-    // 有效期列空着），而用户浏览器里票根明明还在。所以在等待循环里**边等边抓**，
-    // 抓到就暂存，成功之后再写进账号（写入仍走 `capture_codearts_web`，
-    // 与手工粘贴同一条 PATCH 实现）。
-    //
-    // 抓取用 `cookies_for_url` 按域读，**不受窗口当前停在哪一页影响** ——
-    // 这是这条链能不能成的关键，详见 `read_window_cookies_for_url` 的注释。
-    let mut codearts_capture = crate::codearts_login::Captured::default();
+    // 注：CodeArts 的会话/票根抓取**不在这里** —— 它走 `run_dynamic_login`
+    // （`start_with_options` 的通用路径），本函数只服务 raccoon / kuku /
+    // orcaterm / catpaw 等专用入口。2026-12-12 两次修复误放在此处，对
+    // CodeArts 是死代码（详见 `run_dynamic_login` 里 `codearts_capture` 的注释）。
 
     // 导航拦截与弹窗拦截**共用同一个标志**：两种入口收到的可能是同一个回调
     // （页面先改 location、再被 WebView2 派生出一条弹窗请求），分开各一个标志
@@ -2799,55 +2829,12 @@ async fn run_embedded_with_proxy(
                 Err(error) => eprintln!("[login] 豆包工作 Cookie 读取失败：{error}"),
             }
         }
-        // ── CodeArts：边等边抓（详见上面 `codearts_capture` 的说明）──
-        // 两样都齐了就不再读；缺哪个补哪个。每 2 秒一拍，一次
-        // `cookies_for_url` 是毫秒级本地调用，代价可以忽略。
-        //
-        // 这里只是「尽量早地攒」，**不是唯一机会**：登录成功那一拍还会用
-        // 同一个按域读取再补一次（`cookies_for_url` 与窗口当前页面无关），
-        // 所以即使整轮登录不到 2 秒、一次轮询都没跑到，也不会漏。
-        if provider == "codearts" && !codearts_capture.complete() {
-            if codearts_capture.session.is_none() {
-                codearts_capture.session = crate::codearts_login::capture_session(&window).await;
-            }
-            if codearts_capture.tgc.is_none() {
-                codearts_capture.tgc = crate::codearts_login::capture(&window).await;
-            }
-            if codearts_capture.complete() {
-                eprintln!("[login] CodeArts 登录窗口中已捕获门户会话与 SSO 票根，待登录成功后写入账号");
-            }
-        }
         match poll_once(target, login_state).await {
             PollOutcome::Pending(_) => continue,
             // 任务载荷（`{account, warning…}`）随成功结果透传：前端据此
             // 在「账号已添加」之后补一条警告（例如 KukuAI 的凭证未通过
             // 上游复核 —— 账号未开通 KukuAI 时就是这条路）。
             PollOutcome::Done(payload) => {
-                // ── CodeArts：趁窗口还活着，把 SSO 票根顺手收下来 ────────
-                // 为什么要在这里做（而不是登录链路的产出里）：票根是
-                // `auth.huaweicloud.com` 域上的 `SSOTGC`，用户在这次登录窗口里
-                // 走完华为云 SSO 之后，它才被写进**这个窗口自己的** Cookie 存储
-                // —— 窗口用的是临时数据目录，本次登录之外无处可取（读系统浏览器
-                // 库那条路被 Chromium 的 v20 App-Bound Encryption 堵死，详见
-                // `crate::codearts_login` 的模块头）。
-                //
-                // 时机必须是**窗口销毁之前**（下面 `window.destroy()` 之后
-                // Cookie 存储随临时目录一起没了），所以不能挪到循环外面统一做。
-                //
-                // ⚠️ 写 warning 必须走 `as_object_mut`，**不能**写
-                // `payload["warning"] = …`：serde_json 的 `IndexMut for Value`
-                // 对非对象值是 `panic!("cannot access key …")`，而 release 是
-                // `panic=abort` —— 一次形状意外的 `/wait` 响应会把整个应用带走。
-                let mut payload = payload;
-                if provider == "codearts" && !payload_has_warning(&payload) {
-                    if let Some(warning) =
-                        capture_codearts_web(&window, &payload, &codearts_capture).await
-                    {
-                        if let Some(object) = payload.as_object_mut() {
-                            object.insert("warning".to_string(), json!(warning));
-                        }
-                    }
-                }
                 break Ok(json!({ "ok": true, "payload": payload }));
             }
             // 任务已落定失败（state 校验失败 / 授权码已失效 / 换取凭证失败）：

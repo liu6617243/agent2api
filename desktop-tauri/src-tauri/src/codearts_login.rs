@@ -38,10 +38,15 @@
 //! 「从登录态拿票根」唯一可能的实现就是**从登录窗口的 Cookie 存储里读**。
 //!
 //! ── 谁调用它 ────────────────────────────────────────────────
-//! `login.rs` 的等待循环在 `/wait` 首次回 `done` 那一拍、**窗口销毁之前**调
-//! [`capture`]；拿到票根再调 [`save`] 打到 `PATCH /api/accounts/{id}` 的
-//! `ssoTgc` 键（与手工粘贴走**同一条**写入实现，见
-//! `account_store::codearts_accounts::update_codearts_sso_tgc`）。
+//! `login.rs` 的 **`run_dynamic_login`** 等待循环（CodeArts 走 `start_with_options`
+//! → `run_dynamic_login` 这条通用路径）边等边抓，并在 `/wait` 首次回 `done`
+//! 那一拍、**窗口销毁之前**再补一次，拿到值调 [`save_session`] / [`save`] 打到
+//! `PATCH /api/accounts/{id}` 的 `sessionCookie` / `ssoTgc` 键（与手工粘贴走
+//! **同一条**写入实现）。
+//!
+//! ⚠️ **不要把它接回 `run_embedded_with_proxy`**：那个函数只服务 raccoon /
+//! kuku / orcaterm / catpaw 等专用入口，CodeArts 永远不走它。2026-12-12 的
+//! 两次修复都误写在那里，成了死代码，于是「有效期列空着」一直没修好。
 //!
 //! ── 硬约束 ──────────────────────────────────────────────────
 //! 失败一律**静默降级为 `None` / `Err`**，绝不阻断登录：票根是可选增强，
@@ -66,11 +71,11 @@ use tauri::WebviewWindow;
 const PORTAL_HOST: &str = "codearts.huaweicloud.com";
 /// 会话 cookie 的主键（与插件 `codearts/credentials.rs::SESSION_COOKIE_KEY` 同值）。
 pub const SESSION_COOKIE_KEY: &str = "devclouddevuibjJ_SESSION_ID";
-/// 会话 cookie 的 CSRF 伴生键（与插件 `CFTK_COOKIE` 同值）。
+/// 会话 cookie 的 CSRF 伴生键（与门户下发的同名 cookie 一致）。
 ///
-/// 两个必须**成对**取：插件 POST `package/credit/page` 时把 `cftk` 当请求头，
-/// 值取自这一条。只拿到主键、缺它，逐批明细那条 POST 会被门户回 400
-/// `csrf validate fail` —— 那时界面照样空着，但原因和「没 cookie」完全不同。
+/// ⚠️ **插件侧不使用这个键**（全仓 `cftk` 只出现在本文件）：它不会把它当
+/// 请求头，只是随 `Cookie:` 一起发出去。所以「两键齐全」不是硬性前提 ——
+/// 只有主键时同样要收下（见 [`session_of`] 的分支说明）。
 pub const CFTK_COOKIE: &str = "devclouddevuibjtcftk";
 /// 票根所在的域（**不是**门户域 `codearts.huaweicloud.com`）。
 const TGC_HOST: &str = "auth.huaweicloud.com";
@@ -187,7 +192,41 @@ pub fn session_of(cookies: &[tauri::webview::Cookie<'static>]) -> Option<String>
     }
     match (session, cftk) {
         (Some(session), Some(cftk)) => Some(format!("{SESSION_COOKIE_KEY}={session}; {CFTK_COOKIE}={cftk}")),
+        // 只拿到主键也存：插件侧**从不把 `cftk` 当请求头**（全仓 `cftk` 只出现在
+        // 本文件），它只是随 `Cookie:` 一起发出去。有主键至少能走门户的 GET 类
+        // 接口（`package/overview` 的聚合值）；缺 `cftk` 时那条 POST
+        // `package/credit/page` 可能被回 `csrf validate fail`，那时插件会如实报错
+        // —— 比「什么都没配、界面一片安静」更容易定位。2026-12-12 之前这里要求
+        // 两键齐全，结果窗口里只有主键时整条会话被丢弃，看起来像「没抓到」。
+        (Some(session), None) => Some(format!("{SESSION_COOKIE_KEY}={session}")),
         _ => None,
+    }
+}
+
+/// 把这次读到的 cookie **形状**记一行到临时目录（只记名字/域/路径，绝不记值）。
+///
+/// 为什么要落文件：壳侧的 `eprintln!` 在 NSIS 安装版里没有控制台可看，
+/// 「抓到了吗、抓到几条、缺哪个键」这类判断此前只能靠猜（2026-12-12 因此
+/// 连续误判三次）。文件放在 `%TEMP%/agent2api-codearts-capture.log`，
+/// 随系统临时目录清理，不含任何凭据。
+fn note_shape(label: &str, cookies: &[tauri::webview::Cookie<'static>]) {
+    use std::io::Write;
+    let mut items: Vec<String> = cookies
+        .iter()
+        .map(|cookie| {
+            let path = cookie.path().map(|path| format!(" {path}")).unwrap_or_default();
+            format!("{}({}{})", cookie.name(), cookie.domain().unwrap_or("-"), path)
+        })
+        .collect();
+    items.sort();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let line = format!("[{stamp}] {label}: {} 条 -> {}\n", cookies.len(), items.join(", "));
+    let path = std::env::temp_dir().join("agent2api-codearts-capture.log");
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -201,7 +240,10 @@ pub async fn capture_session(window: &WebviewWindow) -> Option<String> {
         return None;
     };
     match crate::login::read_window_cookies_for_url(window, url).await {
-        Ok(cookies) => session_of(&cookies),
+        Ok(cookies) => {
+            note_shape("portal", &cookies);
+            session_of(&cookies)
+        }
         Err(error) => {
             eprintln!("[login] CodeArts 读取登录窗口门户 Cookie 失败（本次不抓会话）：{error}");
             None
@@ -223,7 +265,10 @@ pub async fn capture(window: &WebviewWindow) -> Option<String> {
         return None;
     };
     match crate::login::read_window_cookies_for_url(window, url).await {
-        Ok(cookies) => tgc_of(&cookies),
+        Ok(cookies) => {
+            note_shape("auth", &cookies);
+            tgc_of(&cookies)
+        }
         Err(error) => {
             eprintln!("[login] CodeArts 读取登录窗口 Cookie 失败（本次不抓票根）：{error}");
             None
