@@ -236,6 +236,29 @@ function moduleLabel(id: string | null | undefined): string {
 }
 
 /**
+ * 按钮右侧的待裁决条数徽标。0 条时**什么都不渲染**（不是渲染一个 0）。
+ *
+ * ── 为什么徽标要跟着按钮一起变，而不是只改按钮底色 ──────────────
+ * 只把底色从灰改成主色，用户还得读一遍「去技能仓库裁决技能冲突」才知道那边有几条；
+ * 而「有几条」正是决定他先点哪一颗的唯一信息。徽标放在文案右侧、与文字同色
+ * （继承按钮前景色，深浅底都读得清），扫一眼就能比出哪边更急。
+ *
+ * 0 条不显示 0：`0` 会被读成「有一条待办编号 0」之外的歧义，而且白占宽度。
+ *
+ * ── 为什么用 `<span>` 而不是再套一个 `Badge` 组件 ──────────────
+ * 徽标要继承按钮的 `currentColor`（主色实心底上是近白字，描边底上是正文色），
+ * ui-kit 的 Badge 自带配色，套进来会在实心按钮里出现一块对不上的色块。
+ */
+function PendingCount({ n }: { n: number }) {
+  if (n <= 0) return null
+  return (
+    <span className='mm-sync-pending-count' aria-hidden='true'>
+      {n}
+    </span>
+  )
+}
+
+/**
  * 一个模块「上次同步」的一句话结论。
  *
  * 三种数据形态的 `result` 字段完全不同（目录树给 `pulled/pushed/conflicts`、
@@ -591,6 +614,19 @@ function WebdavSync(): React.ReactElement {
   const pendingByModule = Object.entries(conflicts.data?.byModule ?? {})
     .filter(([, n]) => n > 0)
     .sort((a, b) => MODULE_ORDER.indexOf(a[0]) - MODULE_ORDER.indexOf(b[0]))
+  /**
+   * 两个入口各自的待裁决条数。
+   *
+   * ── 为什么要按键统计，而不是共用一个 pendingTotal ──────────────
+   * 按钮的「突不突出」必须跟着**它自己那个模块**有没有活走。原先两颗按钮写死了
+   * `default` + `ghost`：技能那颗恒为主色实心（哪怕 0 条待裁决也最扎眼），记忆
+   * 那颗恒为 ghost（ghost 在 ui-kit 里是 `text-subtle` + 透明底 + 无描边 —— 就是
+   * 一段会变色的文字，用户原话「毫无存在感，不像是一个按钮」）。
+   * 用户要的是「有活才突出，没活也看得出是按钮」，那就得按模块分开判。
+   */
+  const pendingOf = (id: string) => conflicts.data?.byModule?.[id] ?? 0
+  const skillPending = pendingOf('skills')
+  const memoryPending = pendingOf('memory')
   const running = busy === 'run'
   const badge = runBadge(data.configured, running, lastRun, data.lastSyncAt)
   const current = form ?? formOf(data)
@@ -1419,11 +1455,26 @@ function WebdavSync(): React.ReactElement {
 
         {/* 两个只可能有冲突的模块各给一个入口。用量统计与号池管家是整表快照通道，
             没有逐文件三方合并（`sync_modules::run_tables`），正常情况下不产生冲突行 ——
-            给它们也摆一行按钮，只会让人点进去看到空页面。 */}
+            给它们也摆一行按钮，只会让人点进去看到空页面。
+
+            ── 按钮形态按「这个模块有没有活」切（2026-12-12）──────────
+            原来技能那颗恒 `default`、记忆那颗恒 `variant='ghost'`。ghost 在 ui-kit
+            里是 `border-transparent bg-transparent text-subtle shadow-none` —— 就是
+            一段灰字，用户原话「毫无存在感，更是像是一个文字，不像是一个按钮」。
+            而技能那颗不管有没有待裁决都最扎眼，「0 条待裁决」旁边挂一颗主色实心
+            按钮，视觉重心和事实相反。
+
+            现在两边同一套规则：
+              · 有待裁决 → `default`（主色实心，带条数徽标）—— 这是「要做的事」；
+              · 没有待裁决 → `outline`（控件底 + 描边）—— 仍然是个按钮，能看清能点，
+                但不和主操作抢注意力。
+            **不用 ghost 兜底零条状态**：那正是这次报障的形态。ghost 只适合「同一个
+            动作的次要入口」（如日志卡的「刷新」），不适合「去另一个页面办一件事」。 */}
         <div className='mm-detail-actions'>
           <Button
             type='button'
             size='sm'
+            variant={skillPending > 0 ? 'default' : 'outline'}
             onClick={() => {
               const host = window as unknown as {
                 wbApp?: { showPage?: (name: string) => void }
@@ -1438,15 +1489,17 @@ function WebdavSync(): React.ReactElement {
             }}
           >
             {t('去技能仓库裁决技能冲突')}
+            <PendingCount n={skillPending} />
           </Button>
           <Button
             type='button'
             size='sm'
-            variant='ghost'
+            variant={memoryPending > 0 ? 'default' : 'outline'}
             onClick={() => (window as unknown as { wbApp?: { showPage?: (name: string) => void } })
               .wbApp?.showPage?.('memory')}
           >
             {t('去记忆中枢裁决记忆冲突')}
+            <PendingCount n={memoryPending} />
           </Button>
         </div>
 

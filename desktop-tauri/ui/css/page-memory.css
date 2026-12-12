@@ -2769,6 +2769,32 @@
 /* 有待裁决冲突时的计数：换成暖色，让人不用读数字也知道「这里有活了」 */
 .mm-sync-flag-warn { font-size: 11.5px; color: var(--warn); font-weight: 600; }
 
+/* 「去 XX 裁决」按钮右侧的条数徽标（2026-12-12）。
+   颜色全部走 `currentColor` 与半透明黑/白：同一个类要同时用在
+   `variant='default'`（主色实心底、近白字）与 `variant='outline'`（控件底、正文色）
+   两种按钮里，写死任何一个色值都会在其中一种上糊掉。
+   `--primary-on` / `--control` 这类令牌是按按钮主题定的，徽标没有自己的主题。 */
+.mm-sync-pending-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  margin-left: 2px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  /* 兜底：不支持 color-mix 的旧 WebView2 用这个半透明底，两种按钮上都成立
+     （白/黑 12% 叠在任一底色上都能看出是一个徽标，不会糊成一片）。 */
+  background: rgba(127, 127, 127, 0.22);
+  /* 新引擎：跟随按钮自身前景色，实心主色按钮上自动变成"主色 18% 底 + 近白字"，
+     描边按钮上是"正文色 18% 底 + 正文色字"。不写死色值才不用给两种按钮各配一个类。 */
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  color: inherit;
+}
+
 /* 空态：冲突 / 设备 / 日志三处共用。留白比文字重要 —— 它替用户确认「真的没有」。 */
 .mm-sync-empty {
   padding: 26px 0;
