@@ -324,7 +324,17 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
   //
   // AgentHub 的仪表盘卡片读的就是 `survey.dedup.duplicates.length`
   // （`l1Merged`），即真实合并对数。这里照做，数字才有意义。
-  const uniqueSkills = data.visibleSkills
+  // 「中央技能库」这一格数的是**已经收纳进中央**的技能，所以用 `skillCount`
+  // （`skills/` 下的真实目录数，不含链接），**不能**用 `visibleSkills`。
+  //
+  // `visibleSkills` 是「扫描 ∪ 台账」的并集 = 本机**可见**的技能，里面混着
+  // 「只在某个渠道目录里、还没收纳进中央」的技能。拿它当中央计数，等于把
+  // 「还没收进来」也算成「已经在库里」（2026-12-12 报障：卡片显示 109，
+  // 中央真身实际 108，多出来的那一个还在渠道里没收纳）。
+  // 页头那颗「N 个技能」芯片才是 `visibleSkills` 的用途，两者不要混。
+  const uniqueSkills = data.skillCount
+  // 可见但还没进中央的数量：显示在副标题里，用户才知道「差额去哪了」。
+  const uncollected = Math.max(0, data.visibleSkills - data.skillCount)
   const deduped = data.l1Merged
 
   const items = library.data?.items ?? []
@@ -539,7 +549,9 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
               <b>{num(uniqueSkills)}</b>
               <span>{t('个技能')}</span>
             </div>
-            <div className='sk-stat-sub'>{t('来自 {n} 份原始副本', { n: num(data.sourceCount) })}</div>
+            <div className='sk-stat-sub'>{uncollected > 0
+              ? t('来自 {n} 份原始副本 · {m} 个未收纳', { n: num(data.sourceCount), m: num(uncollected) })
+              : t('来自 {n} 份原始副本', { n: num(data.sourceCount) })}</div>
             <div className='sk-stat-foot'>
               <button type='button' className='sk-stat-link' onClick={() => onGo('library')}>
                 {t('去浏览')} <span aria-hidden='true'>→</span>

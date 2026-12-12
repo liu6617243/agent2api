@@ -2647,5 +2647,6 @@
   "{n} 个文件两边都改过，需要选一边 · 在「浏览 → 待确认」最上面那张卡处理": "{n} file(s) changed on both sides, pick one side · handle it in the first card under Browse → Pending",
   "跨设备同步冲突 · {n} 条": "Cross-device sync conflicts · {n}",
   "两台设备各改过同一个技能文件；去「去重」页最上面那张卡逐条选边": "Two devices each changed the same skill file; resolve them one by one in the first card on the Dedup page",
-  "同步设备": "Sync devices"
+  "同步设备": "Sync devices",
+  "来自 {n} 份原始副本 · {m} 个未收纳": "from {n} source copies · {m} not yet collected"
 }
