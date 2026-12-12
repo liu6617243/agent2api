@@ -87,6 +87,24 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
       title: t('全部移出本路由'), confirmText: t('全部移出'),
     })) update(next => { next.members.forEach(member => { member.included = false }) })
   }
+  /* 把成员条目从组里**真正摘掉**（不是 `included=false`）。
+     供应商下线后，它的模型会一直留在 `group.members` 里，只会被归类到
+     「账号全部禁用 / 还没有账号」折叠区 —— 那里既没有开关可点也没有删除入口，
+     于是永远删不掉（2026-12-12 报障）。 */
+  const removeMember = async (member: RouteMember) => {
+    if (await confirmDialog(t('只从这个路由组里移除「{name}」，不影响该提供商的账号、其他模型与其他路由组。', { name: name(member) }), {
+      title: t('移除模型'), confirmText: t('移除'),
+    })) update(next => { next.members = next.members.filter(item => item.id !== member.id) })
+  }
+  const removeSection = async (label: string, members: RouteMember[]) => {
+    if (!members.length) return
+    if (await confirmDialog(t('把这 {n} 个模型从这个路由组里移除，不影响账号与其他路由组。', { n: members.length }), {
+      title: t('全部移除 · {label}', { label }), confirmText: t('全部移除'),
+    })) {
+      const drop = new Set(members.map(member => member.id))
+      update(next => { next.members = next.members.filter(item => !drop.has(item.id)) })
+    }
+  }
   const copy = async (value: string) => {
     try { await navigator.clipboard.writeText(value); notify(t('已复制')) }
     catch { notify(t('复制失败，请手动选择并复制'), 'error') }
@@ -122,6 +140,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
       next.accounts = next.accounts.includes(id) ? next.accounts.filter(key => key !== id) : [...next.accounts, id]
     })}
     onOrderMode={mode => setMemberOrderMode(member, mode)}
+    onRemove={() => void removeMember(member)}
     onAccount={onAccount} sorting={sorting} now={now} onSort={() => onSort(member.provider)} />
   const selectedAccountMember = group.members.find(member => member.id === accountMember)
   const members = <section className='routing-groups-column'>
@@ -150,7 +169,12 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
         const members = sections[key].filter(matches)
         return members.length ? <Collapsible key={key} className='routing-config-excluded' open={Boolean(sectionOpen[key]) || Boolean(query)}
           onOpenChange={open => setSectionOpen(current => ({ ...current, [key]: open }))}>
-          <CollapsibleTrigger className='routing-excluded-trigger'><RouteIcon name='chevronDown' size={13} />{label} · {members.length}</CollapsibleTrigger>
+          <div className='routing-excluded-head'>
+            <CollapsibleTrigger className='routing-excluded-trigger'><RouteIcon name='chevronDown' size={13} />{label} · {members.length}</CollapsibleTrigger>
+            <Button variant='ghost' size='sm' className='routing-excluded-clear' disabled={locked}
+              title={t('把这组模型全部移出本路由组')}
+              onClick={() => void removeSection(label, members)}>{t('全部移除')}</Button>
+          </div>
           <CollapsibleContent data-route-list>{members.map(renderMember)}</CollapsibleContent>
         </Collapsible> : null
       })}

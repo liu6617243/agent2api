@@ -1503,5 +1503,11 @@
   "积分到期优先": "Créditos a expirar primeiro",
   "自动使用 {total} 个可用账号（未单独挑选）": "Usando automaticamente todas as {total} contas disponíveis (sem seleção manual)",
   "当前自动使用该提供商全部可用账号，以后新增的账号会自动纳入。取消勾选任意一个即转为手动名单。": "No momento, todas as contas disponíveis deste provedor são usadas automaticamente. Contas adicionadas depois entram automaticamente. Desmarcar qualquer conta converte este membro em uma lista manual.",
-  "只影响这个路由成员，不改变账号启用状态，也不影响其他模型。手动名单下新增账号需手动加入。": "Afeta apenas este membro, não a ativação das contas nem outros modelos. Com uma lista manual, novas contas precisam ser adicionadas à mão."
+  "只影响这个路由成员，不改变账号启用状态，也不影响其他模型。手动名单下新增账号需手动加入。": "Afeta apenas este membro, não a ativação das contas nem outros modelos. Com uma lista manual, novas contas precisam ser adicionadas à mão.",
+  "从此路由移除": "Remover deste grupo de rotas",
+  "移除模型": "Remover modelo",
+  "只从这个路由组里移除「{name}」，不影响该提供商的账号、其他模型与其他路由组。": "Remove “{name}” apenas deste grupo de rotas. As contas do provedor, outros modelos e outros grupos de rotas não são afetados.",
+  "把这 {n} 个模型从这个路由组里移除，不影响账号与其他路由组。": "Remove estes {n} modelos apenas deste grupo de rotas. As contas e outros grupos de rotas não são afetados.",
+  "全部删除 · {label}": "Excluir todos · {label}",
+  "把这组模型全部移出本路由组": "Remover todos os modelos deste grupo deste grupo de rotas"
 }

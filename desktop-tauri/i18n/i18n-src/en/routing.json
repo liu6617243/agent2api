@@ -1503,5 +1503,11 @@
   "积分到期优先": "Credit expiry first",
   "自动使用 {total} 个可用账号（未单独挑选）": "Using all {total} available accounts automatically (not hand-picked)",
   "当前自动使用该提供商全部可用账号，以后新增的账号会自动纳入。取消勾选任意一个即转为手动名单。": "Currently using every available account from this provider automatically. Accounts you add later are included automatically. Unchecking any account switches this member to a manual list.",
-  "只影响这个路由成员，不改变账号启用状态，也不影响其他模型。手动名单下新增账号需手动加入。": "Only affects this member, not account enablement or other models. With a manual list, new accounts must be added by hand."
+  "只影响这个路由成员，不改变账号启用状态，也不影响其他模型。手动名单下新增账号需手动加入。": "Only affects this member, not account enablement or other models. With a manual list, new accounts must be added by hand.",
+  "从此路由移除": "Remove from this route group",
+  "移除模型": "Remove model",
+  "只从这个路由组里移除「{name}」，不影响该提供商的账号、其他模型与其他路由组。": "Removes “{name}” from this route group only. The provider's accounts, other models, and other route groups are unaffected.",
+  "把这 {n} 个模型从这个路由组里移除，不影响账号与其他路由组。": "Removes these {n} models from this route group only. Accounts and other route groups are unaffected.",
+  "全部删除 · {label}": "Delete all · {label}",
+  "把这组模型全部移出本路由组": "Remove every model in this group from this route group"
 }

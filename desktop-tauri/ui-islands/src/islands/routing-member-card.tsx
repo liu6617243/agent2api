@@ -13,11 +13,11 @@ import { RouteIcon } from './routing-ui'
 const MEMBER_ACCOUNT_PAGE_SIZE = 50
 
 export function RoutingMemberCard({ member, accounts, label, name, index, first, last, open, locked, query, drag, sorting, now, activity,
-  onOpen, onJoin, onMove, onAccounts, onToggleAccount, onMoveAccount, onOrderMode, onAccount, onSort }: {
+  onOpen, onJoin, onMove, onAccounts, onToggleAccount, onMoveAccount, onOrderMode, onAccount, onSort, onRemove }: {
   member: RouteMember; accounts: AccountRecord[]; label: string; name: string; index: number; first: boolean; last: boolean; open: boolean; locked: boolean; query: string
   drag: ReturnType<typeof useRoutingDrag>; onOpen(open: boolean): void; onJoin(on: boolean): void; onMove(direction: number): void
   onAccounts(): void; onToggleAccount(id: string): void; onMoveAccount(id: string, direction: number): void; onOrderMode(mode: RouteAccountOrderMode): void
-  onAccount(id: string): void; sorting?: AccountSorting | null; now: number; activity: RoutingCanvasActivity; onSort(): void
+  onAccount(id: string): void; sorting?: AccountSorting | null; now: number; activity: RoutingCanvasActivity; onSort(): void; onRemove(): void
 }) {
   const [shown, setShown] = React.useState<{ joined: number; excluded: number }>({
     joined: MEMBER_ACCOUNT_PAGE_SIZE,
@@ -95,6 +95,11 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
         { label: t('提高优先级'), icon: 'arrowUp', disabled: orderLocked || !member.included || first, onClick: () => onMove(-1) },
         { label: t('降低优先级'), icon: 'arrowDown', disabled: orderLocked || !member.included || last, onClick: () => onMove(1) },
         { label: t('参与账号'), icon: 'accounts', disabled: locked, onClick: onAccounts },
+        /* 「移除」与「移出本路由」不是一回事：开关只把 `included` 置 false，
+           成员仍留在 `group.members` 里 —— 供应商下线后它的模型会永远躺在
+           「账号全部禁用 / 还没有账号」折叠区，删不掉也点不动（2026-12-12 报障）。
+           这一条才是把成员条目从组里真正摘掉。 */
+        { label: t('从此路由移除'), icon: 'x', destructive: true, disabled: locked, onClick: onRemove },
       ]} />
     </header>
     <RoutingConsumptionOrder provider={member.provider} sorting={sorting} independent disabled={locked}
