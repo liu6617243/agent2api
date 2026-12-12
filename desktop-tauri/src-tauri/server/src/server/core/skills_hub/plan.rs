@@ -717,6 +717,37 @@ fn plan_actions(config: &Value) -> Planned {
                 let local_hash = scan::tree_hash(&link_path);
                 let central_hash = scan::tree_hash(&central);
                 if !local_hash.is_empty() && local_hash == central_hash {
+                    // ── 已经是「内容一致的副本」就不要再排一次（2026-12-12）──
+                    //
+                    // 复制模式（`mountMode: "copy"`）下，挂载本来就是一个真实
+                    // 目录。台账里记着 `type: copy` 且内容与中央一致 → 这就是
+                    // 用户要的状态，再排一条「原位转挂载」只会每轮都复制一份、
+                    // 扔一份进回收站，永远做不完。
+                    //
+                    // 更早的坑：Windows 上 `is_link` 认不出 junction，于是
+                    // junction 模式也降级成复制，复制品下一轮走到这里 —— 用户
+                    // 连点三次，回收站里就积了三份同名备份（实测 17:04:30 /
+                    // :39 / :47）。`is_link` 已修，这段判据是第二道保险：
+                    // **只要台账说这是 copy 且内容对得上，就当作已挂载**。
+                    let recorded_copy = recorded_mounts.iter().any(|item| {
+                        item.get("tool").and_then(Value::as_str) == Some(&tool)
+                            && item.get("type").and_then(Value::as_str) == Some("copy")
+                            && item.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+                    });
+                    if recorded_copy {
+                        actions.push(Action {
+                            kind: "skip",
+                            skill: name.clone(),
+                            tool,
+                            dir: tool_dir.clone(),
+                            mount_name: name.clone(),
+                            replace_real: false,
+                            note: format!("{tool} 副本与中央一致（复制模式），无需处理"),
+                            sources: Vec::new(),
+                            entry: None,
+                        });
+                        continue;
+                    }
                     actions.push(Action {
                         kind: "mount",
                         skill: name.clone(),

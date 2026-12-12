@@ -38,28 +38,80 @@ pub fn link_type() -> &'static str {
 
 /// 这个路径是不是链接（符号链接 / junction 都算）。
 ///
-/// `symlink_metadata` 对 junction 报的是 `is_symlink() == false` 但
-/// `file_type().is_dir()` 也可能为假 —— 所以两者都要判，再用
-/// `read_link` 兜一次（能读出目标就是链接）。
+/// ── ⚠️ 这里曾经是整层挂载失效的根因（2026-12-12）────────────
+/// 旧实现是「`file_type().is_symlink()` 或 `fs::read_link(path).is_ok()`」，
+/// 注释还写着「Windows junction 在 std 里表现为 symlink_metadata + read_link
+/// 成功」—— **那句是错的**。`std::fs::read_link` 的文档明写「path is not a
+/// symbolic link」时返回错误，而 junction 是 **mount point 型重解析点**，
+/// 不是符号链接，于是 `read_link` 对 junction 一律 `Err`。
+///
+/// 连锁后果（用户看到的就是这几条）：
+/// 1. `make_link` 里 `mklink /J` 明明成功（exit 0），却被 `is_link` 判成没建成
+///    → 降级「复制一份」，台账 `type` 记成 `copy`；
+/// 2. 复制出来的是**真实目录**，下一轮扫描看到「工具版与中央一致」→ 又排一条
+///    「改为共用」→ 再复制一份 → **永远修不完的死循环**；
+/// 3. `verify` 判 `valid: false` → 仪表盘永远挂着「1 个失效挂载」；
+/// 4. `repair` 走同一条 `mount` → 再复制一份 → **一键修复永远失败**；
+/// 5. `unmount` 的 `if !is_link { return Err }` 直接拒绝摘除。
+///
+/// 正确判据是 **重解析点属性位** `FILE_ATTRIBUTE_REPARSE_POINT`（junction 与
+/// 符号链接都带这一位），与 `config_migration.rs::is_link_like` 同一口径。
 pub fn is_link(path: &Path) -> bool {
     let meta = match fs::symlink_metadata(path) {
         Ok(value) => value,
         Err(_) => return false,
     };
+    is_link_like(&meta)
+}
+
+/// 元数据是否是链接类目录项（符号链接 / Windows 重解析点）。
+///
+/// 与 `config_migration.rs::is_link_like` 同口径；那边服务于「遍历时别越界」，
+/// 这边服务于「挂载是否已建立」，两处判据必须一致，否则一边认为挂了、
+/// 另一边认为没挂。
+///
+/// `pub(crate)` 是给 `scan::is_link_entry` 用的 —— 扫描与挂载校验必须同源，
+/// 各写一份就会重演 2026-12-12 那次「两处都错、还错得不一样」。
+pub(super) fn is_link_meta(meta: &fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
-    // Windows junction：FILE_ATTRIBUTE_REPARSE_POINT 在 std 里表现为
-    // symlink_metadata + read_link 成功。读出目标即认定是链接。
-    fs::read_link(path).is_ok()
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        /// `FILE_ATTRIBUTE_REPARSE_POINT`。写死位值而不引 windows-sys 常量：
+        /// 那个依赖只在 Windows 目标下存在，写死后本文件仍能跨平台编译。
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    false
 }
 
 /// 链接指向的目标（归一化后）。不是链接 / 读不出返回空串。
+///
+/// ── 为什么要分两条路 ────────────────────────────────────────
+/// `fs::read_link` 只认**符号链接**；Windows junction 走它必然 `Err`（见
+/// `is_link` 的说明）。junction 的目标只能从重解析点缓冲区里读，这里用
+/// `fs::canonicalize` 拿它的最终落地路径 —— 对本模块的用途（「这条挂载是不是
+/// 指向中央真身」）已经足够：canonicalize 会把 junction 解析到真实目录。
+///
+/// 代价是丢失「链接字面上写了什么」，但 `points_to` / `verify` 关心的都是
+/// 「最终落在哪」，不是「字面写了哪」。符号链接仍优先走 `read_link`，保持
+/// 原有语义（含相对路径链接）。
 pub fn link_target(path: &Path) -> String {
-    match fs::read_link(path) {
-        Ok(target) => scan::normalize_link_target(&target),
-        Err(_) => String::new(),
+    if let Ok(target) = fs::read_link(path) {
+        return scan::normalize_link_target(&target);
     }
+    // junction / mount point：read_link 读不出，退到规范路径。
+    if is_link(path) {
+        if let Ok(real) = fs::canonicalize(path) {
+            return scan::normalize_link_target(&real);
+        }
+    }
+    String::new()
 }
 
 /// 两个路径是否指向同一处。
@@ -284,14 +336,34 @@ pub fn verify(mount_record: &Value) -> Value {
     let target_is_live_skill = !target.is_empty()
         && Path::new(&target).join("SKILL.md").is_file();
     let external = link_exists && !points_ok && target_is_live_skill;
+
+    // ── 复制模式的挂载是真实目录，不是链接（2026-12-12）───────────
+    //
+    // `is_link` 修好之后，junction 能被认出来了；但「复制模式」下挂载本来就
+    // 是一个普通目录，`is_link` 永远是 false —— 若不单独判，复制模式的每一条
+    // 挂载都会被算成「失效」，仪表盘常驻红点、一键修复每轮都重复制一遍。
+    //
+    // 判据三条同时成立才算有效副本：台账记的 `type` 是 `copy`、目录真的在、
+    // 且内容与中央一致。内容不一致不算 —— 那是用户改过的副本，得人来决定。
+    let recorded_copy = mount_record.get("type").and_then(Value::as_str) == Some("copy");
+    let copy_ok = recorded_copy
+        && !link_exists
+        && path.is_dir()
+        && central.is_dir()
+        && {
+            let left = scan::tree_hash(&path);
+            !left.is_empty() && left == scan::tree_hash(&central)
+        };
+
     let mut row = mount_record.clone();
-    // `valid` 仍指「本程序的有效挂载」（链接指向中央真身）。外链不算 valid，
-    // 也不算失效 —— 用 `external` 单独标记，失效统计要排除它。
-    row["valid"] = json!(link_exists && points_ok && central.is_dir());
+    // `valid` 仍指「本程序的有效挂载」（链接指向中央真身，或内容一致的副本）。
+    // 外链不算 valid，也不算失效 —— 用 `external` 单独标记，失效统计要排除它。
+    row["valid"] = json!(((link_exists && points_ok) || copy_ok) && central.is_dir());
     row["external"] = json!(external);
     row["linkExists"] = json!(link_exists);
-    row["pointsCentral"] = json!(points_ok);
+    row["pointsCentral"] = json!(points_ok || copy_ok);
     row["centralExists"] = json!(central.is_dir());
+    row["copyMode"] = json!(copy_ok);
     row
 }
 

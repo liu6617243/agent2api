@@ -192,10 +192,16 @@ fn is_binary(bytes: &[u8]) -> bool {
 /// —— `origin` 标成 user、`linkTarget` 为空、`mounts` 为空，界面显示
 /// 「待收纳 / 未挂载」，可磁盘上它们个个都是指向中央真身的链接。
 ///
-/// 判据与 `mount::is_link` 完全一致：`is_symlink()` 为真，或 `read_link()` 成功
-/// （junction 能读出目标）。两处必须同源，否则「挂载校验」和「扫描」会各说各话。
-pub fn is_link_entry(path: &Path, meta: &fs::Metadata) -> bool {
-    meta.file_type().is_symlink() || fs::read_link(path).is_ok()
+/// 判据与 `mount::is_link` 完全一致 —— **直接调它**，不要再写第二份。
+///
+/// ⚠️ 这里原先写的是 `is_symlink() || read_link().is_ok()`，注释还写着
+/// 「junction 能读出目标」。**那是错的**：`std::fs::read_link` 对 junction 一律
+/// 返回 `Err`（它只认符号链接），所以 junction 在这一层判成「真实目录」——
+/// 与 `mount::is_link` 的同一个 bug 叠加，2026-12-12 表现为「挂载建不起来 →
+/// 降级复制 → 下一轮又当成真实目录 → 再排一次改为共用」的死循环。
+/// 现在两处同源，改一处即两处生效。
+pub fn is_link_entry(_path: &Path, meta: &fs::Metadata) -> bool {
+    super::mount::is_link_meta(meta)
 }
 
 /// 收集目录下的普通文件（不跟随符号链接），按相对路径排序。
