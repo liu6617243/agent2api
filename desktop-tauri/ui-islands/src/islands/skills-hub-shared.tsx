@@ -300,6 +300,58 @@ export function scanTime(timestamp: number | null | undefined): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+/** 「待处理」该去哪个页签办。`null` = 本页就能办完，不需要跳。 */
+export type HubTodoTarget = 'dedup' | 'sync' | null
+
+export type HubTodo = {
+  /** 卡片与徽标共用的那个数字 */
+  total: number
+  /** 本机扫盘的冲突（同名不同内容 / 链接异常 / 疑似同一） */
+  conflicts: number
+  /** 跨设备同步冲突（`sync_conflict WHERE module='skills'`） */
+  syncConflicts: number
+  orphans: number
+  extras: number
+  target: HubTodoTarget
+}
+
+/**
+ * 「待处理 N 项」的**唯一**口径：数字与去处都从这里出。
+ *
+ * ── 为什么必须收成一个函数（2026-12-12 用户报障）──────────────
+ * 页头徽标与仪表盘那张「待处理优化」卡各写了一遍：徽标把五类加在一起、
+ * 点下去写死 `goto('dedup')`；卡片按组成分派、还少算了 `brokenMounts`。
+ * 于是用户遇到「右上角 1 项待处理 → 点进『去重』是空页」，因为那唯一的 1 项
+ * 其实是**孤儿目录**，要办它在「收纳」页。
+ *
+ * 判据还是那条：**卡片上的数字必须等于点进去能逐条办掉的事**。既然两处
+ * 显示同一个事实，就不能有两个口径 —— 一处改、另一处忘，必然分叉。
+ *
+ * ── 为什么 `brokenMounts` 不进 `total` ──────────────────────
+ * 它的处置入口（`一键修复`）就在仪表盘「挂载与去重」卡上，不用跳页；算进来
+ * 只会让徽标比卡片大、点进去没事可办（2026-11-28 同一个 bug 的第二次）。
+ *
+ * ── 为什么「冲突」在展示上把本机与跨设备合并 ──────────────────
+ * 两个数各有各的卡片（去重页第一张卡 / 第二张卡），但**分解式必须能加得起来**：
+ * 312 条跨设备冲突的机器上写「312 项 / 0 冲突 + 0 孤儿 + 0 未登记」时，用户
+ * 只会觉得数字是错的。逐条内容仍在仪表盘的待办列表里分行列出，不丢信息。
+ */
+export function hubTodo(data: s.Overview): HubTodo {
+  const conflicts = data.pendingConflicts.length
+  // `?? 0`：老后端没有这个字段，缺了不能变成 `NaN`。
+  const syncConflicts = data.syncConflicts ?? 0
+  const orphans = data.orphans.length
+  const extras = data.hubExtra.length
+  // 同步冲突是「去重」页的第一张卡，与本机冲突同去一处，所以合在一个分支 ——
+  // 分开写会让「只有跨设备冲突」的机器落到「去收纳」，而那一页办不掉它。
+  const target: HubTodoTarget = conflicts + syncConflicts > 0
+    ? 'dedup'
+    : orphans + extras > 0
+      ? 'sync'
+      : null
+  return { total: conflicts + syncConflicts + orphans + extras, conflicts, syncConflicts, orphans, extras, target }
+}
+
 /**
  * 技能卡片网格。
  *

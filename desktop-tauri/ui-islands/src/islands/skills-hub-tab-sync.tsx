@@ -145,6 +145,19 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
     return list
   }, [plan])
 
+  // 收纳与分发是**两个方向**，必须分开列。
+  //
+  // `import` / `mount(replaceReal)` 是「把工具目录里的东西收进中央」；`publish`
+  // 是「把中央已有的铺到还没有它的工具目录」。后者在一次计划里可能有上百条
+  // （109 个中央技能 × 没装过它们的工具），混进同一张「这次收纳会做什么」时，
+  // 真正要收纳的那一两行会被整屏的「分发到工具」淹掉 —— 用户看到的是
+  // 「明明是收纳页，怎么全是分发」。
+  //
+  // 2026-12-12 用户原话：「收纳界面又将收纳与分发到工具混合在一起，很混乱」。
+  const adoptRows = React.useMemo(() => rows.filter(row => row.kind !== 'publish'), [rows])
+  const publishRows = React.useMemo(() => rows.filter(row => row.kind === 'publish'), [rows])
+  const modeText = plan?.mode === 'copy' ? t('复制模式') : t('Junction 共用模式')
+
   return (
     <Panel loading={preview.loading} error={preview.error} onRetry={preview.reload}>
       <div className='sk-sync'>
@@ -180,9 +193,7 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
 
         <Section
           title={t('这次收纳会做什么')}
-          hint={t('（{mode}）确认执行前不会改任何文件。', {
-            mode: plan?.mode === 'copy' ? t('复制模式') : t('Junction 共用模式'),
-          })}
+          hint={t('（{mode}）确认执行前不会改任何文件。', { mode: modeText })}
           action={
             <span className='sk-row-actions'>
               <Button type='button' size='sm' variant='ghost' disabled={running} onClick={preview.reload}>
@@ -206,30 +217,12 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
               </span>
               <span className='sk-empty-state-title'>{t('一切就绪，没有需要执行的动作')}</span>
             </div>
+          ) : adoptRows.length === 0 ? (
+            // 只剩分发动作时，这一格不能说「一切就绪」—— 下面的分发列表还有
+            // 上百条要办。它只该陈述「收纳方向没有待办」。
+            <Empty>{t('收纳方向没有待办：工具目录里的技能都已在中央')}</Empty>
           ) : (
-            <div className='sk-table sk-table-sync'>
-              <div className='sk-table-head'>
-                <span>{t('技能')}</span>
-                <span>{t('将做什么')}</span>
-                <span />
-              </div>
-              {rows.map(row => (
-                <div key={row.key} className='sk-table-row'>
-                  <span className='sk-cell-skill'>
-                    <span className='sk-cell-name' title={row.skill}>{row.skill}</span>
-                    {row.detail ? <span className='sk-cell-detail'>{row.detail}</span> : null}
-                  </span>
-                  <span><ActionBadge kind={row.kind} /></span>
-                  <span>
-                    {row.conflictId ? (
-                      <Button type='button' size='sm' variant='ghost' onClick={() => onGo('dedup')}>
-                        {t('去裁决')}
-                      </Button>
-                    ) : null}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <SyncTable rows={adoptRows} onGo={onGo} />
           )}
         </Section>
 
@@ -252,6 +245,20 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
                 </div>
               ))}
             </div>
+          </Section>
+        ) : null}
+
+        {/* ── 分发到工具：另一个方向，单独成节 ──
+            不折进上面那张表（会淹没收纳行），也不默认收起（收起就等于把
+            「确认执行会创建上百条挂载」这件事藏起来）。标题写「同时会…」，
+            是因为执行入口仍只有上面那一颗按钮 —— 说清楚它一并执行，比给两个
+            按钮让人猜哪个是哪个更诚实。 */}
+        {publishRows.length > 0 ? (
+          <Section
+            title={t('同时会分发到工具')}
+            hint={t('中央仓库已有、这些工具目录里还没有的技能；上面点「确认执行」会按（{mode}）一并铺到各工具目录。', { mode: modeText })}
+          >
+            <SyncTable rows={publishRows} onGo={onGo} />
           </Section>
         ) : null}
 
@@ -340,6 +347,38 @@ const ACTION_LABEL: Record<string, { label: string; variant: 'brand' | 'success'
 function ActionBadge({ kind }: { kind: string }): React.ReactElement {
   const hit = ACTION_LABEL[kind] ?? { label: kind, variant: 'outline' as const }
   return <Badge variant={hit.variant} shape='tag'>{hit.label}</Badge>
+}
+
+/**
+ * 计划行表格。收纳与分发两个方向各用一份，样式与列宽完全一致 ——
+ * 分成两个 `Section` 之后如果各写一遍 markup，两边的列宽迟早会漂。
+ */
+function SyncTable({ rows, onGo }: { rows: SyncRow[]; onGo: (tab: 'dedup') => void }): React.ReactElement {
+  return (
+    <div className='sk-table sk-table-sync'>
+      <div className='sk-table-head'>
+        <span>{t('技能')}</span>
+        <span>{t('将做什么')}</span>
+        <span />
+      </div>
+      {rows.map(row => (
+        <div key={row.key} className='sk-table-row'>
+          <span className='sk-cell-skill'>
+            <span className='sk-cell-name' title={row.skill}>{row.skill}</span>
+            {row.detail ? <span className='sk-cell-detail'>{row.detail}</span> : null}
+          </span>
+          <span><ActionBadge kind={row.kind} /></span>
+          <span>
+            {row.conflictId ? (
+              <Button type='button' size='sm' variant='ghost' onClick={() => onGo('dedup')}>
+                {t('去裁决')}
+              </Button>
+            ) : null}
+          </span>
+        </div>
+      ))}
+    </div>
+  )
 }
 
 /**

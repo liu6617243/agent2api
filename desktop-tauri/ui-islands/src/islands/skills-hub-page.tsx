@@ -9,7 +9,7 @@ import { Library } from './skills-hub-tab-library'
 import { SyncTab } from './skills-hub-tab-sync'
 import { Dedup } from './skills-hub-tab-dedup'
 import { Settings } from './skills-hub-tab-settings'
-import { Empty, notifyEnter, notifyRefresh, sizeText, toast } from './skills-hub-shared'
+import { Empty, hubTodo, notifyEnter, notifyRefresh, sizeText, toast } from './skills-hub-shared'
 
 /**
  * Agent2API · 技能仓库（页面岛）。
@@ -98,7 +98,7 @@ let pendingSkill = ''
 function SkillsHubPage(): React.ReactElement {
   const [tab, setTab] = React.useState<Tab>(activeTab)
   const [detail, setDetail] = React.useState<string>('')
-  const [badge, setBadge] = React.useState<{ skills: number; todo: number } | null>(null)
+  const [badge, setBadge] = React.useState<{ skills: number; todo: number; target: 'dedup' | 'sync' | null } | null>(null)
   const [booted, setBooted] = React.useState(false)
   const [error, setError] = React.useState('')
   const [reloadAt, setReloadAt] = React.useState(0)
@@ -148,14 +148,11 @@ function SkillsHubPage(): React.ReactElement {
   const loadShell = React.useCallback(async () => {
     try {
       const data = await s.loadOverview()
-      setBadge({
-        skills: data.visibleSkills,
-        // 同步冲突要算进来：去重页现在能逐条办掉它，徽标却只数本机那几类的话，
-        // 有 312 条同步冲突的机器会显示「0 项待处理」。判据还是那一条 ——
-        // **徽标上的数字必须等于点进去能办掉的事**。
-        // `?? 0`：老后端没有这个字段，缺了不能变成 `NaN`。
-        todo: data.pendingConflicts.length + data.orphans.length + data.hubExtra.length + data.brokenMounts + (data.syncConflicts ?? 0),
-      })
+      // 数字与去处同源（`hubTodo()`）：徽标和仪表盘那张卡读的是同一个函数。
+      // 这里**不要**再自己加一遍 —— 2026-12-12 就是因为徽标自己把五类加在
+      // 一起、跳转写死 `dedup`，用户在有 1 个孤儿目录时点进「去重」看到空页。
+      const todo = hubTodo(data)
+      setBadge({ skills: data.visibleSkills, todo: todo.total, target: todo.target })
       setError('')
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
@@ -226,12 +223,16 @@ function SkillsHubPage(): React.ReactElement {
           {badge ? (
             <Badge variant='outline' shape='tag'>{t('{n} 个技能', { n: badge.skills })}</Badge>
           ) : null}
-          {badge && badge.todo > 0 ? (
+          {badge && badge.todo > 0 && badge.target ? (
             <button
               type='button'
               className='sk-badge-btn'
-              title={t('去「去重」逐条裁决')}
-              onClick={() => goto('dedup')}
+              // 去处由 `hubTodo()` 按组成给：冲突去「去重」、孤儿与未登记去
+              // 「收纳」。写死一个目标就会出现「点进去那页是空的」。
+              title={badge.target === 'dedup'
+                ? t('去「去重」逐条裁决')
+                : t('去「收纳」逐条处理')}
+              onClick={() => goto(badge.target as Tab)}
             >
               <Badge variant='warning' shape='tag'>{t('{n} 项待处理', { n: badge.todo })}</Badge>
             </button>

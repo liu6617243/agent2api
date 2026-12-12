@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Badge, Button } from '@ui'
 import { t } from '../i18n'
 import * as s from './skills-hub-api'
-import { Empty, Panel, SkillCardGrid, ago, errorText, num, scanTime, toast, useLoad } from './skills-hub-shared'
+import { Empty, Panel, SkillCardGrid, ago, errorText, hubTodo, num, scanTime, toast, useLoad } from './skills-hub-shared'
 
 /**
  * 技能仓库 · 仪表盘。
@@ -293,7 +293,11 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
    *
    * `?? 0`：老后端没这个字段，缺了不能变成 `NaN`。
    */
-  const syncConflicts = data.syncConflicts ?? 0
+  // 数字与去处都从 `hubTodo()` 出 —— 页头那颗「N 项待处理」徽标读的是同一个
+  // 函数。2026-12-12 之前两处各写一遍，徽标写死跳「去重」，用户在有 1 个
+  // 孤儿目录时点进去是一张空页。
+  const todoSummary = hubTodo(data)
+  const syncConflicts = todoSummary.syncConflicts
 
   /**
    * 「待处理优化」= 冲突 + 孤儿 + 中央未登记 —— 就是 AgentHub 的 `x()`。
@@ -308,7 +312,7 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
    * 三类之外的这两类留在本页展示（外链单独一小组、失效挂载在卡上），但不进
    * 这个数字。判据只有一条：**卡片上的数字，必须等于点进去能逐条办掉的事**。
    */
-  const todoTotal = conflicts.length + orphans.length + extras.length + syncConflicts
+  const todoTotal = todoSummary.total
 
   // 「份消除」= 本轮扫描里**真的被 L1 合并掉**的冗余副本对数。
   //
@@ -409,12 +413,12 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
    */
   const nextStep = todoTotal === 0
     ? null
-    // 同步冲突也去「去重」页（它是那一页的第一张卡），所以与 `conflicts`
-    // 合并在同一个分支里。分开写会让「有同步冲突、没有本机冲突」的机器
-    // 落到「去收纳」—— 而那一页办不掉同步冲突。
-    : conflicts.length > 0 || syncConflicts > 0
+    // 分派规则已收进 `hubTodo()`：同步冲突与本机冲突同去「去重」，孤儿与
+    // 未登记去「收纳」。这里只做文案映射，不再自己判断组成 —— 否则又会
+    // 出现「这一处改了、页头那颗徽标没改」的分叉。
+    : todoSummary.target === 'dedup'
       ? { label: t('去裁决'), arrow: '→', run: () => onGo('dedup') }
-      : orphans.length > 0
+      : todoSummary.target === 'sync'
         ? { label: t('去收纳'), arrow: '→', run: () => onGo('sync') }
         : { label: t('逐条纳管'), arrow: '↓', run: () => todoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }) }
 
@@ -620,9 +624,11 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
             </div>
             <div className={`sk-stat-sub${todoTotal > 0 ? ' is-warn' : ' is-ok'}`}>
               {t('{c} 冲突 + {o} 孤儿 + {h} 未登记', {
-                c: num(conflicts.length),
-                o: num(orphans.length),
-                h: num(extras.length),
+                // 冲突含跨设备同步冲突：分解式必须加得起来。312 条跨设备冲突
+                // 的机器上写「312 项 / 0 冲突」时，用户只会觉得数字是错的。
+                c: num(todoSummary.conflicts + todoSummary.syncConflicts),
+                o: num(todoSummary.orphans),
+                h: num(todoSummary.extras),
               })}
             </div>
             <div className='sk-stat-foot'>
