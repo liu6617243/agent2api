@@ -257,8 +257,18 @@ fn make_link(target: &Path, link_path: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 fn make_link(target: &Path, link_path: &Path) -> Result<(), String> {
-    let link = link_path.to_string_lossy().to_string();
-    let dest = target.to_string_lossy().to_string();
+    // ── 分隔符必须先统一成反斜杠（2026-12-13 报障的真根因）──────────
+    // 台账里的路径是历史累积的，同一个渠道目录既有 `…\.workbuddy\skills`
+    // 也有 `…\.workbuddy/skills`。`cmd` 只认反斜杠：参数里出现 `…\.workbuddy
+    // /skills\wmpf` 时它把 `/skills` 当成**开关**，mklink 直接报「无效开关」
+    // 退出 —— 于是一路退到 symlink_dir（没开发者模式则 1314）、再退到
+    // copy_dir_all，工具目录里就留下一个真实副本，而不是快捷方式。
+    //
+    // 这就是「新收纳的那个技能图标跟别的不一样」的来源：那一条挂载的路径
+    // 恰好是正斜杠拼出来的。Rust 的 fs API 两种都认，所以只有走 cmd 的这条
+    // 路会炸 —— 归一化只作用于交给 cmd 的字符串。
+    let link = link_path.to_string_lossy().replace('/', "\\");
+    let dest = target.to_string_lossy().replace('/', "\\");
     // 用户名与客户端目录名不含 cmd 元字符，但「自定义目录」是用户手输的。
     let has_meta = |text: &str| {
         text.chars()
@@ -284,6 +294,25 @@ fn make_link(target: &Path, link_path: &Path) -> Result<(), String> {
     // 等情形会返回 0 却什么都没做）。
     if output.status.success() && is_link(link_path) {
         return Ok(());
+    }
+    // ── 原路径正在消失时重试（2026-12-13 报障）─────────────────────
+    // `do_mount` 是「先把真实目录 rename 进回收站、紧接着 mklink /J」。Windows
+    // 上 rename 返回成功后目录项可能还没放干净，这一瞬间 mklink 报「已存在」，
+    // 旧代码直接退到 symlink_dir（无开发者模式则 1314）→ 再退到 copy_dir_all，
+    // 于是工具目录里留下一个**真实副本**：别的技能都是快捷方式，就它是个文件夹。
+    // 这里不急着降级：路径已经不存在（= 只是删除收尾慢）时再试两次。
+    if !link_path.exists() {
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let again = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &link, &dest])
+                .output();
+            if let Ok(value) = again {
+                if value.status.success() && is_link(link_path) {
+                    return Ok(());
+                }
+            }
+        }
     }
     let detail = String::from_utf8_lossy(&output.stderr)
         .replace('\r', " ")
@@ -390,6 +419,71 @@ pub fn verify_all(manifest: &Value) -> Vec<Value> {
     rows
 }
 
+/// 两个路径是否在同一卷上。
+///
+/// Windows 的 junction（`mklink /J`）**不能跨卷**：跨卷时只能建符号链接，而
+/// 符号链接要开发者模式/管理员权限。所以「副本能不能改回快捷方式」得先看卷，
+/// 否则每次巡检都会把它挪进回收站、再复制一份回来 —— 白折腾还留一堆垃圾。
+fn same_volume(left: &Path, right: &Path) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    let root = |path: &Path| -> String {
+        let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
+        match text.strip_prefix("\\\\") {
+            // UNC：`\\server\share\...` 前两段才是卷名
+            Some(rest) => {
+                let mut parts = rest.splitn(3, '\\');
+                let server = parts.next().unwrap_or("");
+                let share = parts.next().unwrap_or("");
+                format!("\\\\{server}\\{share}")
+            }
+            None => text.chars().take(2).collect(),
+        }
+    };
+    let key = root(left);
+    !key.is_empty() && key == root(right)
+}
+
+/// 目录分桶用的键。
+///
+/// `scan::path_key` 只做大小写归一，**不统一分隔符**。而台账里的路径是历史
+/// 累积的，同一个渠道目录既有 `…\.workbuddy\skills` 也有 `…\.workbuddy/skills`
+/// 两种写法（挂载时 `Path::join` 拼出来的、手工登记写进去的混在一起）。不统一
+/// 就会把同一个渠道拆成两桶，`link_census` 数出来的链接/副本比例是错的，
+/// 「副本是不是异类」也跟着判错。这里把反斜杠统一成正斜杠。
+fn dir_key(path: &Path) -> String {
+    scan::path_key(path).replace('\\', "/")
+}
+
+/// 每个工具目录里「链接 / 副本」各几条。
+///
+/// `repair` 用它判断一份副本是**异类**还是**常态**：同目录里多数是链接时，
+/// 副本就是「当时没建成的链接」；整目录都是副本（`~/.workbuddy-ai` 那种）
+/// 说明那个渠道本来就走复制模式，不该动它。
+fn link_census(manifest: &Value) -> std::collections::HashMap<String, (usize, usize)> {
+    let mut census: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+    let Some(skills) = manifest.get("skills").and_then(Value::as_object) else {
+        return census;
+    };
+    for entry in skills.values() {
+        let Some(mounts) = entry.get("mounts").and_then(Value::as_array) else {
+            continue;
+        };
+        for item in mounts {
+            let path = PathBuf::from(item.get("path").and_then(Value::as_str).unwrap_or(""));
+            let Some(dir) = path.parent() else { continue };
+            let slot = census.entry(dir_key(dir)).or_insert((0, 0));
+            if is_link(&path) {
+                slot.0 += 1;
+            } else if path.is_dir() {
+                slot.1 += 1;
+            }
+        }
+    }
+    census
+}
+
 /// 一键修复：重建所有失效挂载，返回修好的条数。
 ///
 /// 只处理「台账里有、链接丢了或指错」的情况。目标位置已有真实目录的不动 ——
@@ -400,6 +494,8 @@ pub fn repair(manifest: &Value, mode: &str) -> Value {
     let Some(skills) = manifest.get("skills").and_then(Value::as_object) else {
         return json!({ "repaired": 0, "failed": failed });
     };
+    // 每个工具目录里链接/副本的比例：副本只在「同目录多数是链接」时才算异类。
+    let census = link_census(manifest);
     for (name, entry) in skills {
         let central = store::skills_dir().join(name);
         if !central.is_dir() {
@@ -416,8 +512,33 @@ pub fn repair(manifest: &Value, mode: &str) -> Value {
             if path.as_os_str().is_empty() {
                 continue;
             }
+            let tool_dir = match path.parent() {
+                Some(value) => value.to_path_buf(),
+                None => continue,
+            };
             let checked = verify(item);
-            if checked.get("valid").and_then(Value::as_bool) == Some(true) {
+            // ── 副本是不是「没建成的链接」（2026-12-13 报障）──────────────
+            // 用户报的原话：「收纳完成后，workbuddy 里面的技能跟其他的不一样，
+            // 其他的都是快捷方式样的图标，新添加的那个不是」。原因是
+            // `do_mount` 先 rename 进回收站、紧接着 mklink 时路径还没消失干净，
+            // 一路退回复制 —— 台账里留下一条 `type: "copy"`。
+            //
+            // 这种副本 `verify` 判 valid（内容一致），旧代码直接 `continue`，
+            // 于是永远修不回来。判据三条同时成立才动手：
+            //   ① 台账记的是副本，且内容与中央一致（`copyMode` 就是这么来的，
+            //      不一致的副本是用户改过的，绝不能动）；
+            //   ② 配置要的是链接（`mode == "copy"` 时用户明确选了复制）；
+            //   ③ 同目录里链接比副本多 —— 整目录都是副本的渠道（`~/.workbuddy-ai`
+            //      那种 108 条全 copy）是刻意复制，不是「没建成」。
+            // 另外要求同卷：junction 不能跨卷，跨卷改了也只会再复制一份回来。
+            let anomalous_copy = checked.get("copyMode").and_then(Value::as_bool) == Some(true)
+                && mode != "copy"
+                && same_volume(&path, &central)
+                && census
+                    .get(&dir_key(&tool_dir))
+                    .map(|(links, copies)| links > copies)
+                    .unwrap_or(false);
+            if checked.get("valid").and_then(Value::as_bool) == Some(true) && !anomalous_copy {
                 continue;
             }
             // 外链是别的中枢在管的健康链接：摘了会被抢回去，两个软件抢同一条
@@ -447,12 +568,37 @@ pub fn repair(manifest: &Value, mode: &str) -> Value {
             if is_link(&path) {
                 let _ = unmount(&path);
             } else if path.exists() {
-                failed.push(json!({
-                    "skill": name,
-                    "path": path.to_string_lossy(),
-                    "message": "目标位置有真实目录，需人工裁决",
-                }));
-                continue;
+                if anomalous_copy {
+                    // 副本挪进回收站再重建链接（`copyMode` 已核过内容哈希一致，
+                    // 不会丢用户改动；回收站可恢复，比直接删安全）。
+                    match store::to_trash(&path, name) {
+                        Ok(_) => {
+                            // 与 `plan::do_mount` 同一个坑：rename 返回后目录可能
+                            // 还在消失中，这时 mklink 会报「已存在」→ 又退回副本。
+                            for _ in 0..24 {
+                                if !path.exists() {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(25));
+                            }
+                        }
+                        Err(message) => {
+                            failed.push(json!({
+                                "skill": name,
+                                "path": path.to_string_lossy(),
+                                "message": format!("副本挪进回收站失败：{message}"),
+                            }));
+                            continue;
+                        }
+                    }
+                } else {
+                    failed.push(json!({
+                        "skill": name,
+                        "path": path.to_string_lossy(),
+                        "message": "目标位置有真实目录，需人工裁决",
+                    }));
+                    continue;
+                }
             }
             let mount_name = path
                 .file_name()
@@ -460,13 +606,19 @@ pub fn repair(manifest: &Value, mode: &str) -> Value {
                 .unwrap_or_else(|| name.clone());
             let result = mount(name, &tool_dir, mode, &mount_name);
             let action = result.get("action").and_then(Value::as_str).unwrap_or("");
-            if action == "mounted" || action == "already" || action == "copied" {
+            // `copied` 只在「本来就要副本」时算修好；要把副本改成链接却仍然
+            // 退回复制，等于没修 —— 如实报失败，别在仪表盘上抹平。
+            if action == "mounted" || action == "already" || (action == "copied" && !anomalous_copy) {
                 repaired += 1;
             } else {
                 failed.push(json!({
                     "skill": name,
                     "path": path.to_string_lossy(),
-                    "message": result.get("message").and_then(Value::as_str).unwrap_or("修复失败"),
+                    "message": if action == "copied" {
+                        "链接仍建不起来，又退回了副本（下次巡检会再试）".to_string()
+                    } else {
+                        result.get("message").and_then(Value::as_str).unwrap_or("修复失败").to_string()
+                    },
                 }));
             }
         }

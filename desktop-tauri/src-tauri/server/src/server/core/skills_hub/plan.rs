@@ -1417,6 +1417,22 @@ fn do_mount(
                     "removed": format!("{}:{mount_name}", action.tool),
                     "basis": "内容一致，原位转挂载",
                 }));
+                // ── 等原路径真的消失（2026-12-13 报障）─────────────────
+                // Windows 的 `rename` 返回成功后，目录可能仍处于删除中：
+                // 句柄没放干净时，紧接着的 `mklink /J` 会报「已存在」，于是
+                // 一路退回 `copy_dir_all` —— 结果是工具目录里留下一个**真实
+                // 副本**，而其他技能都是快捷方式。用户一眼就看出来了：
+                // 「新添加的那个不是快捷方式样的图标」。
+                //
+                // 台账里 `type: "copy"` 的挂载一度占到 113 条（另有 108 条是
+                // 整目录复制模式，属正常）。这里最多等 600ms；等不到也不阻塞，
+                // 后面 `make_link` 自己还有重试。
+                for _ in 0..24 {
+                    if !link_path.exists() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
             }
             Err(message) => {
                 bump(summary, "conflicts");
