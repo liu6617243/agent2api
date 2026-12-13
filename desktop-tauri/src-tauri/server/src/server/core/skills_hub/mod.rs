@@ -241,14 +241,37 @@ pub fn overview() -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    //
+    // ── 墓碑里的名字不进并集（2026-12-13 修）────────────────────
+    // 它不只是一颗芯片：仪表盘副标题的「M 个未收纳」= `visibleSkills − skillCount`。
+    // 两个数各按一套口径算，而 `skillCount` 走的是 `live_skill_names()`（排墓碑），
+    // 这里原先不排 —— 于是**同一个墓碑条目被减了一次**，凭空多出「1 个未收纳」。
+    //
+    // 报障现场：删掉 `wmpf-miniapp-workbench` 之后，卡片写「108 份原始副本 ·
+    // 1 个未收纳」，而待办区「全部待办 0」、收纳页「一切就绪」。三处各自都对，
+    // 因为待办/收纳走的是 `plan.actions`（墓碑已过滤），只有这里没过滤。
+    //
+    // 判据：`uncollected` 想回答的是「扫到了、但还没进中央的」。已立墓碑的
+    // 条目用户明确说过不要，它既不该算「可见」，更不该算「待收纳」——
+    // 否则删一个技能就在卡片上留下一条永远消不掉的「未收纳」。
     let mut visible: Vec<String> = Vec::new();
     for item in &scanned_rows {
         let name = text(item, "name");
-        if !name.is_empty() && !visible.contains(&name) {
+        if name.is_empty() || store::is_deleted(&manifest, &name) {
+            continue;
+        }
+        if !visible.contains(&name) {
             visible.push(name);
         }
     }
+    // 台账那一支同样要排墓碑。正常路径下 `remove()` 会连台账条目一起删掉，
+    // 所以这里通常筛不到东西；但「跨设备同步把条目带回来、墓碑没跟过来」
+    // 这类情形一旦发生，`visibleSkills − skillCount` 又会凭空 +1。
+    // 判据必须和上面那一支一致 —— 两条入口、一套口径。
     for name in manifest_map.keys() {
+        if store::is_deleted(&manifest, name) {
+            continue;
+        }
         if !visible.contains(name) {
             visible.push(name.clone());
         }
