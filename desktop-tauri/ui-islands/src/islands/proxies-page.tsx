@@ -4,7 +4,7 @@ import * as React from 'react'
 import { mountOnPage } from '../island-lazy'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge, Button, Card, CardHeader, Checkbox,
+  Badge, Button, Card, CardHeader, Checkbox, Popover, PopoverContent, PopoverHeader, PopoverTitle, PopoverTrigger,
   ResponsiveSheet, SearchInput, SegmentedControl, Select, SelectContent,
   SelectItem, SelectTrigger, SelectValue, Spinner, StatusDot, Switch, Table, TableBody, TableCell,
   TableHead, TableHeader, TableRow, cn,
@@ -22,10 +22,10 @@ import {
   getSnapshot as getSubSnapshot, loadSection, subscribe as subscribeSubs,
 } from './proxies-sub-state'
 import { KernelBar, SubscriptionManagerDialog } from './proxies-sub-view'
-import { COL_CLASS, closeColumnPanel, repaintColumnWidths, setupColumns, visibleColumns } from './proxies-columns'
+import { COL_CLASS, closeColumnPanel, headerAlign as proxyHeaderAlign, repaintColumnWidths, setupColumns, visibleColumns } from './proxies-columns'
 import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
-import { proxyServiceLabels } from '../../../ui-shared/proxy-usage'
+import { formatProxyUsageAccount, proxyServiceLabels } from '../../../ui-shared/proxy-usage'
 import { clashProviderLabel } from '../../../ui-shared/clash-proxy'
 import { shouldShowProxyRetirement } from '../../../ui-shared/proxy-retirement'
 import { ProxyRetirementDialog } from '../../../ui-shared/proxy-retirement-dialog'
@@ -147,9 +147,9 @@ function ProxiesPage() {
         /* 订阅节点的来源标注：所属订阅名（找不到就写「订阅」），孤儿单独说 ——
            这条说明是用户判断「这节点哪儿来的、要改去哪个弹窗」的唯一入口 */
         const subName = item.providerId ? subs.find(sub => sub.id === item.providerId)?.name : ''
-        return <div className='flex min-w-0 flex-col gap-0.5'>
+        return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
           <span className='truncate text-[12.5px] font-medium' title={item.name || t('未命名')}>{item.name || t('未命名')}</span>
-          <span className='flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground'>
+          <span className='proxy-cell-line flex min-w-0 items-center gap-1.5 text-[10.5px] text-muted-foreground'>
             {protocolText ? <>
               <span className='shrink-0 font-mono'>{protocolText}</span>
               <span className='opacity-45' aria-hidden='true'>·</span>
@@ -192,7 +192,7 @@ function ProxiesPage() {
         }
         const address = poolItemAddress(item)
         if (!address && item.resolveError) {
-          return <div className='flex min-w-0 items-center gap-1.5'>
+          return <div className='proxy-cell-inline flex min-w-0 items-center gap-1.5'>
             <span className='min-w-0 truncate text-xs leading-[1.5] text-destructive' title={item.resolveError}>
               {item.resolveError}
             </span>
@@ -204,7 +204,7 @@ function ProxiesPage() {
         const scheme = /^[a-z0-9]+:\/\//i.exec(address)?.[0] ?? ''
         const rest = scheme && address.length > scheme.length ? address.slice(scheme.length) : address
         const copied = copiedId === item.id
-        return <div className='flex min-w-0 items-center gap-1.5'>
+        return <div className='proxy-cell-inline flex min-w-0 items-center gap-1.5'>
           <span className='min-w-0 truncate font-mono text-xs leading-[1.5] text-subtle'
             title={item.resolveError || address}>
             {rest !== address ? <span className='text-muted-foreground'>{scheme}</span> : null}
@@ -225,10 +225,40 @@ function ProxiesPage() {
       case 'usage': {
         const services = proxyServiceLabels(item, t)
         const usedBy = item.usedBy || []
-        const accountLine = usedBy.length ? t('{n} 个账号在用', { n: usedBy.length }) : ''
-        return <div className='flex min-w-0 flex-col gap-0.5'>
-          {accountLine ? <span className='truncate text-[11.5px] text-subtle'
-            title={usedBy.map(entry => entry.name || entry.id).join(t('、'))}>{accountLine}</span> : null}
+        const accountLine = usedBy.length
+          ? t('{n} 个账号在用', { n: usedBy.length })
+          : ''
+        const accountSummary = usedBy.map(formatProxyUsageAccount).filter(Boolean).join(t('、'))
+        return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
+          {accountLine ? <Popover>
+            <PopoverTrigger
+              type='button'
+              className='w-fit max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[11.5px] text-subtle underline decoration-dashed underline-offset-2 hover:text-foreground'
+              title={accountSummary}>
+              {accountLine}
+            </PopoverTrigger>
+            <PopoverContent align='start' className='w-72 p-0'>
+              <PopoverHeader className='border-b border-border px-3 py-2'>
+                <PopoverTitle className='text-[12px] font-medium'>{accountLine}</PopoverTitle>
+              </PopoverHeader>
+              <div className='max-h-60 overflow-y-auto px-3 py-2'>
+                <ul className='m-0 flex list-none flex-col gap-1.5 p-0'>
+                  {usedBy.map((entry, idx) => {
+                    const provider = entry.providerLabel || entry.provider || ''
+                    const accountName = entry.name || entry.id || t('未命名')
+                    return <li key={entry.id || `${provider}-${accountName}-${idx}`}
+                      className='flex items-center justify-between gap-2 text-[12px] leading-snug'>
+                      <div className='flex min-w-0 items-center gap-1.5'>
+                        {provider ? <Badge variant='secondary' className='shrink-0 px-1.5 py-0 text-[10.5px] font-normal'>{provider}</Badge> : null}
+                        <span className='truncate text-foreground' title={accountName}>{accountName}</span>
+                      </div>
+                      {entry.enabled === false ? <span className='shrink-0 text-[10.5px] text-muted-foreground'>{t('已禁用')}</span> : null}
+                    </li>
+                  })}
+                </ul>
+              </div>
+            </PopoverContent>
+          </Popover> : null}
           {services.length ? <span className='truncate text-[10.5px] text-muted-foreground'
             title={services.join(t('、'))}>{services.join(' · ')}</span> : null}
           {!accountLine && !services.length ? <span className='text-[11.5px] text-muted-foreground'>{t('暂未使用')}</span> : null}
@@ -268,7 +298,7 @@ function ProxiesPage() {
         </span>
       }
       case 'test': {
-        if (snapshot.testing === item.id) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'><Spinner />{t('测试中…')}</span>
+        if (snapshot.testing === item.id) return <span className='proxy-cell-inline flex items-center gap-1.5 text-[11.5px] text-muted-foreground'><Spinner />{t('测试中…')}</span>
         const last = item.lastTest
         /* 没有端口的订阅节点不是「不可用」：端口是懒分配的（被账号引用才开），
            而测试走内核的统一测试口、不依赖专用端口 —— 照 resolveError 画红会让
@@ -283,12 +313,12 @@ function ProxiesPage() {
           </div>
         }
         if (item.resolveError) {
-          return <div className='flex min-w-0 flex-col gap-0.5'>
-            <span className='flex items-baseline gap-1.5'>
+          return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
+            <span className='proxy-cell-line flex items-baseline gap-1.5'>
               <StatusDot variant='destructive' className='translate-y-[-1px]' />
               <span className='text-[12px] text-destructive'>{t('不可用')}</span>
             </span>
-            {last?.at ? <span className='flex min-w-0 items-baseline gap-1 text-[10.5px] text-muted-foreground'>
+            {last?.at ? <span className='proxy-cell-line flex min-w-0 items-baseline gap-1 text-[10.5px] text-muted-foreground'>
               <span className='shrink-0 font-mono'>{formatTime(last.at)}</span>
               {testPassed(last) && last.ip ? <>
                 <span className='opacity-45' aria-hidden='true'>·</span>
@@ -297,7 +327,7 @@ function ProxiesPage() {
             </span> : null}
           </div>
         }
-        if (!last?.at) return <span className='flex items-center gap-1.5 text-[11.5px] text-muted-foreground'>
+        if (!last?.at) return <span className='proxy-cell-inline flex items-center gap-1.5 text-[11.5px] text-muted-foreground'>
           <StatusDot variant='muted' />{t('未检测')}</span>
         /* 颜色只落在状态点上、文字是常规色：结果一眼能扫，整列却不吵。
            时间在前、出口 IP 或失败原因在后 —— 时间永远不会被长文案挤掉。
@@ -308,13 +338,13 @@ function ProxiesPage() {
         /* 第二段：成功显示出口 IP、失败显示原因。批量测速（走内核 delay 接口）
            拿不到 IP，这时 detail 是空串 —— 分隔点跟着一起省掉 */
         const detail = ok ? (last.ip || '') : (last.error || t('连接失败'))
-        return <div className='flex min-w-0 flex-col gap-0.5'>
-          <span className='flex items-baseline gap-1.5'>
+        return <div className='proxy-cell-stack flex min-w-0 flex-col gap-0.5'>
+          <span className='proxy-cell-line flex items-baseline gap-1.5'>
             <StatusDot variant={ok ? 'success' : 'destructive'} className='translate-y-[-1px]' />
             <span className='text-[12px]'>{ok ? t('可用') : t('失败')}</span>
             <span className='font-mono text-[10.5px] text-muted-foreground'>{durationText(last.durationMs)}</span>
           </span>
-          <span className='flex min-w-0 items-baseline gap-1 text-[10.5px]'>
+          <span className='proxy-cell-line flex min-w-0 items-baseline gap-1 text-[10.5px]'>
             <span className='shrink-0 font-mono text-muted-foreground'>{formatTime(last.at)}</span>
             {detail ? <>
               <span className='opacity-45' aria-hidden='true'>·</span>
@@ -532,7 +562,8 @@ function ProxiesPage() {
       <div className='models-table-wrap'>
         <Table container={false} className='models-table proxies-table'>
           <colgroup>{columns.map(column => <col key={column.key} data-col={column.key} className={COL_CLASS[column.key] || undefined} />)}</colgroup>
-          <TableHeader><TableRow>{columns.map(column => <TableHead key={column.key} data-col={column.key} className={`ta-${column.align}`}>
+          <TableHeader><TableRow>{columns.map(column => <TableHead key={column.key} data-col={column.key}
+            className={`ta-${column.key === 'pick' ? column.align : proxyHeaderAlign()}`}>
             {column.key === 'pick' ? <Checkbox checked={allPicked} indeterminate={somePicked} disabled={!shownIds.length || browseLocked}
               aria-label={t('全选当前筛选出的出口')} onCheckedChange={next => setAllPicked(shownIds, next)} /> : column.label}
           </TableHead>)}</TableRow></TableHeader>

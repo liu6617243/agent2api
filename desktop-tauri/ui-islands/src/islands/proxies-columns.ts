@@ -24,14 +24,13 @@ import { t } from '../i18n'
 type Align = 'left' | 'center' | 'right'
 
 /** 列声明（`key` 与渲染出的 `<th data-col>` / `<col data-col>` 三处同名） */
-export type ProxyColumn = { key: string; label: string; align?: Align }
+export type ProxyColumn = { key: string; label: string; align?: Align; legacyAlign?: Align }
 
 /**
- * 八列：勾选 / 节点 / 地址 / 使用情况 / 启用 / 延迟 / 最近检测 / 操作。
+ * 八列：勾选 / 代理名称 / 地址 / 使用情况 / 启用 / 延迟 / 最近检测 / 操作。
  *
- * 默认对齐照接入前的口径：勾选与启用居中（那两格装的是控件，居中的中轴更整齐）、
- * 操作居右（贴住表格右缘是一条整齐的竖线）、延迟居中（一列彩色数字，等宽轴对齐）、
- * 其余左对齐（地址与失败原因是长文本）。
+ * 默认对齐：短列（选择 / 使用情况 / 启用 / 延迟 / 最近检测）居中，长文本（代理名称 / 地址）居左，
+ * 操作贴右；表头由列设置的「表头对齐」统一控制（默认居中）。
  * 「勾选」在表头那一格是全选复选框、没有文案，但列设置面板里得有个名字 ——
  * 空串会退化成原始 key（与账号表的「选择」同一条约定）。
  */
@@ -39,13 +38,13 @@ export const PROXY_COLUMNS: readonly ProxyColumn[] = [
   { key: 'pick', label: t('选择'), align: 'center' },
   { key: 'name', label: t('代理名称') },
   { key: 'addr', label: t('地址') },
-  { key: 'usage', label: t('使用情况') },
+  { key: 'usage', label: t('使用情况'), align: 'center', legacyAlign: 'left' },
   { key: 'state', label: t('启用'), align: 'center' },
   // 列名叫「延迟」而不是「连接速度」（2026-12-05 用户报「连接速度跟延迟是一个
   // 意思吗」后改名）：这一列装的是**一次探测请求的往返耗时**，单位 ms/s，
   // 越小越好 —— 与带宽、下载速度无关。叫「速度」会让人以为单位是 Mbps。
   { key: 'speed', label: t('延迟'), align: 'center' },
-  { key: 'test', label: t('最近检测') },
+  { key: 'test', label: t('最近检测'), align: 'center', legacyAlign: 'left' },
   { key: 'act', label: t('操作'), align: 'right' },
 ]
 
@@ -67,6 +66,7 @@ export const COL_SETTINGS_ID = 'proxies'
 export type ColSettingsHandle = {
   apply<C extends { key: string }>(columns: C[]): (C & { align: Align })[]
   config(): unknown
+  headerAlign?(): Align
 }
 
 /**
@@ -78,7 +78,7 @@ type ColumnsWindow = {
     register(spec: {
       id: string
       label?: string
-      columns: readonly { key: string; label?: string; align?: Align }[]
+      columns: readonly { key: string; label?: string; align?: Align; legacyAlign?: Align }[]
       mount?: () => Element | null
       buttonPlacement?: 'first' | 'last'
       onChange?: () => void
@@ -107,6 +107,11 @@ export function visibleColumns(): (ProxyColumn & { align: Align })[] {
   return PROXY_COLUMNS.map(column => ({ ...column, align: column.align ?? 'left' }))
 }
 
+/** 当前表头对齐方式（默认居中） */
+export function headerAlign(): Align {
+  return handle?.headerAlign?.() ?? 'center'
+}
+
 /** 让列宽层重新对一遍把手与覆盖值（表头重画、列集合变化后调；幂等） */
 export function repaintColumnWidths(): void {
   columnsWindow().wbTableColumns?.repaint?.(COL_SETTINGS_ID)
@@ -133,6 +138,7 @@ export function setupColumns(onChange: () => void): boolean {
       key: column.key,
       label: column.label,
       align: column.align ?? 'left',
+      legacyAlign: column.legacyAlign,
     })),
     mount: () => document.querySelector('.page[data-page="proxies"] .panel-head .head-actions'),
     buttonPlacement: 'last',
