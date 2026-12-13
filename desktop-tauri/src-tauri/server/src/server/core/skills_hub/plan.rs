@@ -392,6 +392,20 @@ fn hub_extra(manifest: &Value) -> Vec<Value> {
         if recorded.contains_key(&name) {
             continue;
         }
+        // ── 用户明确解除过登记的，不再列成「中央未登记」（2026-12-13）──
+        //
+        // 共用真身时（`skillsDir` 指向 AgentHub 的 `.agent_skills/skills`）
+        // 删除只收敛本机这一侧：台账条目删掉、真身与链接原地不动（见
+        // `remove` 的注释）。于是下一轮扫描会看到「中央有这个目录、台账里
+        // 没有」，把它判成「中央未登记」—— 用户刚删掉的东西立刻以另一种
+        // 名义回到待办列表里，点「纳管」也只是重复同一次失败。
+        //
+        // 墓碑（`manifest.deleted`）正是「解除过登记」的凭据：它在**本机**
+        // 台账里，不影响共享仓库那份 manifest，所以既不改变 AgentHub 的
+        // 可见性，也让本机不再反复提示。
+        if store::is_deleted(manifest, &name) {
+            continue;
+        }
         let dir = store::skills_dir().join(&name);
         rows.push(json!({
             "name": name,
@@ -1667,9 +1681,27 @@ pub fn adopt(name: &str) -> Result<Value, String> {
     }
     let entry = scan_entry(&dir, name)?;
     let result = store::import_skill(&entry)?;
+    // ── 只认「真的写进台账了」那两个动作（2026-12-13）─────────────
+    //
+    // 原先这里对 `import_skill` 的任何 `Ok` 都当成功，直接回 `ok: true`。
+    // 但 `import_skill` 的 `Ok` 包含三个出口：`adopted` / `source-added` /
+    // `imported` 是真写了台账，`conflict` 是**什么都没写**（中央已有同名不同
+    // 内容）。把 `conflict` 报成成功，界面就会说「已纳入台账」，而台账里一条
+    // 没有 —— 用户随后在仪表盘看到「中央未登记」永远消不掉，点「纳管」也没用。
+    //
+    // 这是 `adopt` 唯一能确定的失败态：目录在中央、却没有能被记进台账的理由。
+    // 报出来（而不是静默 Ok）才能让自动分发的 `adopted` 计数停下来、进冷却。
+    let action = text_of(&result, "action");
+    if action == "conflict" {
+        return Err(result
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("中央已存在同名不同内容的技能，纳管会覆盖它，需要人工确认")
+            .to_string());
+    }
     Ok(json!({
         "ok": true,
-        "action": text_of(&result, "action"),
+        "action": action,
         "name": name,
     }))
 }
@@ -1722,12 +1754,20 @@ pub fn remove(name: &str) -> Result<Value, String> {
         map.remove(name);
     }
     store::save_manifest(&next)?;
-    // 墓碑：下一轮扫描看见工具目录里的残留副本也不会把它收回来。
-    // 共用仓库不立：真身还在对方手里、对方还在用，把它标成「已删」只会让本机
-    // 以后认不回来 —— 共享模式下的删除是「解除本机登记」，不是「销毁技能」。
-    if !shared {
-        store::tombstone(name, "用户删除")?;
-    }
+    // ── 墓碑：两种模式都要立（2026-12-13 修）──────────────────────
+    //
+    // 原先共用仓库不立，理由是「真身还在对方手里、把它标成已删会让本机以后
+    // 认不回来」。前半句对，后半句**不成立**：墓碑写在**本机**自己的
+    // `manifest.json` 里（`~/.agent2api/skills-hub/manifest.json`），根本不碰
+    // 共享仓库那份（`~/.agent_skills/manifest.json`）。AgentHub 的可见性一点
+    // 没变，变的是本机不再把这个目录列成「中央未登记」。
+    //
+    // 不立的后果正是用户这次撞上的循环：共用模式下删除只摘本机台账、真身留在
+    // 原地 → 下一轮 `hub_extra` 又把它当「中央未登记」→ 仪表盘提示、点「纳管」
+    // → 纳管把台账写回去 → 用户再删 → …。立了墓碑 `hub_extra` 就跳过它（同一
+    // 次改动里给 `hub_extra` 补的判据），语义也才与「删除 = 解除本机登记」一致：
+    // **解除过登记的东西不该继续出现在待登记列表里**。
+    store::tombstone(name, if shared { "用户解除本机登记" } else { "用户删除" })?;
     Ok(json!({ "name": name, "trash": trashed, "mounts": removed_mounts, "shared": shared }))
 }
 

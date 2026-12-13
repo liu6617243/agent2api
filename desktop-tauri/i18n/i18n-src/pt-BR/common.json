@@ -2653,5 +2653,8 @@
   "自动同步": "Sincronização automática",
   "决定「什么时候自动跑」；手动「立即同步」不受这两项影响": "Define quando a sincronização roda sozinha. O \"Sincronizar agora\" manual ignora os dois itens.",
   "设备清单本身只来自记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态（用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，各有各的包）。「最后同步」本机行取四个模块里最近的那一次，悬停看是哪一个；其他设备取它那个记忆包的修改时间 —— 那个包是它上传的那一刻写的。": "A lista de dispositivos vem apenas dos pacotes do hub de memória: cada dispositivo envia um pacote para a própria raiz, então isto lista pacotes, não status online (Uso / Habilidades / Pool de contas têm cada um sua pasta remota e seu pacote). Em \"Última sincronização\", a linha local usa a execução mais recente entre os quatro módulos — passe o mouse para ver qual; os outros dispositivos usam o mtime do pacote de memória, gravado no momento do envio.",
-  "{name}：{time}": "{name}: {time}"
+  "{name}：{time}": "{name}: {time}",
+  "技能名": "Nome da skill",
+  "中央未登记（{n}）": "Não registradas no hub ({n})",
+  "中央库里已经有这个技能的真身，台账里却没有记录；点「纳管」只补登记，不动任何文件。": "A pasta real já existe no hub central, mas falta no manifesto. \"Adotar\" apenas registra e não altera nenhum arquivo."
 }

@@ -2663,5 +2663,8 @@
   "自动同步": "Auto sync",
   "决定「什么时候自动跑」；手动「立即同步」不受这两项影响": "Controls when syncing runs on its own. A manual \"Sync now\" ignores both settings.",
   "设备清单本身只来自记忆中枢的包：远端每台设备各自上传一个包，这里列的是包，不是在线状态（用量统计 / 技能仓库 / 号池管家各自传到自己的根目录，各有各的包）。「最后同步」本机行取四个模块里最近的那一次，悬停看是哪一个；其他设备取它那个记忆包的修改时间 —— 那个包是它上传的那一刻写的。": "Device list itself comes only from the memory hub packages: each device uploads one package to its own root, so this lists packages, not online status (Usage / Skills / Account pool each have their own remote folder and their own package). For \"Last sync\", the local row uses the most recent run across all four modules — hover to see which one; other devices use their memory package mtime, written the moment they uploaded it.",
-  "{name}：{time}": "{name}: {time}"
+  "{name}：{time}": "{name}: {time}",
+  "技能名": "Skill name",
+  "中央未登记（{n}）": "Unregistered in hub ({n})",
+  "中央库里已经有这个技能的真身，台账里却没有记录；点「纳管」只补登记，不动任何文件。": "The real folder already exists in the central hub but is missing from the manifest. \"Adopt\" only records it and never touches any file."
 }

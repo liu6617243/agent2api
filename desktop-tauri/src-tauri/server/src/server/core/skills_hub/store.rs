@@ -525,6 +525,31 @@ pub fn import_skill(entry: &Value) -> Result<Value, String> {
 
     if dest.exists() {
         let old = manifest_skill(&manifest, &name).clone();
+        // ── 「纳管」：目录已在中央、台账里却没有这条记录 ──────────
+        //
+        // 这是 `plan::adopt` 唯一会走到的分支（它的 `dir` 就是
+        // `skills_dir()/<name>`，所以 `dest` 必然已存在）。原先这里直接落到
+        // 下面的 `conflict` 出口：`old` 是 Null → `old_hash` 为空串 → 与
+        // `incoming_hash` 不等 → 返回「中央已存在同名不同内容的技能」。
+        // `adopt` 又只判 `Ok(_)` 就当成功，于是界面报「已纳入台账」、台账里
+        // 一条没写，下一轮扫描又把它当「中央未登记」列出来 —— 2026-12-13
+        // 用户报的「删了技能、仪表盘有提示、去收纳页什么都没有」正是这条链。
+        //
+        // 台账里**没有记录**时根本不存在「内容不同」这回事：没有旧记录可比。
+        // 此时正确动作是只补台账、不复制（`dest` 已经是真身）、不判冲突。
+        if !old.is_object() {
+            let real_hash = scan::tree_hash_fresh(&dest);
+            let record = record_from_entry(entry, &name, &real_hash, "adopt");
+            if let Some(map) = manifest.get_mut("skills").and_then(Value::as_object_mut) {
+                map.insert(name.clone(), record);
+            }
+            // 纳管 = 用户明确要它回来，墓碑必须清掉
+            if let Some(map) = manifest.get_mut("deleted").and_then(Value::as_object_mut) {
+                map.remove(&name);
+            }
+            save_manifest(&manifest)?;
+            return Ok(json!({ "action": "adopted", "name": name, "treeHash": real_hash }));
+        }
         let old_hash = old.get("treeHash").and_then(Value::as_str).unwrap_or("");
         if !incoming_hash.is_empty() && old_hash == incoming_hash {
             // 同内容：只补来源记录
@@ -549,6 +574,30 @@ pub fn import_skill(entry: &Value) -> Result<Value, String> {
     copy_dir_all(&source_dir, &dest)?;
     // 写入后立刻读：必须绕过缓存（写入前刚比对过两边哈希）。
     let real_hash = scan::tree_hash_fresh(&dest);
+    let record = record_from_entry(entry, &name, &real_hash, "import");
+    if let Some(map) = manifest.get_mut("skills").and_then(Value::as_object_mut) {
+        map.insert(name.clone(), record);
+    }
+    // 重新收纳 = 用户明确要它回来，墓碑必须清掉，否则下一轮扫描又跳过它
+    if let Some(map) = manifest.get_mut("deleted").and_then(Value::as_object_mut) {
+        map.remove(&name);
+    }
+    save_manifest(&manifest)?;
+    Ok(json!({ "action": "imported", "name": name, "treeHash": real_hash }))
+}
+
+/// 由扫描条目拼一条台账记录。
+///
+/// ── 为什么要抽成函数（2026-12-13）─────────────────────────────
+/// 「复制进中央」与「中央已有目录、只补台账」（纳管）写的是**同一个结构**：
+/// 名字 / 描述 / 版本 / 树哈希 / 来源 / 挂载 / 历史。原先只有复制那条路径有
+/// 这段拼装，纳管只能绕道 `import_skill` 的复制分支 —— 而那条分支的前提是
+/// `dest` 不存在，纳管时 `dest` 恰恰已存在，于是恒落到「同名不同内容」。抽出
+/// 来共用，纳管与收纳写出的台账就不会再是两份不一样的东西。
+///
+/// `action` 只影响历史里那一句说明（`import` = 收纳自某处，`adopt` = 就地纳管），
+/// 记录的其他字段与它无关。
+fn record_from_entry(entry: &Value, name: &str, real_hash: &str, action: &str) -> Value {
     let sources: Vec<Value> = entry
         .get("sources")
         .and_then(Value::as_array)
@@ -574,9 +623,14 @@ pub fn import_skill(entry: &Value) -> Result<Value, String> {
         })
         .collect::<Vec<String>>()
         .join(", ");
-    let record = json!({
+    let detail = if action == "adopt" {
+        format!("就地纳管（中央已有真身，{source_text}）")
+    } else {
+        format!("收纳自 {source_text}")
+    };
+    json!({
         "name": name,
-        "skillName": entry.get("skillName").and_then(Value::as_str).unwrap_or(&name),
+        "skillName": entry.get("skillName").and_then(Value::as_str).unwrap_or(name),
         "description": entry.get("description").and_then(Value::as_str).unwrap_or(""),
         "version": entry.get("version").and_then(Value::as_str).unwrap_or(""),
         "treeHash": real_hash,
@@ -584,19 +638,10 @@ pub fn import_skill(entry: &Value) -> Result<Value, String> {
         "mounts": [],
         "mergeHistory": [{
             "at": now_iso(),
-            "action": "import",
-            "detail": format!("收纳自 {source_text}"),
+            "action": action,
+            "detail": detail,
         }],
-    });
-    if let Some(map) = manifest.get_mut("skills").and_then(Value::as_object_mut) {
-        map.insert(name.clone(), record);
-    }
-    // 重新收纳 = 用户明确要它回来，墓碑必须清掉，否则下一轮扫描又跳过它
-    if let Some(map) = manifest.get_mut("deleted").and_then(Value::as_object_mut) {
-        map.remove(&name);
-    }
-    save_manifest(&manifest)?;
-    Ok(json!({ "action": "imported", "name": name, "treeHash": real_hash }))
+    })
 }
 
 /// 登记一处挂载（幂等：同一路径只留一条）。

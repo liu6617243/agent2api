@@ -2,7 +2,7 @@ import * as React from 'react'
 import { Badge, Button, MetricCard, MetricGrid, MetricLabel, MetricValue, Tooltip, TooltipArrow, TooltipContent, TooltipProvider, TooltipTrigger, confirmDialog } from '@ui'
 import { t } from '../i18n'
 import * as s from './skills-hub-api'
-import { Empty, Panel, Section, ago, num, sizeText, toast, useLoad } from './skills-hub-shared'
+import { Empty, Panel, Section, ago, errorText, num, sizeText, toast, useLoad } from './skills-hub-shared'
 
 /**
  * 技能仓库 · 收纳。
@@ -44,6 +44,8 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
   const [reportFile, setReportFile] = React.useState('')
   const [reportBody, setReportBody] = React.useState('')
   const [reportError, setReportError] = React.useState('')
+  /** 正在纳管的技能名（单条，避免同一行被连点）。 */
+  const [adopting, setAdopting] = React.useState('')
 
   // 收纳与分发是**两个方向**，必须能分开执行（2026-12-12 用户原话：「分开显示
   // 有啥意义啊？分开就是为了让我可以选择是只做收纳还是只做分发」）。原先一颗
@@ -196,6 +198,29 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
   const publishDeferred = Math.max(0, publishPlanned - publishRows.length)
   const modeText = plan?.mode === 'copy' ? t('复制模式') : t('Junction 共用模式')
 
+  // ── 「纳管」单条执行（2026-12-13）─────────────────────────────
+  //
+  // 这一页要能**逐条办掉** `hubExtra`。不放进上面那张「这次收纳会做什么」
+  // 的表里，是因为纳管不属于收纳动作：它只补台账、不动磁盘，与 `import` /
+  // `mount` 完全两回事，混进去会让「这次收纳会做什么」的语义变糊。
+  //
+  // 纳完必须 `preview.reload()`：台账变了、`hubExtra` 少一条，不重扫的话
+  // 用户点完按钮看到列表纹丝不动，会以为没生效（这正是仪表盘那条「点了纳管
+  // 没反应」的同一个观感问题）。
+  const adoptOne = async (name: string) => {
+    setAdopting(name)
+    try {
+      await s.adoptSkill(name)
+      toast(t('已纳入台账：{name}', { name }), 'ok')
+      preview.reload()
+      onChanged()
+    } catch (error) {
+      toast(t('纳入失败：{error}', { error: errorText(error) }), 'err')
+    } finally {
+      setAdopting('')
+    }
+  }
+
   return (
     <Panel loading={preview.loading} error={preview.error} onRetry={preview.reload}>
       <div className='sk-sync'>
@@ -319,6 +344,58 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
               // 不要给一颗点了什么都不会发生的按钮。
               <Empty>{t('暂时没有可立即分发的技能：先把上面列出的技能收纳进中央。')}</Empty>
             )}
+          </Section>
+        ) : null}
+
+        {/* ── 中央未登记：中央库里有目录、台账里没有记录 ────────────
+            ── 为什么这块必须有（2026-12-13 用户报障）─────────────────
+            用户原话：「我删除了一个技能，仪表盘页有提示，但是按提示去收纳页
+            又什么也看不到」。
+
+            根因不止一处，但最直接的就是**这一页原先根本不渲染 `plan.hubExtra`**
+            （全文 grep 命中 0）。而仪表盘把 `hubExtra` 算进待办、`hubTodo()`
+            给出的去处正是 `sync`（本页）—— 于是「卡片上写 1 项待办 → 点进来
+            一片空白」。这正是本文件反复强调的那条判据的反例：**卡片上的数字
+            必须等于点进去能逐条办掉的事**，数字算进来了、办事的地方却没画出来。
+
+            形态与仪表盘那张卡对齐：一行一个技能名 + 一个「纳管」按钮。
+            `isLink` 的条目不能纳管（后端 `plan::adopt` 会拒绝「这是链接不是
+            真身」），所以那类只显示「悬空链接」说明、不给按钮。 */}
+        {plan && plan.hubExtra.length > 0 ? (
+          <Section
+            title={t('中央未登记（{n}）', { n: num(plan.hubExtra.length) })}
+            hint={t('中央库里已经有这个技能的真身，台账里却没有记录；点「纳管」只补登记，不动任何文件。')}
+          >
+            <div className='sk-table'>
+              <div className='sk-table-head'>
+                <span>{t('技能名')}</span>
+                <span>{t('状态')}</span>
+                <span />
+              </div>
+              {plan.hubExtra.map(item => (
+                <div key={item.name} className='sk-table-row'>
+                  <span className='sk-cell-name' title={item.path}>{item.name}</span>
+                  <span>
+                    {item.isLink
+                      ? t('悬空链接，指向的真身已不在')
+                      : t('中央有目录，台账里没有记录')}
+                  </span>
+                  <span>
+                    {item.isLink ? null : (
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='ghost'
+                        disabled={adopting === item.name}
+                        onClick={() => void adoptOne(item.name)}
+                      >
+                        {adopting === item.name ? t('纳管中…') : t('纳管')}
+                      </Button>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
           </Section>
         ) : null}
 
