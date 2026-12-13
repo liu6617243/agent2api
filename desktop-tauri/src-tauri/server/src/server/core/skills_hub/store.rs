@@ -957,6 +957,47 @@ pub fn is_deleted(manifest: &Value, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 墓碑的落碑时刻（毫秒）。`deleted[name].at` 是 `now_iso()` 写的 RFC3339；
+/// 老数据可能缺 `at`（例如 2026-12 之前手工写进去的 `dist`），返回 `None`。
+pub fn tombstone_ms(manifest: &Value, name: &str) -> Option<i64> {
+    let at = manifest.get("deleted")?.get(name)?.get("at")?.as_str()?;
+    chrono::DateTime::parse_from_rfc3339(at)
+        .ok()
+        .map(|moment| moment.timestamp_millis())
+}
+
+/// 「先前删掉、之后又被装回来」—— 墓碑里有名字，但磁盘上这一份的 mtime
+/// **晚于**落碑时刻。
+///
+/// ── 为什么需要这个判据（2026-12-13 报障）──────────────────────
+/// 用户原话：「我通过 workbuddy 添加了一个新 skills，agent2api 现在没有识别
+/// 出这个技能，一点提示都没有」。
+///
+/// 现场：用户在 Agent2API 里删掉 `wmpf-miniapp-workbench`（立墓碑
+/// 15:20:00），四小时后 WorkBuddy 把同一个技能重装回 `~/.workbuddy/skills`
+/// （`_user_meta.json` 的 `installedAt` = 19:23:07）。`is_deleted()` 只看
+/// 「名字在不在墓碑里」，看不见时间 —— 于是把这份**新装的**当成「用户说过
+/// 不要的那个」，整条链路（去重、孤儿、待办、提示数）全部静默忽略。
+///
+/// 判据：墓碑记录的是「那一刻的决定」，不是永久禁令。磁盘上出现比墓碑更晚
+/// 的实体，只有一个合理解释 —— 用户改主意了，只是没在本程序里点「恢复」。
+/// 这种情况必须让他看见、并且能一键收回，而不是无声丢掉。
+///
+/// 反过来说，`mtime` **早于**墓碑的条目仍是「删除没清干净」的残留（见
+/// `dist` / `electron-app-uninstall-selfheal` 那两条悬空链接），继续按墓碑
+/// 挡掉，不反复骚扰。
+pub fn revived_after_tombstone(manifest: &Value, skill: &Value) -> bool {
+    let name = skill.get("name").and_then(Value::as_str).unwrap_or("");
+    if name.is_empty() {
+        return false;
+    }
+    let Some(at) = tombstone_ms(manifest, name) else {
+        return false;
+    };
+    let mtime = skill.get("mtimeMs").and_then(Value::as_i64).unwrap_or(0);
+    mtime > at
+}
+
 // ─── 冲突队列 ────────────────────────────────────────────────
 
 pub fn load_conflicts() -> Vec<Value> {

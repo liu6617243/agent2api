@@ -311,7 +311,14 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
                 const willImport = importing.has(item.name)
                 return (
                   <div key={`${item.tool}-${item.name}`} className='sk-table-row'>
-                    <span className='sk-cell-name' title={item.dir}>{item.name}</span>
+                    <span className='sk-cell-name' title={item.dir}>
+                      <span className='sk-cell-name-text'>{item.name}</span>
+                      {/* 「删过又装回来」必须写出来：用户上一秒刚删掉它，
+                          下一秒又看见同名的排队待收，不说清会觉得删除没生效。 */}
+                      {item.revived
+                        ? <span className='sk-tag-revived'>{t('先前删除过')}</span>
+                        : null}
+                    </span>
                     <span className='sk-cell-tool'>{item.tool}</span>
                     <span>{willImport
                       ? t('会：点「确认收纳」收进中央')

@@ -209,7 +209,20 @@ export type DuplicateItem = {
   basis: string
 }
 
-export type OrphanItem = { name: string; tool: string; dir: string; mtimeMs: number }
+export type OrphanItem = {
+  name: string
+  tool: string
+  dir: string
+  mtimeMs: number
+  /**
+   * 这个孤儿是「先前删掉、之后又被别的客户端装回来」的。
+   *
+   * 它照样进待收纳队列（`import_skill` 收纳时会顺手清墓碑），但界面上必须说
+   * 清来由 —— 否则用户刚把它删掉，下一秒又看见同名的东西排队待收，会以为
+   * 删除没生效。老后端没有这个字段，缺失按 `false` 处理。
+   */
+  revived?: boolean
+}
 export type HubExtraItem = { name: string; path: string; isLink: boolean; size?: number }
 
 /* ─── 预览 / 执行（`plan::plan` / `plan::execute`）──────────── */

@@ -254,10 +254,21 @@ pub fn overview() -> Value {
     // 判据：`uncollected` 想回答的是「扫到了、但还没进中央的」。已立墓碑的
     // 条目用户明确说过不要，它既不该算「可见」，更不该算「待收纳」——
     // 否则删一个技能就在卡片上留下一条永远消不掉的「未收纳」。
+    //
+    // ── 但「删了又被装回来」的必须算（2026-12-13 二次修）──────────
+    // 上一版这里一刀切排墓碑，结果是**把真实存在的待办也藏了**：WorkBuddy
+    // 在落碑四小时后把 `wmpf-miniapp-workbench` 重新装回渠道目录，本页于是
+    // 显示「0 个未收纳」，而它确实躺在磁盘上、也确实该被收进来。
+    // 判据改成与 `plan::is_actionable` 完全一致：墓碑 + 磁盘更晚 = 用户改主意
+    // → 算可见、算待收纳；墓碑 + 磁盘更早/不存在 = 删除残留 → 不算。
+    // 两边同口径，副标题的差额才与待办区、收纳页说的是同一件事。
     let mut visible: Vec<String> = Vec::new();
     for item in &scanned_rows {
         let name = text(item, "name");
-        if name.is_empty() || store::is_deleted(&manifest, &name) {
+        if name.is_empty() {
+            continue;
+        }
+        if store::is_deleted(&manifest, &name) && !store::revived_after_tombstone(&manifest, item) {
             continue;
         }
         if !visible.contains(&name) {

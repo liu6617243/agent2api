@@ -331,9 +331,19 @@ fn survey(config: &Value) -> Survey {
     // ⚠️ 这条判据**必须**与 `orphans` 那段共用（所以抽成闭包而不是各写一遍）。
     // 两处扫的是同一批渠道目录；判据一旦分叉，同一件事就会在界面上同时以
     // 「无事可做」和「待确认 1 个」两种说法出现 —— 2026-12-13 的报障现场。
+    //
+    // ── 墓碑不是永久禁令（2026-12-13 补）──────────────────────
+    // 原先这里只问 `is_deleted()`（名字在不在墓碑里），不问时间。于是「删掉
+    // 之后又被别的客户端装回来」的技能被整条链路静默忽略：不进去重、不进
+    // 孤儿、不进待办、不给任何提示 —— 用户看到的只是一句「暂无待办事项」。
+    //
+    // `revived_after_tombstone()` 补上时间维度：墓碑里有名字，但磁盘上这一份
+    // 比落碑时刻更晚 → 用户改主意了。放它进来，走正常的「收进中央」（
+    // `import_skill` 会顺手清掉墓碑）。见 `store::revived_after_tombstone`。
     let is_actionable = |skill: &Value| {
         !matches!(text_of(skill, "origin").as_str(), "system" | "link")
-            && !store::is_deleted(&manifest, &text_of(skill, "name"))
+            && (!store::is_deleted(&manifest, &text_of(skill, "name"))
+                || store::revived_after_tombstone(&manifest, skill))
     };
     let dedupe_input: Vec<Value> = skills.iter().filter(|skill| is_actionable(skill)).cloned().collect();
 
@@ -367,6 +377,12 @@ fn survey(config: &Value) -> Survey {
     // 立过墓碑 = 用户明确说过「这个我不要」。再把它列成待收纳，等于把用户的
     // 决定当成没发生。真要它回来，路径是「解除墓碑」（重新纳管会清墓碑），
     // 而不是靠一个点不动的提示反复骚扰。
+    //
+    // ⚠️ 2026-12-13 补：上面这段有一个前提 —— 墓碑之后磁盘**没有**再出现
+    // 这个东西。一旦它比墓碑更晚（别家客户端重新装回来了），前提就不成立：
+    // 「用户说过不要」指的是那一刻，不是永久。这种条目现在由 `is_actionable`
+    // 里的 `revived_after_tombstone()` 放行，照常进孤儿与收纳队列，点「确认
+    // 收纳」能真的收进来（`import_skill` 会顺手清掉墓碑）。
     let mut known: Vec<String> = Vec::new();
     if let Some(map) = manifest.get("skills").and_then(Value::as_object) {
         for (name, entry) in map {
@@ -393,6 +409,9 @@ fn survey(config: &Value) -> Survey {
                 "tool": skill.get("tool").cloned().unwrap_or(Value::Null),
                 "dir": skill.get("dir").cloned().unwrap_or(Value::Null),
                 "mtimeMs": skill.get("mtimeMs").cloned().unwrap_or(json!(0)),
+                // 「先前删掉、之后又被装回来」。界面上要说清这一条为什么又出现：
+                // 用户上一秒可能还以为自己删干净了，下一秒又看见它排队待收纳。
+                "revived": store::revived_after_tombstone(&manifest, skill),
             })
         })
         .collect();

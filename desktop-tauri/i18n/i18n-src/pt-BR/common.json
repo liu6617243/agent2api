@@ -2661,5 +2661,6 @@
   "工具目录里有、台账里没有的陌生目录。程序只标记、不会删除它们。": "Pastas desconhecidas que existem na pasta do cliente mas não no registro. O app apenas as sinaliza; nunca as apaga.",
   "会不会被收纳": "Será coletada",
   "会：点「确认收纳」收进中央": "Sim — 「Confirmar coleta」 a leva para o central",
-  "不会：与已有技能内容相同，会并入重复项": "Não — mesmo conteúdo de um skill existente, fundida como duplicata"
+  "不会：与已有技能内容相同，会并入重复项": "Não — mesmo conteúdo de um skill existente, fundida como duplicata",
+  "先前删除过": "Excluído anteriormente"
 }
