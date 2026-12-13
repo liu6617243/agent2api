@@ -327,12 +327,15 @@ fn survey(config: &Value) -> Survey {
     // 系统自带技能不参与去重收纳（不进中央、不挂载），墓碑里的技能也不再回来；
     // 指向别处的链接技能同样排除 —— 那是别人中枢挂进来的（见 `scan::scan_channel`），
     // 把它们纳入去重会把上百个技能整批复制进本机中央库，等于劫持别人的真身。
-    let dedupe_input: Vec<Value> = skills
-        .iter()
-        .filter(|skill| !matches!(text_of(skill, "origin").as_str(), "system" | "link"))
-        .filter(|skill| !store::is_deleted(&manifest, &text_of(skill, "name")))
-        .cloned()
-        .collect();
+    //
+    // ⚠️ 这条判据**必须**与 `orphans` 那段共用（所以抽成闭包而不是各写一遍）。
+    // 两处扫的是同一批渠道目录；判据一旦分叉，同一件事就会在界面上同时以
+    // 「无事可做」和「待确认 1 个」两种说法出现 —— 2026-12-13 的报障现场。
+    let is_actionable = |skill: &Value| {
+        !matches!(text_of(skill, "origin").as_str(), "system" | "link")
+            && !store::is_deleted(&manifest, &text_of(skill, "name"))
+    };
+    let dedupe_input: Vec<Value> = skills.iter().filter(|skill| is_actionable(skill)).cloned().collect();
 
     let dedupe = dedupe(
         &dedupe_input,
@@ -345,6 +348,25 @@ fn survey(config: &Value) -> Survey {
     // 链接技能不算孤儿：它们本来就不归本机台账管（真身在别的技能中枢），
     // 算成孤儿会让巡检永远红着，而「孤儿」这个词要提示的是「刚拷进来、还没
     // 纳管的新技能」，两者不是一件事。
+    //
+    // ── 墓碑里的同样不算（2026-12-13 修）─────────────────────
+    // 这里原先**只**排 system/link，比上面的 `dedupe_input` 少一道墓碑过滤 ——
+    // 两处扫的是同一批渠道目录，判据却不同，于是同一件事在界面上出现两种说法。
+    //
+    // 报障现场：用户在 Agent2API 里删掉 `wmpf-miniapp-workbench`（共用真身模式，
+    // 真身留在 `.agent_skills/skills`），随后 WorkBuddy 那边把同一技能重装回了
+    // `~/.workbuddy/skills`（真实目录，不是 junction）。结果：
+    //   · `counts.import` = 0（`dedupe_input` 有墓碑过滤，把它挡掉了）
+    //   · `orphans`       = 1（这里没过滤，把它露了出来）
+    // 界面于是同时说「一切就绪，没有需要执行的动作」和「待确认的孤儿目录（1）」。
+    //
+    // 更要紧的是**它点不动**：`execute()` 只重放 `planned.actions`，而孤儿从来
+    // 不产生 Action。所以那个「确认收纳」按下去收进中央 0 个，孤儿原地不动 ——
+    // 一个「数字说有 1 件事，点进去办不掉任何事」的死角。
+    //
+    // 立过墓碑 = 用户明确说过「这个我不要」。再把它列成待收纳，等于把用户的
+    // 决定当成没发生。真要它回来，路径是「解除墓碑」（重新纳管会清墓碑），
+    // 而不是靠一个点不动的提示反复骚扰。
     let mut known: Vec<String> = Vec::new();
     if let Some(map) = manifest.get("skills").and_then(Value::as_object) {
         for (name, entry) in map {
@@ -363,7 +385,7 @@ fn survey(config: &Value) -> Survey {
     }
     let orphans: Vec<Value> = skills
         .iter()
-        .filter(|skill| !matches!(text_of(skill, "origin").as_str(), "system" | "link"))
+        .filter(|skill| is_actionable(skill))
         .filter(|skill| !known.iter().any(|item| item == &text_of(skill, "name")))
         .map(|skill| {
             json!({

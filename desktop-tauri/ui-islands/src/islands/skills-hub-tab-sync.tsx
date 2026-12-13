@@ -289,24 +289,37 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
           )}
         </Section>
 
+        {/* ── 孤儿目录 ──────────────────────────────────────────────
+            这一块与「这次收纳会做什么」的关系要说清，否则两处并存时用户会
+            以为要做两件事（它本来就算在 `counts.import` 里，见 run() 上方注释）。
+            但也不能笼统写「点确认收纳就会收走」：如果某个孤儿的树哈希与已有
+            技能完全相同，它会被去重并进 `duplicates` 而不产生 import 动作 ——
+            那种孤儿点下去确实什么都不会发生。所以逐行标状态，两种都如实说。 */}
         {plan && plan.orphans.length > 0 ? (
           <Section
-            title={t('待确认的孤儿目录（{n}）', { n: num(plan.orphans.length) })}
-            hint={t('待收纳的陌生目录；程序只标记、不会删除它们。点「确认收纳」会被收进中央库并在原位转为挂载。')}
+            title={t('孤儿目录（{n}）', { n: num(plan.orphans.length) })}
+            hint={t('工具目录里有、台账里没有的陌生目录。程序只标记、不会删除它们。')}
           >
             <div className='sk-table'>
               <div className='sk-table-head'>
                 <span>{t('目录名')}</span>
                 <span>{t('所在工具')}</span>
+                <span>{t('会不会被收纳')}</span>
                 <span>{t('最后修改')}</span>
               </div>
-              {plan.orphans.map(item => (
-                <div key={`${item.tool}-${item.name}`} className='sk-table-row'>
-                  <span className='sk-cell-name' title={item.dir}>{item.name}</span>
-                  <span className='sk-cell-tool'>{item.tool}</span>
-                  <span>{ago(item.mtimeMs)}</span>
-                </div>
-              ))}
+              {plan.orphans.map(item => {
+                const willImport = importing.has(item.name)
+                return (
+                  <div key={`${item.tool}-${item.name}`} className='sk-table-row'>
+                    <span className='sk-cell-name' title={item.dir}>{item.name}</span>
+                    <span className='sk-cell-tool'>{item.tool}</span>
+                    <span>{willImport
+                      ? t('会：点「确认收纳」收进中央')
+                      : t('不会：与已有技能内容相同，会并入重复项')}</span>
+                    <span>{ago(item.mtimeMs)}</span>
+                  </div>
+                )
+              })}
             </div>
           </Section>
         ) : null}
