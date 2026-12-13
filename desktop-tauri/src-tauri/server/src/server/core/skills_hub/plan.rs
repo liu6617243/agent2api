@@ -434,14 +434,35 @@ fn hub_extra(manifest: &Value) -> Vec<Value> {
     // 不同时刻的台账快照 —— 恰好在这两次读之间发生写操作时，就可能出现
     // 「按 A 份判定、按 B 份过滤」的错判。少一次 IO，也多一份一致性。
     for name in store::skill_names() {
-        if recorded.contains_key(&name) || store::is_deleted(manifest, &name) {
+        if recorded.contains_key(&name) {
             continue;
         }
         let dir = store::skills_dir().join(&name);
+        // 墓碑项照样要问时间（2026-12-13，与 `is_actionable` 同一判据）：
+        // 共用真身模式下删除只摘本机登记、**真身留在中央目录**，所以这里一定
+        // 会遇到「墓碑里有名字、中央也还有目录」。正常情况真身 mtime 早于墓碑
+        // （删除不改它）→ 继续挡掉，不拿用户已经删掉的东西骚扰他。
+        // 但若真身比墓碑更晚（别的客户端写回来了），前提就变了，要提示。
+        let revived = if store::is_deleted(manifest, &name) {
+            let mtime_ms = fs::metadata(&dir)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|gap| gap.as_millis() as i64)
+                .unwrap_or(0);
+            let probe = json!({ "name": name, "mtimeMs": mtime_ms });
+            if !store::revived_after_tombstone(manifest, &probe) {
+                continue;
+            }
+            true
+        } else {
+            false
+        };
         rows.push(json!({
             "name": name,
             "isLink": mount::is_link(&dir),
             "skillCount": scan::count_skill_dirs(&dir),
+            "revived": revived,
         }));
     }
     rows

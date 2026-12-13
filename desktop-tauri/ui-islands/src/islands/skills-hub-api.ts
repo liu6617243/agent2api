@@ -223,7 +223,14 @@ export type OrphanItem = {
    */
   revived?: boolean
 }
-export type HubExtraItem = { name: string; path: string; isLink: boolean; size?: number }
+export type HubExtraItem = {
+  name: string
+  path: string
+  isLink: boolean
+  size?: number
+  /** 中央真身比墓碑更晚 = 删掉之后又被写回来了（判据见 `OrphanItem.revived`）。 */
+  revived?: boolean
+}
 
 /* ─── 预览 / 执行（`plan::plan` / `plan::execute`）──────────── */
 

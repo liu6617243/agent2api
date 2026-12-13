@@ -2672,5 +2672,6 @@
   "会不会被收纳": "Will it be collected",
   "会：点「确认收纳」收进中央": "Yes — 「Confirm collection」 collects it",
   "不会：与已有技能内容相同，会并入重复项": "No — same content as an existing skill, merged as a duplicate",
-  "先前删除过": "Previously deleted"
+  "先前删除过": "Previously deleted",
+  "删掉之后又被写回中央，点「纳管」恢复登记": "Deleted before, now written back to central; click \"Adopt\" to restore"
 }

@@ -2662,5 +2662,6 @@
   "会不会被收纳": "Será coletada",
   "会：点「确认收纳」收进中央": "Sim — 「Confirmar coleta」 a leva para o central",
   "不会：与已有技能内容相同，会并入重复项": "Não — mesmo conteúdo de um skill existente, fundida como duplicata",
-  "先前删除过": "Excluído anteriormente"
+  "先前删除过": "Excluído anteriormente",
+  "删掉之后又被写回中央，点「纳管」恢复登记": "Excluído antes e gravado de volta no central; clique em \"Adotar\" para restaurar"
 }

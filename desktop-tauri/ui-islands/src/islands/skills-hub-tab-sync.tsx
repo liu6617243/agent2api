@@ -394,11 +394,18 @@ function SyncTab({ onChanged, onGo }: Props): React.ReactElement {
               </div>
               {plan.hubExtra.map(item => (
                 <div key={item.name} className='sk-table-row'>
-                  <span className='sk-cell-name' title={item.path}>{item.name}</span>
+                  <span className='sk-cell-name' title={item.path}>
+                    <span className='sk-cell-name-text'>{item.name}</span>
+                    {item.revived
+                      ? <span className='sk-tag-revived'>{t('先前删除过')}</span>
+                      : null}
+                  </span>
                   <span>
                     {item.isLink
                       ? t('悬空链接，指向的真身已不在')
-                      : t('中央有目录，台账里没有记录')}
+                      : item.revived
+                        ? t('删掉之后又被写回中央，点「纳管」恢复登记')
+                        : t('中央有目录，台账里没有记录')}
                   </span>
                   <span>
                     {item.isLink ? null : (
