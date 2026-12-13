@@ -388,22 +388,12 @@ fn survey(config: &Value) -> Survey {
 fn hub_extra(manifest: &Value) -> Vec<Value> {
     let recorded = store::manifest_names(manifest);
     let mut rows: Vec<Value> = Vec::new();
+    // 逐个用**手上这份** `manifest` 判墓碑，不调 `store::live_skill_names()`：
+    // 那个函数会自己再 `load_manifest()` 一次，于是同一个函数体里存在两个
+    // 不同时刻的台账快照 —— 恰好在这两次读之间发生写操作时，就可能出现
+    // 「按 A 份判定、按 B 份过滤」的错判。少一次 IO，也多一份一致性。
     for name in store::skill_names() {
-        if recorded.contains_key(&name) {
-            continue;
-        }
-        // ── 用户明确解除过登记的，不再列成「中央未登记」（2026-12-13）──
-        //
-        // 共用真身时（`skillsDir` 指向 AgentHub 的 `.agent_skills/skills`）
-        // 删除只收敛本机这一侧：台账条目删掉、真身与链接原地不动（见
-        // `remove` 的注释）。于是下一轮扫描会看到「中央有这个目录、台账里
-        // 没有」，把它判成「中央未登记」—— 用户刚删掉的东西立刻以另一种
-        // 名义回到待办列表里，点「纳管」也只是重复同一次失败。
-        //
-        // 墓碑（`manifest.deleted`）正是「解除过登记」的凭据：它在**本机**
-        // 台账里，不影响共享仓库那份 manifest，所以既不改变 AgentHub 的
-        // 可见性，也让本机不再反复提示。
-        if store::is_deleted(manifest, &name) {
+        if recorded.contains_key(&name) || store::is_deleted(manifest, &name) {
             continue;
         }
         let dir = store::skills_dir().join(&name);
@@ -910,10 +900,10 @@ pub fn clear_plan_cache() {
 /// 台账（manifest）的变化不在这里 —— 它由写操作显式 `clear_plan_cache()` 兜住。
 ///
 /// ── 中央库也要进指纹（2026-11-29）───────────────────────────
-/// 规划不只读渠道：`hub_extra()` 会扫**中央库磁盘**（`store::skill_names()`）判
-/// 「中央未登记」。WebDAV 技能同步（`sync_modules::run_tree`）往中央库里写 / 删
-/// 文件时不动任何渠道目录 —— 只按渠道算指纹会让那种改动**在 30 秒窗口内看不见**，
-/// 表现是「刚同步下来的技能不在待处理里」。
+/// 规划不只读渠道：`hub_extra()` 会扫**中央库磁盘**（`store::skill_names()` 列出、
+/// 再用台账墓碑过滤）判「中央未登记」。WebDAV 技能同步（`sync_modules::run_tree`）
+/// 往中央库里写 / 删文件时不动任何渠道目录 —— 只按渠道算指纹会让那种改动**在 30
+/// 秒窗口内看不见**，表现是「刚同步下来的技能不在待处理里」。
 ///
 /// 首选仍是写操作自己 `skills_hub::invalidate()`（`sync_modules` 已补），
 /// 中央库进指纹是第二道防线：任何绕过 `invalidate()` 的写入路径也能被感知。
@@ -1996,7 +1986,11 @@ pub fn adopt_all() -> Value {
     let recorded = store::manifest_names(&manifest);
     let mut names: Vec<String> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
-    for name in store::skill_names() {
+    // ⚠️ 必须走 `live_skill_names()`（排除墓碑）。走 `skill_names()` 的话，
+    // 用户在共用真身模式下删掉的技能（真身仍在共享仓库、本机已立墓碑）会被
+    // 这里整批重新纳管回来 —— 「一键处理」= 把刚删的全恢复。2026-12-13 报障
+    // 的 wmpf 就是这么反复回来的：删一次，30 秒后自动分发线程又给纳回去。
+    for name in store::live_skill_names() {
         if recorded.contains_key(&name) {
             continue;
         }

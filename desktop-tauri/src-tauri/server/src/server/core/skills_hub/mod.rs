@@ -349,7 +349,10 @@ pub fn overview() -> Value {
         // 技能，拿它当「仓库」会指到一个空目录。
         "repoRoot": store::repo_root().to_string_lossy(),
         "manifestCount": manifest_map.len(),
-        "skillCount": store::skill_names().len(),
+        // 中央真身数：**排除墓碑**。共用真身时删除只摘本机台账、真身留在
+        // 共享仓库，纯磁盘扫会把它数进来 —— 用户删一个技能，这个数反而 +1
+        // （2026-12-13 报障：删了 wmpf 之后显示 109，而台账/副标题都是 108）。
+        "skillCount": store::live_skill_names().len(),
         "visibleSkills": visible_count,
         "sourceCount": source_count,
         "l1Merged": dedupe_merged,

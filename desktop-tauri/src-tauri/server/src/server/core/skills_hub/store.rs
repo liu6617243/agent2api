@@ -1105,6 +1105,9 @@ pub fn copy_dir_all(source: &Path, dest: &Path) -> Result<(), String> {
 }
 
 /// 目录第一层的技能目录名（迁移判断 / 命名冲突时用）。
+///
+/// ⚠️ **这是纯磁盘口径，不看墓碑**。想让「用户删掉的技能」不再出现（计数、
+/// 待纳管、批量纳管），用 [`live_skill_names`]。
 pub fn skill_names() -> Vec<String> {
     let entries = match fs::read_dir(skills_dir()) {
         Ok(value) => value,
@@ -1122,6 +1125,27 @@ pub fn skill_names() -> Vec<String> {
         .collect();
     names.sort();
     names
+}
+
+/// 中央库里的技能名，**排除墓碑里的那些**。
+///
+/// ── 为什么必须有这个版本（2026-12-13）──────────────────────────
+/// 共用真身时（`skillsDir` → AgentHub 的 `.agent_skills/skills`）删除只收敛
+/// 本机这一侧：真身留在共享仓库原地（对方还要用），本机台账删条目 + 立墓碑。
+/// 于是 `skill_names()` 的纯磁盘扫描**照样能数到它** —— 用户删了一个技能，
+/// 仪表盘「中央技能库」反而从 108 变成 109（多出来的正是刚删的那个），
+/// 副标题「来自 108 份原始副本」与它并列时自相矛盾。
+///
+/// 墓碑是「本机主动放弃这条」的唯一凭据，凡是要回答「本机现在有几个技能 /
+/// 还有哪些没登记 / 该纳管哪些」的地方，一律走这个函数。
+///
+/// 需要「磁盘上到底有什么」时（迁移、目录对账）才用 [`skill_names`]。
+pub fn live_skill_names() -> Vec<String> {
+    let manifest = load_manifest();
+    skill_names()
+        .into_iter()
+        .filter(|name| !is_deleted(&manifest, name))
+        .collect()
 }
 
 /// 台账键集合（`Map` 便于按需查）。
