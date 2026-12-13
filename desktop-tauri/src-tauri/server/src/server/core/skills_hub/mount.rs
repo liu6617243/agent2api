@@ -397,8 +397,15 @@ pub fn verify(mount_record: &Value) -> Value {
 }
 
 /// 台账里所有挂载的实检结果（仪表盘 / 技能库的「失效挂载」都读它）。
-pub fn verify_all(manifest: &Value) -> Vec<Value> {
+///
+/// `mode` 是配置里的挂载方式（`junction` / `copy`）：它决定「副本算不算有效
+/// 挂载」。以前不看配置，于是「配置要链接、实际是副本」的挂载一律判 valid ——
+/// 仪表盘显示「0 个失效」，`brokenMounts > 0` 才渲染的「一键修复」按钮根本
+/// 不出现，用户没有任何入口把它改回快捷方式（2026-12-13 报障：
+/// 「现在 .workbuddy/skills 文件夹中显示的就是真实目录」）。
+pub fn verify_all(manifest: &Value, mode: &str) -> Vec<Value> {
     let mut rows: Vec<Value> = Vec::new();
+    let census = link_census(manifest);
     let Some(skills) = manifest.get("skills").and_then(Value::as_object) else {
         return rows;
     };
@@ -407,11 +414,19 @@ pub fn verify_all(manifest: &Value) -> Vec<Value> {
             Some(list) => list,
             None => continue,
         };
+        let central = store::skills_dir().join(name);
         for item in mounts {
             if !item.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
                 continue;
             }
             let mut row = verify(item);
+            let path = PathBuf::from(row.get("path").and_then(Value::as_str).unwrap_or(""));
+            if is_stale_copy(&row, mode, &path, &central, &census) {
+                // 与配置不符的副本：算失效，这样仪表盘会报出来、并露出
+                // 「一键修复」——`repair` 里同一判据会把它重建为链接。
+                row["valid"] = json!(false);
+                row["staleCopy"] = json!(true);
+            }
             row["skill"] = json!(name);
             rows.push(row);
         }
@@ -484,6 +499,40 @@ fn link_census(manifest: &Value) -> std::collections::HashMap<String, (usize, us
     census
 }
 
+/// 「配置要链接，实际却是副本」——判据只此一处，`verify_all` 与 `repair` 共用。
+///
+/// 四条同时成立：
+///   ① `copyMode` 为真：台账记的是副本，且内容与中央一致（`verify` 已核哈希；
+///      内容不一致的副本是用户改过的，绝不能动）；
+///   ② `mode != "copy"`：配置要的是链接。用户明确选了复制模式就别管它；
+///   ③ 同目录里链接比副本多：整目录都是副本的渠道（`~/.workbuddy-ai` 那种
+///      108 条全 copy）是刻意复制，不是「没建成」；
+///   ④ 同卷：junction 不能跨卷，跨卷改了也只会再复制一份回来。
+fn is_stale_copy(
+    row: &Value,
+    mode: &str,
+    path: &Path,
+    central: &Path,
+    census: &std::collections::HashMap<String, (usize, usize)>,
+) -> bool {
+    if mode == "copy" {
+        return false;
+    }
+    if row.get("copyMode").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    if !same_volume(path, central) {
+        return false;
+    }
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    census
+        .get(&dir_key(dir))
+        .map(|(links, copies)| links > copies)
+        .unwrap_or(false)
+}
+
 /// 一键修复：重建所有失效挂载，返回修好的条数。
 ///
 /// 只处理「台账里有、链接丢了或指错」的情况。目标位置已有真实目录的不动 ——
@@ -524,20 +573,9 @@ pub fn repair(manifest: &Value, mode: &str) -> Value {
             // 一路退回复制 —— 台账里留下一条 `type: "copy"`。
             //
             // 这种副本 `verify` 判 valid（内容一致），旧代码直接 `continue`，
-            // 于是永远修不回来。判据三条同时成立才动手：
-            //   ① 台账记的是副本，且内容与中央一致（`copyMode` 就是这么来的，
-            //      不一致的副本是用户改过的，绝不能动）；
-            //   ② 配置要的是链接（`mode == "copy"` 时用户明确选了复制）；
-            //   ③ 同目录里链接比副本多 —— 整目录都是副本的渠道（`~/.workbuddy-ai`
-            //      那种 108 条全 copy）是刻意复制，不是「没建成」。
-            // 另外要求同卷：junction 不能跨卷，跨卷改了也只会再复制一份回来。
-            let anomalous_copy = checked.get("copyMode").and_then(Value::as_bool) == Some(true)
-                && mode != "copy"
-                && same_volume(&path, &central)
-                && census
-                    .get(&dir_key(&tool_dir))
-                    .map(|(links, copies)| links > copies)
-                    .unwrap_or(false);
+            // 于是永远修不回来。判据见 `is_stale_copy`（与 `verify_all` 同一份，
+            // 那边负责让仪表盘报出来并露出「一键修复」，这边负责真的重建）。
+            let anomalous_copy = is_stale_copy(&checked, mode, &path, &central, &census);
             if checked.get("valid").and_then(Value::as_bool) == Some(true) && !anomalous_copy {
                 continue;
             }
@@ -609,6 +647,21 @@ pub fn repair(manifest: &Value, mode: &str) -> Value {
             // `copied` 只在「本来就要副本」时算修好；要把副本改成链接却仍然
             // 退回复制，等于没修 —— 如实报失败，别在仪表盘上抹平。
             if action == "mounted" || action == "already" || (action == "copied" && !anomalous_copy) {
+                // 重建成功要把台账的 `type` 一起改掉：旧代码只建链接、不改记录，
+                // 于是这条挂载会永远挂着 `copy` 这个过时标记 —— 而
+                // 「异类副本」判据读的正是台账里的 `type`，下一轮又会把它当成
+                // 待修项（用户会看到「修好了，但红点还在」）。
+                if anomalous_copy {
+                    let kind = result
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or(link_type());
+                    let tool_id = item.get("tool").and_then(Value::as_str).unwrap_or("");
+                    if !tool_id.is_empty() {
+                        let _ = store::set_mount(name, tool_id, &path, kind, true);
+                    }
+                }
                 repaired += 1;
             } else {
                 failed.push(json!({

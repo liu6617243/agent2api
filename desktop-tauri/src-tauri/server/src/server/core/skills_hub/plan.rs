@@ -416,7 +416,11 @@ fn survey(config: &Value) -> Survey {
         })
         .collect();
 
-    let mount_health = mount::verify_all(&manifest);
+    // 挂载健康要带上配置的挂载方式：`copy` 模式下副本就是有效挂载，
+    // 而 `junction` 模式下「同目录里多数是链接、只有它是副本」属于没建成的
+    // 链接，必须算失效 —— 否则仪表盘「0 个失效」，「一键修复」按钮不渲染，
+    // 用户没有任何入口把它改回快捷方式（2026-12-13 报障）。
+    let mount_health = mount::verify_all(&manifest, &mount_mode(config));
     let hub_extra = hub_extra(&manifest);
 
     Survey { targets, skills, dedupe, manifest, orphans, mount_health, hub_extra }
@@ -2036,7 +2040,10 @@ pub fn unregister(name: &str, tool: &str) -> Result<Value, String> {
 /// N 个技能），逐条点等于惩罚用户。
 pub fn unregister_all() -> Value {
     let manifest = store::load_manifest();
-    let health = mount::verify_all(&manifest);
+    // 这里只挑 `external`（别的中枢管的健康链接），与挂载方式无关；
+    // 传当前配置只为让 `verify_all` 的判据与别处保持同一份。
+    let mode = mount_mode(&tools::load_config());
+    let health = mount::verify_all(&manifest, &mode);
     let mut items: Vec<Value> = Vec::new();
     for row in &health {
         if row.get("external").and_then(Value::as_bool) != Some(true) {
