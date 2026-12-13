@@ -196,8 +196,16 @@ pub(super) fn orchestrator_refusal_error(model: &str) -> proto::WireError {
 mod tests {
     use super::*;
 
+    // 坏图记忆是进程级全局（`undecodable_store`），下面三个测试都先 `clear()`
+    // 再走「classify 记录 → leave_out 读取」。Rust 测试默认并行，A 的 clear
+    // 会插进 B 的这两步之间，导致 B 的 `replaced` 随机变成 0（2026-12-13
+    // ubuntu-latest 实测：1466 通过、仅 `falls_back_to_sole_matching_mime_when_index_shifts`
+    // 失败，windows 与覆盖率 job 同提交全绿）。用测试专用锁串行化，生产逻辑不动。
+    static BAD_IMAGE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn remembers_undecodable_image_and_leaves_it_out_on_next_prompt() {
+        let _guard = BAD_IMAGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_undecodable_store();
         let mut parts = vec![
             json!({ "type": "text", "text": "describe this" }),
@@ -224,6 +232,7 @@ mod tests {
 
     #[test]
     fn falls_back_to_sole_matching_mime_when_index_shifts() {
+        let _guard = BAD_IMAGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_undecodable_store();
         let mut parts = vec![
             json!({ "type": "text", "text": "hello" }),
@@ -246,6 +255,7 @@ mod tests {
 
     #[test]
     fn classifies_non_image_invalid_prompt_without_recording() {
+        let _guard = BAD_IMAGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_undecodable_store();
         let parts = vec![json!({ "type": "text", "text": "bad payload" })];
         let rpc_err = AcpRpcError {
