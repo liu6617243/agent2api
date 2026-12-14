@@ -1,5 +1,6 @@
 {
   "+ 添加请求头": "+ Adicionar cabeçalho",
+  "Codex 推理速度档位": "",
   "Header 值": "Valor do cabeçalho",
   "Header 名称，如 X-Tenant-Id": "Nome do cabeçalho, ex.: X-Tenant-Id",
   "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "Compatível com OpenAI: preencha até /v1; Anthropic / Gemini: preencha o endereço raiz",
@@ -105,6 +106,7 @@
   "清除网页会话 cookie？": "Limpar o cookie de sessão web?",
   "用于当前账号的对话、余额查询、模型拉取、模型测试、签到及凭证刷新等上游请求。留空使用提供商默认值；可选预置或直接填写。": "Aplica-se às solicitações upstream desta conta, incluindo conversas, consultas de saldo, busca e teste de modelos, check-ins e renovação de credenciais. Deixe em branco para usar os padrões do provedor; escolha uma predefinição ou digite um valor.",
   "用于读取每份积分的到期时间（「有效期」列）。浏览器登录 codearts.huaweicloud.com 后按 F12 → Application → Cookies 复制整条 Cookie 串（其中 devclouddevuibjtcftk 那一项会自动用作 csrf 头，不必单独贴）。原值不会回显，填好后点「保存更改」生效。": "Usado para ler a data de expiração de cada pacote de créditos (a coluna Validade). Entre em codearts.huaweicloud.com pelo navegador, pressione F12 → Application → Cookies e copie a string de cookie inteira (a entrada devclouddevuibjtcftk é usada automaticamente como cabeçalho CSRF, então não é preciso colar separadamente). O valor salvo nunca é exibido; depois de colar, clique em Salvar alterações.",
+  "用于读取每份积分的到期时间（「有效期」列）。浏览器登录 codearts.huaweicloud.com 后按 F12 → Application → Cookies 复制整条 Cookie 串（其中 devclouddevuibtcftk 那一项会自动用作 csrf 头，不必单独贴）。原值不会回显，填好后点「保存更改」生效。": "",
   "用于读取每批积分的到期时间（「有效期」列）。浏览器登录后按 F12 → Application → Cookies 复制 qoder_session_cookie 那一行，整条 Cookie 串或多行粘贴都行。原值不会回显，填好后点「保存更改」生效。": "Usado para ler a data de expiração de cada lote de créditos (a coluna Validade). Depois de entrar pelo navegador, pressione F12 → Application → Cookies e copie a linha qoder_session_cookie. Colar a string de cookie inteira ou várias linhas funciona. O valor salvo nunca é exibido; cole um novo e clique em Salvar alterações.",
   "用明确的规则保护当前账号的额度。": "Proteja a cota desta conta com regras explícitas.",
   "留空不修改，替换后点击「保存更改」生效。": "Deixe em branco para manter a chave. Uma substituição entra em vigor após clicar em Salvar alterações.",
@@ -140,6 +142,7 @@
   "自定义请求头最多配置 {max} 条": "São permitidos no máximo {max} cabeçalhos personalizados",
   "自定义请求头的名称与值都不能为空": "O nome e o valor do cabeçalho personalizado não podem ficar vazios",
   "要修改连接地址或协议？": "Precisa alterar o endereço ou o protocolo de conexão?",
+  "覆盖该账号的转发速度与切号默认档位（Fast 约 2×、Ultrafast 约 6× 消耗）。": "",
   "设置当前账号访问上游的出网方式。": "Escolha como esta conta se conecta ao serviço upstream.",
   "设置账号名称、启用状态与转发行为。": "Defina o nome, o estado de ativação e o comportamento de encaminhamento da conta.",
   "访问令牌": "Token de acesso",

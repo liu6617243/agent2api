@@ -1,5 +1,6 @@
 {
   "+ 添加请求头": "+ Add header",
+  "Codex 推理速度档位": "",
   "Header 值": "Header value",
   "Header 名称，如 X-Tenant-Id": "Header name, e.g. X-Tenant-Id",
   "OpenAI 兼容填到 /v1；Anthropic / Gemini 填根地址": "For OpenAI-compatible use /v1; for Anthropic / Gemini use the root URL",
@@ -105,6 +106,7 @@
   "清除网页会话 cookie？": "Clear the web session cookie?",
   "用于当前账号的对话、余额查询、模型拉取、模型测试、签到及凭证刷新等上游请求。留空使用提供商默认值；可选预置或直接填写。": "Applies to this account's upstream requests, including chats, balance queries, model fetching and testing, check-ins, and credential refreshes. Leave empty for the provider's defaults; select a preset or enter a value.",
   "用于读取每份积分的到期时间（「有效期」列）。浏览器登录 codearts.huaweicloud.com 后按 F12 → Application → Cookies 复制整条 Cookie 串（其中 devclouddevuibjtcftk 那一项会自动用作 csrf 头，不必单独贴）。原值不会回显，填好后点「保存更改」生效。": "Used to read the expiry date of each credit package (the Expiry column). Sign in to codearts.huaweicloud.com in a browser, then press F12 → Application → Cookies and copy the whole cookie string (the devclouddevuibjtcftk entry is used automatically as the CSRF header, so there is no need to paste it separately). The stored value is never displayed; after pasting, click Save changes to apply it.",
+  "用于读取每份积分的到期时间（「有效期」列）。浏览器登录 codearts.huaweicloud.com 后按 F12 → Application → Cookies 复制整条 Cookie 串（其中 devclouddevuibtcftk 那一项会自动用作 csrf 头，不必单独贴）。原值不会回显，填好后点「保存更改」生效。": "",
   "用于读取每批积分的到期时间（「有效期」列）。浏览器登录后按 F12 → Application → Cookies 复制 qoder_session_cookie 那一行，整条 Cookie 串或多行粘贴都行。原值不会回显，填好后点「保存更改」生效。": "Used to read the expiry date of each credit batch (the Expiry column). After signing in with a browser, press F12 → Application → Cookies and copy the qoder_session_cookie row. Pasting the whole cookie string or several lines both work. The stored value is never displayed; paste a new one and click Save changes to apply it.",
   "用明确的规则保护当前账号的额度。": "Protect this account's quota with explicit rules.",
   "留空不修改，替换后点击「保存更改」生效。": "Leave blank to keep the key. A replacement takes effect after clicking Save changes.",
@@ -140,6 +142,7 @@
   "自定义请求头最多配置 {max} 条": "Up to {max} custom headers are allowed",
   "自定义请求头的名称与值都不能为空": "Both header name and value are required",
   "要修改连接地址或协议？": "Need to change the connection address or protocol?",
+  "覆盖该账号的转发速度与切号默认档位（Fast 约 2×、Ultrafast 约 6× 消耗）。": "",
   "设置当前账号访问上游的出网方式。": "Choose how this account connects to the upstream service.",
   "设置账号名称、启用状态与转发行为。": "Set the account name, enabled state, and forwarding behavior.",
   "访问令牌": "Access Token",
