@@ -182,7 +182,9 @@ fn build_authorize_url_with(state: &str, callback_origin: Option<&str>) -> Strin
     // `callback_origin` 是壳侧给的**纯 origin**（`http://127.0.0.1:<port>`，
     // 无路径，见网关 `api::session::callback_origin` 的校验）。官方要求的路径
     // 固定是 `/auth/callback`，在这里拼上，不让调用方操心。
-    let redirect = callback_origin.map(normalize_loopback_origin);
+    // `and_then` 而不是 `map`：`normalize_loopback_origin` 自己就返回 `Option`，
+    // 用 `map` 会得到 `Option<Option<String>>`，`if let Some` 取出来的还是 Option。
+    let redirect = callback_origin.and_then(normalize_loopback_origin);
     let Ok(mut url) = url::Url::parse(&origin) else {
         // origin 不可解析（用户把 RACCOON_MAIN_SITE_URL 配成了非法值）：
         // 退回到「把路径拼在后面」的形态，让请求去打上游、由传输层报出可读错误。
