@@ -622,21 +622,44 @@ impl Provider for RaccoonProvider {
 
     // ── 登录 ──────────────────────────────────────────────────
 
-    /// 授权地址（`office-raccoon://` 回调型）。
+    /// 授权地址（两条回调路径：内嵌窗口走 `office-raccoon://`，系统浏览器走回环 HTTP）。
+    ///
+    /// ── `payload.callbackOrigin` 从哪来 ────────────────────────
+    /// 系统浏览器模式下，回调必须落到**网关自己的**回环端口上（理由见
+    /// `oauth` 模块头的「两条回调路径」）。这个 origin 由壳侧补：
+    /// `src-tauri/src/login.rs` 在 external 模式塞进去，网关
+    /// `api::session` 校验成纯 `http://127.0.0.1:<port>` 后透传进 payload，
+    /// 插件 host 在缺失时还会用 `loopback_port()` 兜底补一次。
+    ///
+    /// 拿到它就构造带 `redirect` + `desktop_callback=loopback` 的授权 URL；
+    /// 拿不到（内嵌窗口 / 旧壳）就退回纯自定义协议形态 —— 那条路径壳侧靠
+    /// 导航拦截接回调，不需要本机端口。
+    ///
+    /// `external_browser: true` 保持不变：小浣熊授权页在 WebView 里可用，但
+    /// 用户本机浏览器里往往**已经登录着**（省一次登录），两条路都留着。
     fn login_start<'a>(
         &'a self,
         _ctx: &'a PluginCtx,
         method: &'a str,
-        _payload: &'a Value,
+        payload: &'a Value,
     ) -> SendFuture<'a, proto::LoginStart> {
         Box::pin(async move {
             if method != "browser" && !method.is_empty() {
                 return Err(format!("小浣熊不支持这种登录方式：{method}"));
             }
             let state = oauth::new_login_state();
+            let callback_origin = payload
+                .get("callbackOrigin")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            let url = match callback_origin {
+                Some(origin) => oauth::build_authorize_url_loopback(&state, origin),
+                None => oauth::build_authorize_url(&state),
+            };
             Ok(proto::LoginStart {
                 flow: state.clone(),
-                url: oauth::build_authorize_url(&state),
+                url,
                 instructions: "在打开的页面里完成登录，成功后会自动回到应用".to_string(),
                 poll_interval_ms: 0,
                 external_browser: true,
