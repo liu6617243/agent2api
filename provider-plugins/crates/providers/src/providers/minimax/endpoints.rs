@@ -49,6 +49,20 @@ pub const AUTHORIZE_PATH: &str = "/oauth-authorize";
 /// 推理路径（Anthropic Messages，相对 API 基址）—— 本插件不实现转发，留作将来
 pub const MESSAGES_PATH: &str = "/mavis/api/v1/llm/v1/messages";
 
+/// 模型目录路径（相对 API 基址）—— `models.rs` 的刷新端点。
+///
+/// ── 它比推理路径**少两级**（2026-12-15 实测）──────────────────
+/// 推理在 `/mavis/api/v1/llm/v1/...`，而目录在 `/mavis/api/v1/models`。
+/// 「顺着推理前缀往前找」这条路是错的：`/mavis/api/v1/llm/v1/models` 回
+/// 503（`direct_route_not_configured`），`/mavis/api/v1/llm/models` 同样 503，
+/// 只有**上一层的** `/mavis/api/v1/models` 回 200。这正是本仓长期认为
+/// 「这家没有列模型接口」的原因 —— 找的地方差了两级。
+///
+/// ── 鉴权形态反直觉 ──────────────────────────────────────────
+/// 匿名（不带 Authorization）回 **200**；带一枚**无效** Bearer 反而回 **401**。
+/// 因此这条请求绝不能带账号令牌：令牌一过期，一块本来公开可读的目录就拉不到了。
+pub const MODELS_PATH: &str = "/mavis/api/v1/models";
+
 /// 余额明细路径（相对 API 基址）—— `balance.rs` 的查询端点
 pub const CREDIT_PATH: &str = "/minimax-cloud/api/v1/credit/details";
 
@@ -136,4 +150,9 @@ pub fn signin_claim_url() -> String {
 /// 提示落在错的批次上。
 pub fn credit_url() -> String {
     format!("{}{}?page=1&page_size=100", api_base_url(), CREDIT_PATH)
+}
+
+/// 模型目录端点完整地址（`models.rs` 刷新用；匿名可读，不带鉴权头）
+pub fn models_url() -> String {
+    format!("{}{MODELS_PATH}", api_base_url())
 }

@@ -12,7 +12,7 @@
 //!   chat            true   转发到 mavis/api/v1/llm/v1/messages（Anthropic 协议）
 //!   stateful        false
 //!   refresh         true   refresh_token 一次性轮换，后台维护可续
-//!   model_refresh   false 没有远程目录，清单是静态 4 项（models.rs）
+//!   model_refresh   true  `GET /mavis/api/v1/models`（公开目录，匿名可读）
 //!   usage           true  余额查询（credit/details，balance.rs）
 //!   checkin         true  每日签到（signin/status + signin/claim）
 //!   claims          false
@@ -68,7 +68,7 @@ impl Provider for MiniMaxProvider {
                 stateful: false,
                 // 设备码登录拿到的 refresh_token 可续期，后台凭证维护可以管它
                 refresh: true,
-                model_refresh: false,
+                model_refresh: true,
                 // 余额查询（credit/details，balance.rs；2026-10-26 接回）
                 usage: true,
                 checkin: true,
@@ -79,7 +79,10 @@ impl Provider for MiniMaxProvider {
                 sse_strip_newline_chunks: false,
                 anonymous_default_session: false,
                 system_proxy_when_unset: false,
-                refresh_uses_account: true,
+                // 目录接口是**公开**的（`GET /mavis/api/v1/models` 匿名 200），
+                // 清单与账号无关。而且带上这本账号的 Bearer 反而会被拒（实测
+                // 带无效令牌回 401）—— 所以刷新路径一律不碰账号凭据。
+                refresh_uses_account: false,
                 supports_default_model: false,
                 env_credentials: false,
             })
@@ -98,8 +101,9 @@ impl Provider for MiniMaxProvider {
                     ),
                 },
             ])
-            // 静态模型清单（上游没有远程目录，model_refresh=false；见 models.rs）
-            .with_models(models::list())
+            // 模型清单**不在这里静态喂**：`models()` 已按「官方目录优先、
+            // 静态兜底」覆盖实现（见下方 trait impl 与 models.rs）。
+            // 保留 `with_models` 会变成第二份事实来源 —— 两条路径迟早分叉。
             .with_checkin(proto::CheckinInfo {
                 description: Some(
                     "MiniMax 每日签到（signin/status → signin/claim，Bearer 登录态）".to_string(),
@@ -207,6 +211,44 @@ impl Provider for MiniMaxProvider {
                 Err(error) => Err(error.message),
             }
         })
+    }
+
+    // ── 模型目录 ──────────────────────────────────────────────
+
+    /// 当前模型清单。
+    ///
+    /// 远程拉过就是官方目录那一份（`remote: true`），没拉过退回静态兜底。
+    /// 纯读、不出网 —— 界面刷新时会频繁问，把它做成会出网的会拖慢页面。
+    fn models<'a>(
+        &'a self,
+        _ctx: &'a PluginCtx,
+        _account: &'a str,
+    ) -> SendFuture<'a, proto::ModelList> {
+        Box::pin(async move {
+            Ok(proto::ModelList {
+                models: models::list(),
+                meta: proto::CatalogMeta {
+                    remote: models::remote_refreshed(),
+                    refreshed_at: models::last_refreshed_at(),
+                },
+            })
+        })
+    }
+
+    /// 刷新模型目录（`GET /mavis/api/v1/models`，公开接口，不带鉴权）。
+    ///
+    /// ── 为什么这里不需要 record / 账号 ──────────────────────────
+    /// 这条接口匿名可读（实测：不带 Authorization 回 200，带一枚无效 Bearer
+    /// 反而回 401）。所以既不取凭证、也不刷令牌 —— 与 `refresh_uses_account
+    /// = false` 一致。上游给它挂了 `ttlSeconds: 300`，说明官方就是设计成
+    /// 「可轮询的公开目录」。
+    fn refresh_models<'a>(
+        &'a self,
+        ctx: &'a PluginCtx,
+        _account: &'a str,
+        force: bool,
+    ) -> SendFuture<'a, proto::RefreshOutcome> {
+        Box::pin(async move { Ok(models::refresh(ctx, force).await) })
     }
 
     // ── 签到 ──────────────────────────────────────────────────
