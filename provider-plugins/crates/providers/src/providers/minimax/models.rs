@@ -203,58 +203,59 @@ pub fn last_refreshed_at() -> i64 {
 
 /// 把官方目录里的一个 provider config 摊成网关的记录清单。
 ///
-/// ── 为什么按 `model_order` 排、按 `whitelist` 收窄 ─────────────
-/// 官方目录的 `models` 是一个**字典**，里面既有界面展示的、也有灰度/内部名；
-/// `whitelist` 才是官方界面真正给用户选的子集，`model_order` 是它希望的顺序。
-/// 照这两个字段走等于「和官方客户端看到的一致」，比自己拍顺序可靠。
+/// ── 顺序与范围怎么定（2026-12-15 实测校准）───────────────────
+/// 官方目录有三个相关字段，含义并不重叠：
+///
+/// ```text
+///   models       { id → 能力详情 }        字典，真正的事实来源
+///   model_order  [ id, ... ]              官方界面的**展示顺序**
+///   whitelist    [ id, ... ]              只列了 3 项，且**不含 DeepSeek-Flash**
+/// ```
+///
+/// ⚠️ 起初我以为 `whitelist` 是「官方界面可见子集」，照它收窄了 —— 结果
+/// `DeepSeek-Flash`（`model_order` 里排第 2）被筛掉，清单只剩 3 条。
+/// 但实测打 messages 端点它对 `DeepSeek-Flash` 回的是 **402 额度不足**（不是
+/// 404/400 未知模型），说明这个名字**完全有效** —— 所以 `whitelist` 不是
+/// 「可见性开关」，拿它筛模型是错的。
+///
+/// 现在口径是：**顺序**取 `model_order` 优先、`whitelist` 补漏，**范围**取
+/// 这两个列表的并集在 `models` 里能查到的那些；两者皆空时才退回字典自身的键。
+/// 这样既有官方排序，又不会漏掉官方确实在提供、只是没进 `whitelist` 的模型。
 fn records_from_config(config: &Value) -> Vec<Value> {
     let Some(models) = config.get("models").and_then(Value::as_object) else {
         return Vec::new();
     };
-    let order: Vec<String> = config
-        .get("model_order")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let whitelist: Vec<String> = config
-        .get("whitelist")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let listed = |key: &str| -> Vec<String> {
+        config
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let order = listed("model_order");
+    let whitelist = listed("whitelist");
 
-    // 顺序：先按 model_order 走一遍，再补上 whitelist 里 model_order 没提到的
-    // （官方将来只改一边时，不至于把新模型整个漏掉）
+    // 顺序：model_order 优先，whitelist 补上它没提到的（官方将来只改一边时
+    // 不至于把新模型整个漏掉），去重后再按「字典里真的有」过滤。
     let mut ids: Vec<String> = Vec::new();
     for id in order.iter().chain(whitelist.iter()) {
         if models.contains_key(id) && !ids.iter().any(|seen| seen == id) {
             ids.push(id.clone());
         }
     }
-    // 两个字段都缺失（防御）：退回字典自身的键顺序
+    // 两个列表都缺失（防御）：退回字典自身的键顺序
     if ids.is_empty() {
         ids = models.keys().cloned().collect();
     }
 
     ids.iter()
-        .filter_map(|id| {
-            let entry = models.get(id)?;
-            if !whitelist.is_empty() && !whitelist.iter().any(|allowed| allowed == id) {
-                return None;
-            }
-            Some(record_from_entry(id, entry))
-        })
+        .filter_map(|id| models.get(id).map(|entry| record_from_entry(id, entry)))
         .collect()
 }
 
