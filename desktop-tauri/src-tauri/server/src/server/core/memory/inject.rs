@@ -89,6 +89,11 @@ struct Composed {
     /// 「被钉住」这件事再刷一遍分 —— 热度会被几十条固定条目永久占满，
     /// 而「这次任务真用上了哪条经验」这个信号就没了。
     ids: Vec<String>,
+    /// 这一块是从会话冻结里复用的吗（`true`）还是本轮新算的（`false`）。
+    ///
+    /// 只用于统计与日志：`frozen` 比例就是「前缀缓存能命中的轮次占比」，
+    /// 排查「缓存命中率掉了」时先看它。不参与任何注入判据。
+    frozen: bool,
 }
 
 /// 注入块的起始标记。
@@ -139,6 +144,8 @@ pub struct Settings {
     pub max_items: usize,
     /// 是否用 `files` 字段做路径精确命中
     pub path_match: bool,
+    /// 会话级冻结（见 [`compose_for_session`]）
+    pub freeze_session: bool,
 }
 
 impl Default for Settings {
@@ -151,6 +158,7 @@ impl Default for Settings {
             profile_tokens: 140,
             max_items: 6,
             path_match: true,
+            freeze_session: true,
         }
     }
 }
@@ -236,6 +244,7 @@ pub fn settings() -> Settings {
         profile_tokens,
         max_items: config::usize_of("inject.maxItems").clamp(1, 20),
         path_match: config::bool_of("inject.pathMatch"),
+        freeze_session: config::bool_of("inject.freezeSession"),
     }
 }
 
@@ -1226,9 +1235,21 @@ static INJECT_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 static INJECT_TOKENS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static INJECT_ATTEMPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static INJECT_UNTRACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 其中有多少次是**复用会话冻结**（前缀缓存能命中的轮次）。
+///
+/// 为什么单独记：`count` 只说「注入了几次」，说不出「有几次是原样复用的」。
+/// 排查「缓存命中率掉了」时，先看这个比例 —— 它低说明冻结没生效（会话指纹
+/// 每轮都变、或规则集每轮都变），而阈值上「注入数对得上」是完全看不出来的。
+static INJECT_FROZEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn note_attempt() {
     INJECT_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn note_frozen(frozen: bool) {
+    if frozen {
+        INJECT_FROZEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn note_injected(tokens: usize) {
@@ -1276,6 +1297,7 @@ pub fn stats() -> Value {
     let tokens = INJECT_TOKENS.load(Ordering::Relaxed);
     let attempts = INJECT_ATTEMPTS.load(Ordering::Relaxed);
     let untraced = INJECT_UNTRACED.load(Ordering::Relaxed);
+    let frozen = INJECT_FROZEN.load(Ordering::Relaxed);
     serde_json::json!({
         "count": count,
         "tokens": tokens,
@@ -1290,6 +1312,13 @@ pub fn stats() -> Value {
         // 而不是又去怀疑注入坏了。
         "traced": count.saturating_sub(untraced),
         "untraced": untraced,
+        // ── 会话冻结 ────────────────────────────────────────────
+        // `frozen` = 复用上轮注入块的次数。它同时就是「前缀缓存能命中的轮次」
+        // —— 块不变，插在 `messages[1]` 的这一段整段复用，后面的上下文跟着命中。
+        // `frozenRatio` 掉下来先查两件事：① 会话指纹没稳住（客户端每轮换了
+        // `messages[0]` 或首条 user）② 规则集指纹每轮在变（有条记忆被反复改写）。
+        "frozen": frozen,
+        "frozenRatio": if count == 0 { 0 } else { frozen * 100 / count },
     })
 }
 
@@ -1329,6 +1358,263 @@ fn compose(request_text: &str) -> Option<Composed> {
     let composed = build(&settings, &probes, cjk.as_ref());
     cache_put(key, composed.as_ref());
     composed
+}
+
+// ── 会话级冻结（前缀缓存）─────────────────────────────────────
+//
+// ── 为什么必须冻结，而且必须冻**整块** ──────────────────────
+// 注入块插在 `messages[1]`（客户端 system 之后、第一条 user 之前）。上游的前缀
+// 缓存按 token 序列逐段匹配，所以**这个位置一变，后面整段上下文全部重新计费**。
+//
+// 本机 99 条真实上游报文的实测（`debug_traffic` × `requests` 联表）：
+//   · 相邻两轮里注入块变了 → 缓存命中率均值 41.2%，分叉位置恒定在 messages[1] 开头
+//   · 注入块不变         → 缓存命中率均值 96.6%，前缀一直延伸到尾部
+//   · 低命中时 cache_read 恒为 16896/17024，≈ 只是 messages[0] 那一块
+//   · 单轮最多浪费约 7.6 万 token（25 对合计 183 万）
+//
+// 所以「让注入块在会话内字节不变」不是为了省那 700 token 的块本身，是为了让
+// **它后面那 9 万 token** 能命中缓存。
+//
+// ── 为什么三段都要冻，不能只冻「必须遵守」──────────────────
+// 直觉是「必须遵守不依赖请求，冻它；相关经验依赖请求，留着动态」。但三段在
+// **同一个字符串**里，只要「相关经验」每轮变，整块就变了，前缀照样断 —— 冻
+// 一部分等于没冻。而且 `rule_candidate()` 的判据（pinned / preference /
+// 钉住的画像）确实完全不看请求，说明三段里本来就没有「必须每轮跟着请求走」
+// 的东西。
+//
+// ── 失效判据为什么不是 `store::generation()` ────────────────
+// `generation()` 在每次落盘时 +1，而**每轮对话结束都会写 l1 留存**。拿它当
+// 冻结键等于「一轮一个新块」，正是要消灭的行为。所以这里另算一个只覆盖
+// **规则候选集**的指纹（`rule_fingerprint`）：只有用户钉/取消钉一条、改一条
+// 规则、或规则条目的正文真的变了，指纹才变。留存写进来的 l1 草稿不进规则集
+// （`is_auto_draft` 已把它们排除在 `rule_candidate` 之外），因此不会让指纹动。
+//
+// ── 会话怎么认 ──────────────────────────────────────────────
+// 客户端不传 `session_id`（`retain::session_of` 那三个键在本机实测全为空）。
+// 所以用**内容指纹**：`messages[0]` 的散列 + 第一条 user 消息的散列。实测
+// 99 条真实请求归成 4 个会话，连续轮次无一误分。
+//
+// 两条消息各自负责一件事：
+//   · `messages[0]`（客户端 system）区分「哪个客户端/项目」
+//   · 第一条 user 区分「同一个客户端的哪个会话」
+// 只用前者会把同一客户端的所有会话并成一个（注入块串台）；只用后者则每轮都变。
+
+/// 冻结缓存最多记这么多会话。桌面端同时开着三五个会话是常态，
+/// 32 给足余量；超了按最旧淘汰（冻结值重算一次只是慢一点，不会错）。
+const FROZEN_MAX: usize = 32;
+
+/// 一份冻结的注入结果 + 它的失效键。
+struct Frozen {
+    /// 会话指纹
+    session: u64,
+    /// 规则集指纹（见 [`rule_fingerprint`]）
+    rules: u64,
+    /// 冻结住的块文本
+    block: Arc<str>,
+    /// 块里引用的条目 id（台账与热度用）
+    ids: Arc<[String]>,
+    /// 最后被用到的时间（淘汰用）
+    touched: Instant,
+}
+
+fn frozen() -> &'static Mutex<Vec<Frozen>> {
+    static FROZEN: OnceLock<Mutex<Vec<Frozen>>> = OnceLock::new();
+    FROZEN.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 攒一个 u64 的 FNV-1a。
+///
+/// 与 `cache_key` 里那个闭包同一套算法（不在两处各写一遍：两处用的都是
+/// 「撞了也无所谓、但键要带上全部输入」这个语义，换成两套哈希只会让
+/// 排查时多一个变量）。
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+    fn feed(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= *byte as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    fn feed_str(&mut self, text: &str) {
+        self.feed(text.as_bytes());
+        self.feed(b"\x1f");
+    }
+}
+
+/// 会话指纹：`messages[0]` + 第一条 user 消息。
+///
+/// 拿不到消息（原生协议体、空体）时返回 `None` —— 那种情况下宁可**不冻结**，
+/// 也不要拿一个假的会话键去命中别人的块。不冻结只是回到旧行为，不会错。
+fn session_fingerprint(messages: &[Value]) -> Option<u64> {
+    let head = messages.first()?;
+    // 第一条 user：注入块本身是 system，所以这里跳不过别人，直接找第一个 user
+    let first_user = messages.iter().find(|m| {
+        m.get("role").and_then(Value::as_str) == Some("user")
+    })?;
+    let mut hash = Fnv::new();
+    // 用 `to_string()` 而不是序列化整个 Value：这里只需要「同样的消息得到同样的
+    // 散列」，字段顺序由 serde 的序列化顺序保证稳定。
+    hash.feed_str(&head.to_string());
+    hash.feed_str(&first_user.to_string());
+    Some(hash.0)
+}
+
+/// 规则集指纹：只覆盖会进「必须遵守」那一段的条目。
+///
+/// 为什么不含全部条目：全部条目每轮都在变（留存写 l1），拿它当键等于不冻结。
+/// 只含规则集时，变化来源就只剩「用户钉了/取消了/改了规则」—— 那正是我们希望
+/// 它立刻生效的时机。
+///
+/// 条目内容参与散列（`updated_at` + `title` + `pinned`）而不是只看 id 列表：
+/// 用户改了一条规则的正文，id 不变但内容变了，只散列 id 会让旧块继续生效。
+fn rule_fingerprint(entries: &[MemoryEntry]) -> u64 {
+    let mut rules: Vec<&MemoryEntry> = entries.iter().filter(|entry| rule_candidate(entry)).collect();
+    // 排序后再散列：快照的 Vec 顺序不保证稳定（并发写入、目录遍历顺序），
+    // 不排序会让同一个规则集算出两个指纹，冻结就永远命不中。
+    rules.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut hash = Fnv::new();
+    for entry in rules {
+        hash.feed_str(&entry.id);
+        hash.feed_str(&entry.updated_at.to_string());
+        hash.feed_str(&entry.title);
+        hash.feed(&[entry.pinned as u8]);
+    }
+    hash.0
+}
+
+/// 取一份注入块，优先用会话内冻结的那份。
+///
+/// 这是 `inject_chat` / `inject_native` 的统一入口。`messages` 只用于算会话指纹。
+///
+/// 返回 `None` = 没什么可注入（与 [`compose`] 同义）。
+fn compose_for_session(request_text: &str, messages: &[Value]) -> Option<Composed> {
+    let settings = settings();
+    if !settings.freeze_session {
+        // 用户关掉冻结：退回每轮重算（老行为）。
+        return compose(request_text);
+    }
+    let Some(session) = session_fingerprint(messages) else {
+        return compose(request_text);
+    };
+    // 规则集指纹**不**用 `store::generation()`：那只数「落盘次数」，而每轮对话
+    // 结束都往 l1 写留存，于是键每轮 +1 —— 冻结层退化成每轮重算，现象只是
+    // 「命中率没涨」，极难查。这里只散列真正进「必须遵守」的条目。
+    //
+    // 读盘成本与原路径等价，不是新增开销：`l1` 留存每轮都写盘 → `invalidate()`
+    // → 快照缓存失效，所以原来 `build()` 一样要在每轮第一条请求上重读一遍
+    // 快照。冻结省掉的是 `build()` 里那 14 万次子串比较，不是这次读盘。
+    let rules = rule_fingerprint(store::snapshot().as_slice());
+
+    // ── 命中：原样复用上轮的块 ─────────────────────────────
+    if let Some((block, ids)) = frozen_lookup(session, rules) {
+        return Some(Composed {
+            block: block.to_string(),
+            ids: ids.to_vec(),
+            frozen: true,
+        });
+    }
+
+    // ── 未命中（新会话 / 规则集变了）：算一次，然后落到冻结表 ──
+    let composed = compose(request_text);
+    frozen_store(session, rules, composed.as_ref());
+    // `compose()` 造出来的 `Composed` 里 `frozen` 已经是 `false`，直接返回。
+    composed
+}
+
+/// 从冻结表里取一份「会话 + 规则集都对得上」的注入块。
+///
+/// 命中时顺手刷新 `touched`，让容量淘汰按「最久没被用到」而不是「最先创建」
+/// —— 一个开了半天的会话不该被刚开的新会话挤掉。
+fn frozen_lookup(session: u64, rules: u64) -> Option<(Arc<str>, Arc<[String]>)> {
+    frozen_lookup_at(session, rules, Instant::now())
+}
+
+/// [`frozen_lookup`] 的实际实现（时间戳由参数给，理由同 [`frozen_store_at`]）。
+///
+/// 命中时顺手刷新 `touched`，让容量淘汰按「最久没被用到」而不是「最先创建」
+/// —— 一个开了半天的会话不该被刚开的新会话挤掉。
+fn frozen_lookup_at(
+    session: u64,
+    rules: u64,
+    now: Instant,
+) -> Option<(Arc<str>, Arc<[String]>)> {
+    // 先只读一次，把要用的字段 clone 出来（两块都是 `Arc`，克隆是引用计数
+    // 加一），避免在同一个 `if let` 里既不可变借用又可变借用同一份 `Vec`。
+    let existing = frozen().lock().ok().and_then(|guard| {
+        guard
+            .iter()
+            .find(|slot| slot.session == session && slot.rules == rules)
+            .map(|slot| (slot.block.clone(), slot.ids.clone()))
+    });
+    if existing.is_some() {
+        if let Ok(mut guard) = frozen().lock() {
+            if let Some(slot) = guard
+                .iter_mut()
+                .find(|slot| slot.session == session && slot.rules == rules)
+            {
+                slot.touched = now;
+            }
+        }
+    }
+    existing
+}
+
+/// 把这一轮算出来的块写进冻结表（已存在就就地覆盖，不存在就新增）。
+///
+/// ── 为什么「空结果」不进冻结表 ─────────────────────────────
+/// 首轮往往是「你好」「继续」这种泛请求，`compose()` 按线索打分可能一条都
+/// 够不上，返回 `None`。若把「空块」也冻住，这个会话后面用户提出具体问题时
+/// 就永远不再注入了 —— 现象是「记忆功能时好时坏，新开会话就好了」。
+/// 所以空结果只影响当轮：不写冻结表，下一轮重新判一次。
+fn frozen_store(session: u64, rules: u64, composed: Option<&Composed>) {
+    frozen_store_at(session, rules, composed, Instant::now());
+}
+
+/// [`frozen_store`] 的实际实现。时间戳由参数给，是为了让 LRU 淘汰能被**确定地**
+/// 单测 —— `Instant` 在 Windows 上的分辨率粗到十几毫秒，靠 `sleep` 拉开顺序的
+/// 测试会随机失败，而「淘汰了错的会话」正是那种只在长时间使用后才暴露的问题。
+fn frozen_store_at(session: u64, rules: u64, composed: Option<&Composed>, now: Instant) {
+    // 本轮没有可注入内容：不冻结（见上面的说明），保持表里原有记录不变。
+    let Some(composed) = composed else {
+        return;
+    };
+    let Ok(mut guard) = frozen().lock() else {
+        return;
+    };
+    let block: Arc<str> = Arc::from(composed.block.as_str());
+    let ids: Arc<[String]> = Arc::from(composed.ids.clone().into_boxed_slice());
+    if let Some(slot) = guard.iter_mut().find(|slot| slot.session == session) {
+        // 规则变了或首次算出内容：就地覆盖（位置不变，淘汰顺序跟着活跃度走）。
+        slot.rules = rules;
+        slot.block = block;
+        slot.ids = ids;
+        slot.touched = now;
+        return;
+    }
+    // 新会话：先腾位置（淘汰最久没被用到的那份），再存。
+    if guard.len() >= FROZEN_MAX {
+        if let Some((index, _)) = guard.iter().enumerate().min_by_key(|(_, slot)| slot.touched) {
+            guard.remove(index);
+        }
+    }
+    guard.push(Frozen {
+        session,
+        rules,
+        block,
+        ids,
+        touched: now,
+    });
+}
+
+#[cfg(test)]
+fn frozen_clear() {
+    if let Ok(mut guard) = frozen().lock() {
+        guard.clear();
+    }
 }
 
 /// 注入结果缓存。
@@ -1409,6 +1695,9 @@ fn cache_get(key: u64) -> Option<Option<Composed>> {
             value.as_ref().map(|(block, ids)| Composed {
                 block: block.to_string(),
                 ids: ids.to_vec(),
+                // 从线索缓存取出来的也是本轮新算的结果（不是会话冻结），
+                // 所以这里一律 `false`。
+                frozen: false,
             })
         })
 }
@@ -1660,6 +1949,8 @@ fn build_from(
     Some(Composed {
         block: format!("{MARKER}\n{}\n{body}{MARKER_END}", header(&hit_ids).trim_end()),
         ids: hit_ids,
+        // `build()` 是「算出来」的那一步，冻结标记由 `compose_for_session` 决定。
+        frozen: false,
     })
 }
 
@@ -2030,12 +2321,21 @@ pub fn inject_chat(body: &mut Value, agent: Option<&str>) -> Option<usize> {
         return None;
     }
     let text = chat_request_text(body);
-    let composed = compose(&text)?;
+    // ── 会话冻结：同一会话内注入块只算一次 ──────────────────────
+    // 走 `compose_for_session` 而不是 `compose`：注入块插在 messages[1]，
+    // 它一变，后面的整段上下文都失去前缀缓存（实测损失见该函数的注释）。
+    let messages: &[Value] = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let composed = compose_for_session(&text, messages)?;
     if !insert_chat(body, &composed.block) {
         return None;
     }
     let tokens = estimate_tokens(&composed.block);
     note_injected(tokens);
+    note_frozen(composed.frozen);
     note_traced(&composed, &text, tokens, agent);
     Some(tokens)
 }
@@ -2079,14 +2379,32 @@ pub fn inject_native(
             serialized
         }
     };
-    let composed = compose(&tail)?;
+    let composed = compose_for_session(&tail, native_messages(body))?;
     if !append_native(body, protocol, key, &composed.block) {
         return None;
     }
     let tokens = estimate_tokens(&composed.block);
     note_injected(tokens);
+    note_frozen(composed.frozen);
     note_traced(&composed, &tail, tokens, agent);
     Some(tokens)
+}
+
+/// 原生协议体里的「消息数组」，只用于算会话指纹。
+///
+/// ── 为什么取 `input` 也取 `messages` ────────────────────────
+/// 两种原生协议的消息字段不同名：Responses 是 `input`（可能是数组，也可能是
+/// 一个纯字符串），Anthropic 是 `messages`。指纹只需要「能稳定区分会话」，
+/// 字段名不该成为阻塞 —— 任取一个拿得到的就行。
+///
+/// 拿不到就返回空切片，`session_fingerprint` 会返回 `None`，于是退回每轮重算
+/// （不冻结）。那只是少了一份优化，不会注错内容。
+fn native_messages(body: &Value) -> &[Value] {
+    body.get("messages")
+        .and_then(Value::as_array)
+        .or_else(|| body.get("input").and_then(Value::as_array))
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
 }
 
 fn append_native(
@@ -2331,6 +2649,8 @@ mod tests {
             max_items: 6,
             // 关掉路径匹配：不走 `derived_paths()`，这条测试不碰磁盘。
             path_match: false,
+            // 这条测试直接调 `build_from`，不经过会话冻结层，字段值无影响。
+            freeze_session: false,
         };
         let entries = vec![rule, experience, profile];
         let composed = build_from(
@@ -3140,10 +3460,240 @@ mod tests {
             profile_tokens: 140,
             max_items: 6,
             path_match: true,
+            freeze_session: true,
         };
         assert_eq!(
             settings.rules_tokens + settings.experience_tokens + settings.profile_tokens,
             settings.max_tokens
         );
+    }
+
+    // ── 会话级冻结：指纹的两条判据（2026-12-15）────────────────────
+    //
+    // 这一层是纯收益优化，**错了不报错**：指纹算歪了只会表现为「缓存命中率
+    // 没涨」，界面上一切正常。所以判据必须靠测试钉住，不能靠肉眼。
+
+    /// 造一份「第 N 轮」的 messages：`system` 恒定，首条 user 恒定，
+    /// 之后每轮追加 assistant+user。
+    fn session_messages(system: &str, opening: &str, rounds: usize) -> Vec<Value> {
+        let mut messages = vec![
+            serde_json::json!({"role": "system", "content": system}),
+            serde_json::json!({"role": "user", "content": opening}),
+        ];
+        for round in 0..rounds {
+            messages.push(serde_json::json!({
+                "role": "assistant", "content": format!("第 {round} 轮回复")
+            }));
+            messages.push(serde_json::json!({
+                "role": "user", "content": format!("第 {round} 轮追问")
+            }));
+        }
+        messages
+    }
+
+    #[test]
+    fn session_fingerprint_survives_context_growth() {
+        // 最重要的一条：**同一次对话越聊越长，指纹必须一动不动**。
+        // 只要它跟着 messages 长度变，冻结层每轮都判「新会话」→ 注入块每轮
+        // 重建 → 前缀缓存照旧全断，这条链路等于白写。
+        let first = session_fingerprint(&session_messages("你是助手", "第一句话", 0)).unwrap();
+        let later = session_fingerprint(&session_messages("你是助手", "第一句话", 12)).unwrap();
+        assert_eq!(first, later, "上下文增长不该改变会话指纹");
+    }
+
+    #[test]
+    fn session_fingerprint_separates_distinct_conversations() {
+        // 反过来的错更贵：不同会话被判成同一个 → 第二个会话沿用第一个的注入块，
+        // 用户会看到「我新开的话题，模型还在答上一个」。这是正确性问题，不是性能。
+        let one = session_fingerprint(&session_messages("你是助手", "第一个话题", 3)).unwrap();
+        let two = session_fingerprint(&session_messages("你是助手", "第二个话题", 3)).unwrap();
+        let three = session_fingerprint(&session_messages("另一个 system", "第一个话题", 3)).unwrap();
+        assert_ne!(one, two, "首条 user 不同 = 不同会话");
+        assert_ne!(one, three, "客户端 system 不同 = 不同会话");
+    }
+
+    #[test]
+    fn session_fingerprint_needs_a_user_turn() {
+        // 没有 user 消息时给 `None`，调用方退回「每轮重算」。
+        // 这里不该编一个兜底值 —— 编了就会把所有无 user 的请求归成一个假会话。
+        assert!(session_fingerprint(&[]).is_none());
+        let only_system = vec![serde_json::json!({"role": "system", "content": "x"})];
+        assert!(session_fingerprint(&only_system).is_none());
+    }
+
+    #[test]
+    fn rule_fingerprint_ignores_order_and_irrelevant_fields() {
+        // 冻结键不能依赖快照里的排列顺序：`snapshot()` 换了排序或某人改了
+        // 标题里的空格，都不该让所有会话的注入块一起失效。
+        let mut one = rule_probe(MemoryKind::Preference);
+        one.id = "aaa".into();
+        one.title = "改完先别推送".into();
+        let mut two = rule_probe(MemoryKind::Preference);
+        two.id = "bbb".into();
+        two.title = "先读文件再改".into();
+
+        let forward = rule_fingerprint(&[one.clone(), two.clone()]);
+        let backward = rule_fingerprint(&[two.clone(), one.clone()]);
+        assert_eq!(forward, backward, "同一组规则换个顺序必须算出同一个键");
+
+        // 只改「内容上不参与准入」的字段（比如 importance、热度），也不该变。
+        let mut same_rules = one.clone();
+        same_rules.importance = 0.99;
+        same_rules.access_count = 42;
+        assert_eq!(
+            rule_fingerprint(&[one.clone()]),
+            rule_fingerprint(&[same_rules]),
+            "热度与重要度不进键，否则每次检索命中都会打断前缀缓存"
+        );
+    }
+
+    #[test]
+    fn rule_fingerprint_moves_when_rules_change() {
+        // 规则真的变了（用户改了正文/钉住状态）必须重建 —— 否则「我刚写的规矩
+        // 模型下轮还在用旧的」，比不冻结更难解释。
+        let base = rule_probe(MemoryKind::Preference);
+        let base_key = rule_fingerprint(&[base.clone()]);
+
+        let mut pinned = base.clone();
+        pinned.pinned = true;
+        assert_ne!(base_key, rule_fingerprint(&[pinned]), "钉住状态变了要重建");
+
+        let mut edited = base.clone();
+        edited.updated_at += 1;
+        assert_ne!(base_key, rule_fingerprint(&[edited]), "改过要重建");
+
+        let mut retitled = base.clone();
+        retitled.title = "另一个标题".into();
+        assert_ne!(base_key, rule_fingerprint(&[retitled]), "换标题要重建");
+    }
+
+    #[test]
+    fn rule_fingerprint_skips_non_rule_entries() {
+        // 不参与「必须遵守」的条目（未钉住的画像、l1 原始记录）改动时**不能**
+        // 让键变。l1 每轮对话都在写，若它们进键，等于一轮一个新键 —— 冻结层
+        // 退化成每轮重算，而现象只是「命中率没涨」，极难查。
+        let rule = rule_probe(MemoryKind::Preference);
+        let base_key = rule_fingerprint(&[rule.clone()]);
+
+        let mut draft_profile = rule_probe(MemoryKind::Profile);
+        draft_profile.pinned = false; // 画像没钉住 → 不是命令
+        let with_draft = rule_fingerprint(&[rule.clone(), draft_profile.clone()]);
+        assert_eq!(base_key, with_draft, "未钉住的画像不进键");
+
+        let mut touched = draft_profile;
+        touched.updated_at += 1;
+        touched.title = "画像更新了".into();
+        assert_eq!(
+            base_key,
+            rule_fingerprint(&[rule, touched]),
+            "画像再怎么写，都不该打穿冻结键"
+        );
+    }
+
+    // ── 会话级冻结：冻结表本身（2026-12-15）────────────────────────
+    //
+    // ⚠️ 下面这几条测的是**全局**冻结表，而 Rust 测试默认多线程并行 ——
+    // 不串行化就是互相清表、随机失败。测试锁只管测试，不进生产路径。
+
+    fn frozen_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn composed_probe(block: &str, ids: &[&str]) -> Composed {
+        Composed {
+            block: block.to_string(),
+            ids: ids.iter().map(|id| (*id).to_string()).collect(),
+            frozen: false,
+        }
+    }
+
+    #[test]
+    fn frozen_table_returns_same_block_on_hit() {
+        let _guard = frozen_test_lock();
+        // 命中就是这一层的全部目的：同会话 + 同规则集 → 拿到**逐字节相同**的块。
+        // 只要有一个字节不同，上游前缀就从注入块那里断开，收益归零 —— 所以这里
+        // 比的是完整字符串，不是长度也不是前缀。
+        frozen_clear();
+        frozen_store(7, 11, Some(&composed_probe("- [规则] 甲 [#a]", &["a"])));
+
+        let (block, ids) = frozen_lookup(7, 11).expect("同会话同规则集应命中");
+        assert_eq!(&*block, "- [规则] 甲 [#a]");
+        assert_eq!(ids.len(), 1);
+        assert_eq!(ids[0], "a", "ids 必须原样带过去 —— 台账与热度靠它");
+
+        // 规则集换了 → 不命中（交给调用方重建）。
+        assert!(frozen_lookup(7, 12).is_none(), "规则集变了必须重建");
+        // 换个会话 → 不命中。
+        assert!(frozen_lookup(8, 11).is_none(), "别的会话不该拿到这份块");
+        frozen_clear();
+    }
+
+    #[test]
+    fn frozen_table_overwrites_same_session_in_place() {
+        let _guard = frozen_test_lock();
+        // 同一个会话重建时**不能**新增一条（否则表里同一个会话有两条，
+        // 淘汰会先把活跃的那条挤掉，且命中判据 `find` 拿到的可能是旧的）。
+        frozen_clear();
+        frozen_store(3, 1, Some(&composed_probe("旧块", &[])));
+        frozen_store(3, 2, Some(&composed_probe("新块", &["x"])));
+
+        let count = frozen().lock().map(|guard| guard.len()).unwrap_or(0);
+        assert_eq!(count, 1, "同会话只该有一条记录");
+        assert_eq!(&*frozen_lookup(3, 2).unwrap().0, "新块");
+        assert!(frozen_lookup(3, 1).is_none(), "旧规则集的那份应已被覆盖");
+        frozen_clear();
+    }
+
+    #[test]
+    fn frozen_table_keeps_empty_result_from_poisoning_the_session() {
+        let _guard = frozen_test_lock();
+        // 首轮「你好」这类泛请求 `compose()` 返回 `None`。若把空块冻住，
+        // 这个会话后面问具体问题时永远不再注入 —— 用户看到的是「记忆时灵时不灵，
+        // 新开一个会话就好」。空结果必须只影响当轮。
+        frozen_clear();
+        frozen_store(5, 9, None);
+        assert!(frozen_lookup(5, 9).is_none(), "空结果不该被冻住");
+        assert_eq!(
+            frozen().lock().map(|guard| guard.len()).unwrap_or(1),
+            0,
+            "空结果连记录都不该留"
+        );
+        frozen_clear();
+    }
+
+    #[test]
+    fn frozen_table_capacity_evicts_least_recently_used() {
+        let _guard = frozen_test_lock();
+        // 上限是为了「开了很多会话也不无限涨内存」。淘汰必须按 LRU：
+        // 一个开了半天的会话不该被刚开的新会话挤掉，否则用户切回来时
+        // 那一轮前缀又断了。
+        //
+        // 时间戳全部显式给：`Instant` 在 Windows 上的分辨率粗到十几毫秒，
+        // 用 `sleep` 拉开顺序的写法会随机失败，而「淘汰了错的会话」恰恰是
+        // 只在长时间使用后才暴露的那类问题。
+        frozen_clear();
+        let base = Instant::now();
+        let at = |offset: u64| base + std::time::Duration::from_millis(offset);
+        for session in 0..FROZEN_MAX as u64 {
+            frozen_store_at(
+                session,
+                1,
+                Some(&composed_probe(&format!("块{session}"), &[])),
+                at(session),
+            );
+        }
+        // 让 `0` 变成「最近用过」，此时最旧的是 `1`。
+        assert!(frozen_lookup_at(0, 1, at(1000)).is_some());
+
+        frozen_store_at(999, 1, Some(&composed_probe("新会话", &[])), at(1001));
+        let count = frozen().lock().map(|guard| guard.len()).unwrap_or(0);
+        assert_eq!(count, FROZEN_MAX, "超过上限要腾位置而不是无限增长");
+        assert!(frozen_lookup(0, 1).is_some(), "刚被用过的会话不该被淘汰");
+        assert!(frozen_lookup(999, 1).is_some(), "新会话要能存进去");
+        assert!(frozen_lookup(1, 1).is_none(), "最久没被用到的那份该被淘汰");
+        frozen_clear();
     }
 }
