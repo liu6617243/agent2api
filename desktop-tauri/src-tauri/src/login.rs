@@ -16,9 +16,13 @@
 //!     NavigationStarting 也只在**导航发生前**问一句要不要拦。因此这里改成：
 //!     在导航拦截里认出回调 URL → **拦下导航** → 把 URL 原样 POST 给后端
 //!     （`/api/session/login/callback`），由此完成「窗口自己捕获回调」。
-//!     也正因如此，小浣熊**只提供内嵌窗口**：系统浏览器模式下那个深链要靠
-//!     系统注册 `office-raccoon://` 才回得来（那是官方客户端注册的，装了才有），
-//!     给用户一个「大概率永远收不到回调」的选项只会制造难查的卡死。
+//!     **系统浏览器模式另有一条路**：授权页的 `redirect` / `desktop_callback=loopback`
+//!     分支会把浏览器 302 回网关的 `/auth/callback`，回调自然落到本机 HTTP 端口，
+//!     不需要任何自定义协议注册。那个地址由 `target.raccoon_callback_origin()`
+//!     拼出来（external 模式下降注入 `request["callbackOrigin"]`），插件侧负责
+//!     带上参数 —— 详见 `providers::raccoon::oauth` 模块头。
+//!     ⚠️ 这条 loopback 路**只在本机部署成立**（`redirect` 只接受回环地址）；
+//!     连远程服务器时 `raccoon_loopback_origin()` 会直接报错并提示改用内嵌窗口。
 //!   - **Qoder**：设备授权（PKCE）——授权页只负责把设备码交给用户点的那个账号，
 //!     凭证由网关轮询设备令牌接口取回（`providers::qoder::oauth`），桌面端同样
 //!     没有回调。内嵌与系统浏览器两种方式都可选（前者用全新的临时数据目录，

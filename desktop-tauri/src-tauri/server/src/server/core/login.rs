@@ -735,13 +735,21 @@ impl LoginService {
 
     /// 收一次**网页登录回调**：校验 state → 换凭证 → 落账号 → 标记任务完成。
     ///
-    /// ── 为什么回调要由登录窗口提交进来 ──────────────────────────
-    /// 小浣熊的官方回调是自定义协议 `office-raccoon://auth/callback`。Electron
-    /// 版能在会话内 `protocol.handle('office-raccoon', …)` 接管它，Tauri/WebView2
-    /// **没有等价物**：WebView2 的 NavigationStarting 只是「导航前问一句要不要
-    /// 拦」，而自定义协议导航一旦放行就会交给系统处理（本机没注册该协议时是
-    /// 一个失败页）。因此壳侧的做法是：**在导航拦截里认出回调 URL、拦下导航、
-    /// 把 URL 原样 POST 到本接口**（见 `src-tauri/src/login.rs`）。
+    /// ── 两条回调入口（内嵌窗口 / 系统浏览器）───────────────────
+    /// **内嵌窗口**：小浣熊的官方回调是自定义协议 `office-raccoon://auth/callback`。
+    /// Electron 版能在会话内 `protocol.handle('office-raccoon', …)` 接管它，
+    /// Tauri/WebView2 **没有等价物**：WebView2 的 NavigationStarting 只是
+    /// 「导航前问一句要不要拦」，而自定义协议导航一旦放行就会交给系统处理（本机
+    /// 没注册该协议时是一个失败页）。因此壳侧的做法是：**在导航拦截里认出回调
+    /// URL、拦下导航、把 URL 原样 POST 到本接口**（见 `src-tauri/src/login.rs`）。
+    ///
+    /// **系统浏览器**：那条深链会被交给注册了该协议的程序（装了官方客户端时
+    /// 甚至是它，不是我们），所以走另一条路 —— 插件在授权 URL 上带
+    /// `redirect=http://127.0.0.1:<port>/auth/callback` + `desktop_callback=loopback`，
+    /// 官方页面完成后**浏览器 302 到网关**的 `/auth/callback` 路由，那里的处理函数
+    /// 同样落到本方法（见 `api::session::login_lobsterai_callback` 的 raccoon 分支）。
+    /// 两条路的 `callback_url` 形态不同，解析在插件侧统一（`parse_callback_code`
+    /// 同时认 `office-raccoon://…` 与回环 `/auth/callback?…`）。
     ///
     /// ── state 校验（安全口径）───────────────────────────────────
     /// 这一步是整条链路上**唯一**能确认「这个 code 是本次登录的回调」的地方：

@@ -1808,18 +1808,27 @@ pub async fn login_oauth_start(State(state): State<ServerState>, body: Bytes) ->
     ok_json(body)
 }
 
-// ─── /auth/callback（LobsterAI 的 loopback 回调）─────────────
+// ─── /auth/callback（裸路径的 loopback 回调：LobsterAI + 小浣熊）─────
 
-/// LobsterAI 网页登录的回调。**浏览器 302 到这里**（授权页完成后顶层导航回我们
-/// 交给上游门户的 `redirect_uri`，查询串带 `code` / `state`）。
+/// `/auth/callback` 上的 loopback 回调。**浏览器 302 到这里**（授权页完成后顶层
+/// 导航回我们交给上游的 `redirect_uri` / `redirect`，查询串带 `code` / `state`）。
 ///
 /// 路径是裸 `/auth/callback`（与别家带家名后缀的风格不一致）——理由见
 /// `http.rs` 里那条路由的注释：`redirect_uri` 是我们给门户的，而门户是否对
 /// 回调路径有白名单没有实测支撑，所以跟随参考实现那条已验证的形状。
 ///
+/// ── 为什么同一个路径上挂着两家（小浣熊 / LobsterAI）───────────
+/// 小浣熊官方对 loopback 回调的路径有**正则硬约束**：只能是
+/// `^http://127\.0\.0\.1:[1-9][0-9]{3,4}/auth/callback$`（见插件
+/// `raccoon/oauth.rs` 与授权页 chunk `43082`）。路径由上游定死，我们改不了，
+/// 而 LobsterAI 已经先占了这条。两家的判别键只能是 **state**：任务表按 state
+/// 索引，命中哪个 provider 就走哪家的收尾。因此本函数按任务快照分发，
+/// 而不是像别家那样「一个路径一家」。
+///
 /// 免鉴权的理由与 antigravity / lobsterai 几条 loopback 回调
 /// 同一句：调用方是**用户的浏览器**，它当然没有我们的 API Key；安全性由本次
-/// 登录任务生成的一次性 `state` 承担（见 `core::login::lobsterai`）。
+/// 登录任务生成的一次性 `state` 承担（见 `core::login::lobsterai` /
+/// 插件侧 `parse_callback_code` 的逐字比对）。
 pub async fn login_lobsterai_callback(
     State(state): State<ServerState>,
     OriginalUri(uri): OriginalUri,
@@ -1833,6 +1842,27 @@ pub async fn login_lobsterai_callback(
     let task_state = params.get("state").cloned().unwrap_or_default();
     if let Some(task) = state.login().tasks().get(&task_state) {
         let snapshot = task.snapshot();
+        // 小浣熊：系统浏览器模式下的回环回调。与 `/api/session/login/remote-callback`
+        // 里那条 raccoon 分支同一套动作（把**完整 URL** 交下去，让插件自己解析
+        // `code` / `state`）—— 插件侧 `parse_callback_code` 认两种形态：
+        // `office-raccoon://auth/callback?…` 与本路径。
+        if snapshot.provider == "raccoon" {
+            let provider_ref = Some(snapshot.provider.as_str());
+            if let Some(error) = params.get("error").filter(|value| !value.trim().is_empty()) {
+                let error = state.login().reject_login_callback(&task_state, error).await;
+                return callback_page::error_response(error.status_code, provider_ref, &error.message);
+            }
+            let callback = match original_callback_url(&uri, &headers) {
+                Ok(value) => value,
+                Err(error) => {
+                    return callback_page::error_response(error.status_code, provider_ref, &error.message)
+                }
+            };
+            return callback_page::submission_response(
+                state.login().submit_login_callback(&task_state, &callback).await,
+                provider_ref,
+            );
+        }
         if snapshot.provider != lobsterai {
             return callback_page::error_response(400, None, "这次登录不属于 LobsterAI");
         }
