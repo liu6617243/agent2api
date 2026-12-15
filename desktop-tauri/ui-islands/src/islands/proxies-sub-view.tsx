@@ -54,7 +54,7 @@ import {
   Switch,
   Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@ui'
 import {
-  addSubscription, decodeQrImage, errorMessage, kernel, kernelUpdateTarget, loadSection,
+  addSubscription, checkKernelVersion, decodeQrImage, errorMessage, kernel, kernelUpdateTarget, loadSection,
   readFileAsBase64, refreshSubscription, removeKernel, removeSubscription, restartKernel, saveSubscription,
   stopKernel, subs, subscribe, upgradeKernel,
   getSnapshot, toggleSubscription, type SubscriptionItem,
@@ -116,9 +116,14 @@ export function KernelBar({ showPortRange = false }: { showPortRange?: boolean }
   const importing = status?.import?.active === true
   const installBusy = status?.installBusy === true
   /* 装了旧内核才非空（见 proxies-sub-state 的 kernelUpdateTarget）。
-     内核是按需手动下载的，升级程序里钉的版本不会动已装好的那份 ——
+     内核是按需手动下载的，升级程序里的目标版本不会动已装好的那份 ——
      不提示的话老用户会一直跑旧版，而状态栏上那个版本号还是旧的 */
   const updateTarget = kernelUpdateTarget()
+  /* 版本来源说明：上游查到就是「跟官方同步」，查不到是「用内置基线」。
+     后者要说一句 —— 否则用户看到 `内核 v1.19.34` 会以为又写死了 */
+  const versionHint = status?.installed && status.versionFromUpstream === false
+    ? t('（未查到官方最新版，使用内置版本）')
+    : ''
   const percent =
     downloading && status!.download.total > 0
       ? Math.round((status!.download.received / status!.download.total) * 100)
@@ -144,7 +149,7 @@ export function KernelBar({ showPortRange = false }: { showPortRange?: boolean }
               显示的是**磁盘上实际生效的版本**（installedVersion，旧布局迁移
               过来时可能与期望版本不同），缺失时回落到 status.version */}
           {status?.installed
-            ? t('内核 {version}', { version: status.installedVersion || status.version }) + '　·　'
+            ? t('内核 {version}', { version: status.installedVersion || status.version || '—' }) + '　·　'
             : ''}
           {status?.running
             ? t('控制端口 {port} · {n} 个节点监听器', { port: status?.controllerPort ?? '—', n: status?.listenerCount ?? 0 })
@@ -154,6 +159,18 @@ export function KernelBar({ showPortRange = false }: { showPortRange?: boolean }
                 : t('内核已停止，点「启动内核」拉起')
               : t('按需下载（约 20-40MB）')}
         </span>
+        {/* 版本来源：查到上游就跟官方同步（什么都不用说），查不到才说明一句 ——
+            这时版本号是内置基线，用户会怀疑「是不是又写死了」。
+            「检查更新」则常驻：自动查询有十分钟节流（省 GitHub 匿名限额），
+            你刚看到官方发版、想立刻让程序也认到，就得有个手动入口 */}
+        {versionHint ? (
+          <span className='text-[11.5px] text-subtle'>{versionHint}</span>
+        ) : null}
+        <Button size='sm' variant='ghost' className='h-6 px-2 text-[11.5px]'
+          disabled={snapshot.pending}
+          onClick={() => void checkKernelVersion()}>
+          {t('检查更新')}
+        </Button>
         {/* 磁盘上的内核比程序钉的旧 —— 就地说一句，别让人去猜「为什么版本号对不上」。
             徽标只做提示，真正的动作是右边那颗「更新内核」 */}
         {updateTarget ? (

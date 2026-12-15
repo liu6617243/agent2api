@@ -478,5 +478,13 @@
   "移除旧版并更新": "Remove old version and update",
   "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "The current kernel is {current}; this build uses {target}. Updating removes the old kernel first (subscription nodes temporarily lose their listening ports, and accounts referencing them fall back to a direct connection), then lets you pick a mirror to download the new one. Subscriptions themselves are kept.",
   "正在测试中，等这一轮跑完再点": "A test is already running — wait for this round to finish",
-  "当前筛选条件下没有可测试的节点": "No nodes to test under the current filter"
+  "当前筛选条件下没有可测试的节点": "No nodes to test under the current filter",
+  "（未查到官方最新版，使用内置版本）": " (official latest not found; using the built-in version)",
+  "检查更新": "Check for updates",
+  "没查到内核新版本：{reason}": "Could not check for a new kernel version: {reason}",
+  "内核已是最新（{version}）": "The kernel is up to date ({version})",
+  "发现新内核 {version}": "New kernel available: {version}",
+  "检查内核更新失败：{reason}": "Failed to check for kernel updates: {reason}",
+  "当前环境不支持检查内核更新（桥接方法缺失）": "This environment cannot check for kernel updates (bridge method missing)",
+  "该版本来自官方最新发布，只能导入官方压缩包（官方未提供解压后二进制的校验值）；SHA-256 不通过时不会替换现有内核。": "This version comes from the latest official release, so only the official archive can be imported (no checksum is published for the unpacked binary). Your current kernel is left untouched if the SHA-256 check fails."
 }

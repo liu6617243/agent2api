@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use super::{assets, kernel_binary_name, kernel_dir, layout, runtime, ProviderInput, KERNEL_VERSION};
+use super::{assets, current_version, kernel_binary_name, kernel_dir, layout, runtime, ProviderInput};
 
 pub const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_BASE64_BYTES: usize = (MAX_FILE_BYTES + 2) / 3 * 4;
@@ -55,7 +55,11 @@ pub(super) async fn run(source: Source, dir: PathBuf, replace: bool, providers: 
     if super::installed() && !replace {
         return Err("已有内核安装，请确认替换后再导入；订阅与账号引用会保留".to_string());
     }
-    if !replace && (dir.join("current").exists() || dir.join("versions").join(KERNEL_VERSION).exists()) {
+    // 「目录里已经装了内核」两种形态都要判：新布局看 `current` 指针 / 版本目录，
+    // 旧布局是根目录那个裸二进制。版本号不再是常量（本地可能装着上游最新版），
+    // 所以版本目录只判「有没有」，不再按 `versions/<固定版本>/` 探测。
+    let has_legacy = dir.join(kernel_binary_name()).is_file();
+    if !replace && (dir.join("current").exists() || has_legacy || !list_versions(&dir).is_empty()) {
         return Err("目标目录已有内核文件，请先确认替换，或选择新的存放目录".to_string());
     }
     super::import_phase("checking");
@@ -87,7 +91,11 @@ pub(super) async fn run(source: Source, dir: PathBuf, replace: bool, providers: 
     let configured = if dir == super::default_kernel_dir() { None } else { Some(dir.to_string_lossy().to_string()) };
     let saved = crate::server::config::set_kernel_dir(configured);
     super::reset_runtime_snapshot();
-    super::log_line(&format!("📦 代理内核 {KERNEL_VERSION} 已手动导入到 {}", dir.display()));
+    super::log_line(&format!(
+        "📦 代理内核 {} 已手动导入到 {}",
+        assets::current().map(|release| release.version).unwrap_or_else(current_version),
+        dir.display()
+    ));
     let start_error = if !providers.is_empty() && !halted {
         super::import_phase("starting");
         runtime::run_restart(&providers).await.err()
@@ -113,7 +121,7 @@ fn prepare(source: Source, dir: &Path) -> Result<layout::PreparedInstall, String
             std::fs::write(&input, bytes).map_err(|error| format!("写入内核导入文件失败: {error}"))?;
         }
         Source::Path(path) => {
-            let path = source_file(&path, asset.name)?;
+            let path = source_file(&path, &asset.name, &asset.version)?;
             let mut source = std::fs::File::open(&path).map_err(|error| format!("打开内核文件失败（{}）: {error}", path.display()))?;
             let metadata = source.metadata().map_err(|error| format!("读取内核文件信息失败: {error}"))?;
             if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_FILE_BYTES as u64 { return Err(size_error()); }
@@ -125,18 +133,49 @@ fn prepare(source: Source, dir: &Path) -> Result<layout::PreparedInstall, String
         }
     }
     let digest = sha256_file(&input)?;
-    let archive = if digest == asset.archive_sha256 { true }
-        else if digest == asset.binary_sha256 { false }
-        else { return Err(format!("内核文件 SHA-256 校验失败：仅接受官方 {} 或其解压后的二进制；请检查平台、版本与文件是否完整，原安装未修改", asset.name)); };
-    layout::prepare_install_at(dir, &input, KERNEL_VERSION, archive)
+    // 认「这是压缩包还是解压后的二进制」：基线两把哈希都有；动态版本上游只给
+    // 压缩包 digest（`binary_sha256` 为 None），那种情况下只能收压缩包 ——
+    // 没有第二把哈希就无从判断「解压后的二进制是不是官方的」，不能放进来。
+    let archive = if digest.eq_ignore_ascii_case(&asset.archive_sha256) {
+        true
+    } else if asset.binary_sha256.as_deref().is_some_and(|expected| digest.eq_ignore_ascii_case(expected)) {
+        false
+    } else if asset.binary_sha256.is_none() {
+        return Err(format!(
+            "内核文件 SHA-256 与官方 {} 不符。这一版（{}）来自官方最新发布，官方只提供压缩包的校验值，所以只能导入官方压缩包；如需手动导入解压后的二进制，请等程序回落到内置版本后再试。原安装未修改",
+            asset.name, asset.version
+        ));
+    } else {
+        return Err(format!(
+            "内核文件 SHA-256 校验失败：仅接受官方 {} 或其解压后的二进制；请检查平台、版本与文件是否完整，原安装未修改",
+            asset.name
+        ));
+    };
+    layout::prepare_install_at(dir, &input, &asset.version, archive)
 }
 
-fn source_file(path: &Path, asset: &str) -> Result<PathBuf, String> {
+/// 列出某个内核目录下已存在的版本目录名（用于「已经装过没有」的判定）。
+fn list_versions(dir: &Path) -> Vec<String> {
+    let entries = match std::fs::read_dir(dir.join("versions")) {
+        Ok(entries) => entries,
+        Err(_) => return Vec::new(),
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| !name.starts_with('.'))
+        .collect()
+}
+
+fn source_file(path: &Path, asset: &str, version: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() { return Err("内核文件或目录必须是网关机器上的绝对路径".to_string()); }
     if !path.exists() { return Err(format!("网关机器上找不到该路径：{}；远程面板不能读取浏览器电脑的路径，请上传文件", path.display())); }
     if !path.is_dir() { return Ok(path.to_path_buf()); }
+    // `mihomo-windows-amd64-v1.19.34.zip` → 去掉扩展名与 `-<版本>` 后缀
+    // → `mihomo-windows-amd64` → 加 `.exe`：这是官方解压后的二进制名
     let stem = asset.trim_end_matches(".zip").trim_end_matches(".gz");
-    let suffix = format!("-{KERNEL_VERSION}");
+    let suffix = format!("-{version}");
     let stem = stem.strip_suffix(&suffix).unwrap_or(stem);
     let unpacked = if cfg!(windows) { format!("{stem}.exe") } else { stem.to_string() };
     let found = [asset, kernel_binary_name(), unpacked.as_str()].into_iter()

@@ -20,9 +20,10 @@
 //! 不写 `last_error`、不试下一条线路（用户叫停就是叫停）。
 //!
 //! ── 校验失败的整体拒绝 ──────────────────────────────────────
-//! sha256 与 pin 死的值（mod.rs 的资产表）对不上就删掉坏文件并报错 ——
-//! 代理内核是要接管出网流量的二进制，装一个被篡改的包比装不上严重得多，
-//! 不做「校验失败但继续」的降级。
+//! sha256 与官方发布值对不上就删掉坏文件并报错 —— 期望值来自
+//! [`super::assets::current`]（查到上游时是 GitHub API 的 asset `digest`，
+//! 查不到时是静态基线表）。代理内核是要接管出网流量的二进制，装一个被篡改
+//! 的包比装不上严重得多，不做「校验失败但继续」的降级。
 //!
 //! ── 解压 ────────────────────────────────────────────────────
 //! Windows 资产是 zip（官方只出 zip），解压用进程内的 [`super::zip`]（单条目
@@ -43,7 +44,7 @@ use std::time::Duration;
 
 use crate::server::config;
 use crate::server::core::egress;
-use crate::server::core::sub_kernel::{kernel_dir, log_line, KERNEL_VERSION};
+use crate::server::core::sub_kernel::{kernel_dir, log_line};
 
 /// 下载请求的 UA（GitHub 不校验 UA，给个非空的便于排障）
 const USER_AGENT: &str = "agent2api";
@@ -122,7 +123,7 @@ pub async fn run_download() -> Result<DownloadOutcome, String> {
     if crate::server::core::sub_kernel::installed() {
         return Ok(DownloadOutcome::Done);
     }
-    let Some((asset, sha256)) = crate::server::core::sub_kernel::asset_for_current_platform() else {
+    let Some(release) = crate::server::core::sub_kernel::asset_for_current_platform() else {
         return Err("当前平台暂不支持代理内核（官方没有这一平台的预编译产物）".to_string());
     };
     let dir = kernel_dir();
@@ -132,9 +133,12 @@ pub async fn run_download() -> Result<DownloadOutcome, String> {
     let download_dir = crate::server::core::sub_kernel::layout::download_dir();
     std::fs::create_dir_all(&download_dir)
         .map_err(|error| format!("创建下载目录失败（{}）: {error}", download_dir.display()))?;
-    let archive_path = download_dir.join(format!("{asset}.part"));
-    let url = format!("https://github.com/MetaCubeX/mihomo/releases/download/{KERNEL_VERSION}/{asset}");
-    log_line(&format!("⬇️ 开始下载代理内核 {KERNEL_VERSION}（{asset}）"));
+    // 资产名里带版本（`mihomo-windows-amd64-v1.19.35.zip`），所以 .part 名
+    // 天然区分版本 —— 上一版留下的半截包不会被当成本次的下到一半
+    let archive_path = download_dir.join(format!("{}.part", release.name));
+    let sha256 = release.archive_sha256.clone();
+    let url = release.download_url();
+    log_line(&format!("⬇️ 开始下载代理内核 {}（{}）", release.version, release.name));
 
     // 出口/地址候选在开跑前定下：选定线路不可用时**直接报错**，不乱试别的线路
     // （理由见 egress_candidates 的说明）
@@ -171,16 +175,17 @@ pub async fn run_download() -> Result<DownloadOutcome, String> {
     }
 
     // sha256 校验（边下边算的；对不上整体拒绝，坏文件删掉）
-    if !actual.eq_ignore_ascii_case(sha256) {
+    if !actual.eq_ignore_ascii_case(&sha256) {
         let _ = std::fs::remove_file(&archive_path);
         return Err("内核下载校验失败（sha256 与官方发布值不符），已删除坏文件".to_string());
     }
 
     // 解压安装：解到 versions/.staging-* → 校验产物 → 原子切 current。
-    // 失败时**不动当前安装**（旧版本照常可用），只删暂存目录
+    // 失败时**不动当前安装**（旧版本照常可用），只删暂存目录。
+    // 版本号来自 release：装进的是**刚下下来的那一版**，不是「查消息时的版本」
     let install = crate::server::core::sub_kernel::layout::install_from_archive(
         &archive_path,
-        KERNEL_VERSION,
+        &release.version,
     )?;
     let _ = std::fs::remove_file(&archive_path);
     log_line(&format!(

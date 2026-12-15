@@ -26,8 +26,19 @@ export type KernelImportInput = {
 
 export type KernelImportStatus = {
   installed: boolean
-  version: string
+  /**
+   * 当前**可安装**的版本（查到上游就是官方最新版，查不到是内置基线）。
+   * 后端 `status_json` 里它可能为 null（不支持的平台），所以这里放宽成可空 ——
+   * 界面一律用 `|| '—'` 兜住，别假定它一定有值。
+   */
+  version?: string | null
   installedVersion?: string | null
+  /** `version` 的来源：true = 上游 API 实时查到；false = 静态基线兜底 */
+  versionFromUpstream?: boolean | null
+  /** 上游查到的最新版 */
+  upstreamVersion?: string | null
+  /** 最近一次查上游失败的原因（成功为 null） */
+  versionCheckError?: string | null
   platform?: string
   arch?: string
   asset?: string | null

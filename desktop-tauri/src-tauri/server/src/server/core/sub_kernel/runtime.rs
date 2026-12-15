@@ -42,8 +42,8 @@ use serde_yaml::Value as Yaml;
 
 use crate::server::core::proxy_pool::SubscriptionNodeTarget as NodeTarget;
 use crate::server::core::sub_kernel::{
-    log_line, record_provider_sync, record_running, sync_nodes_to_pool, ProviderInput,
-    KERNEL_VERSION,
+    current_version, log_line, record_provider_sync, record_running, sync_nodes_to_pool,
+    ProviderInput,
 };
 use crate::server::logging;
 
@@ -724,7 +724,9 @@ pub async fn run_restart(providers: &[ProviderInput]) -> Result<(), String> {
         test_port,
     )?;
     write_ports(&mut state, &targets);
-    state_insert(&mut state, "version", json!(KERNEL_VERSION));
+    // 状态文件记**正在跑的**版本（磁盘上的那份），不是「可安装的最新版」——
+    // 用户可能故意停在旧版，混在一起会让排障时对不上 kernel.log 里的启动行
+    state_insert(&mut state, "version", json!(running_version()));
     save_state(&state)?;
 
     // ④ 写配置 → 杀旧 → spawn → 等控制器
@@ -936,10 +938,20 @@ async fn restart_with_config(
 
     record_running(Some(controller_port), targets.len(), None);
     log_line(&format!(
-        "✅ 代理内核 {KERNEL_VERSION} 已启动（控制端口 {controller_port}，测试口 {test_port}，{} 个节点监听器）",
+        "✅ 代理内核 {} 已启动（控制端口 {controller_port}，测试口 {test_port}，{} 个节点监听器）",
+        running_version(),
         targets.len()
     ));
     Ok(())
+}
+
+/// 正在运行的内核版本 = 磁盘上当前安装的版本；拿不到时退回「可安装版本」。
+///
+/// 两件事必须分开：`current_version()` 是「能装到的最新版」，这里要的是
+/// 「今天实际跑的是哪一版」。用户可能停在旧版不升级，日志与状态文件里写
+/// 新版本号会让排障时对不上进程实际行为。
+fn running_version() -> String {
+    crate::server::core::sub_kernel::layout::installed_version().unwrap_or_else(current_version)
 }
 
 /// 停掉内核（worker 的 Stop 分支用；等待进程退出再返回）

@@ -19,9 +19,10 @@
 //!   downloads/<资产名>.part        ← 下载中的半截包（下完即删）
 //! ```
 //!
-//! 目录名里那串版本不写死：它跟着 `KERNEL_VERSION` 走，升版本会在 `versions/`
-//! 下另起一个目录（旧的那个不会被自动回收 —— 所以「更新内核」走的是**先删后下**，
-//! 不是就地覆盖，见前端 `upgradeKernel` 的注释）。
+//! 目录名里那串版本不写死：它跟着实际安装的版本走（`assets::current()` 的
+//! 版本号，查不到上游时是基线），升版本会在 `versions/` 下另起一个目录（旧的
+//! 那个不会被自动回收 —— 所以「更新内核」走的是**先删后下**，不是就地覆盖，
+//! 见前端 `upgradeKernel` 的注释）。
 //!
 //! ── 旧布局的迁移 ────────────────────────────────────────────
 //! 老用户目录里只有一个 `mihomo.exe`。启动时 `migrate_legacy()` 把它搬进
@@ -35,7 +36,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::server::core::sub_kernel::{kernel_binary_name, kernel_dir, log_line, KERNEL_VERSION};
+use crate::server::core::sub_kernel::{current_version, kernel_binary_name, kernel_dir, log_line};
 
 /// 版本目录的父目录名
 const VERSIONS_DIR: &str = "versions";
@@ -110,10 +111,10 @@ fn write_ok_marker(dir: &Path, version: &str) -> Result<(), String> {
         .map_err(|error| format!("写入安装标记失败: {error}"))
 }
 
-/// 在 `versions/` 里找一个完整安装（有二进制 + `.ok`），优先 pin 的那个版本。
+/// 在 `versions/` 里找一个完整安装（有二进制 + `.ok`），优先当前可安装版本。
 ///
-/// 只给「指针丢了」的自愈路径用：有多个候选时取 pin 的版本，其次取名字最大
-/// 的（版本号字符串序，够用 —— 这里只是救急，不是排序功能）。
+/// 只给「指针丢了」的自愈路径用：有多个候选时取 `current_version()` 对应的
+/// 那个，其次取名字最大的（版本号字符串序，够用 —— 这里只是救急，不是排序功能）。
 fn find_installed_version() -> Option<String> {
     let entries = std::fs::read_dir(versions_dir()).ok()?;
     let mut candidates: Vec<String> = entries
@@ -126,8 +127,10 @@ fn find_installed_version() -> Option<String> {
             dir.join(kernel_binary_name()).exists() && dir.join(OK_MARKER).exists()
         })
         .collect();
-    if candidates.iter().any(|name| name == KERNEL_VERSION) {
-        return Some(KERNEL_VERSION.to_string());
+    // 优先「按当前可安装版本命名」的那个目录：它是正常安装路径写出来的
+    let expected = current_version();
+    if candidates.iter().any(|name| name == &expected) {
+        return Some(expected);
     }
     candidates.sort();
     candidates.pop()
@@ -150,13 +153,20 @@ pub fn current_install() -> Option<Install> {
 }
 
 /// 旧布局的二进制（没迁移成功时仍算已安装）
+///
+/// ── 为什么版本号用基线而不是 `current_version()` ────────────
+/// 旧布局的 exe 没有版本标记，**它的真实版本无从得知**。这里如果沿用
+/// 「当前可安装版本」（上游查到的 v1.19.35），界面会认为「磁盘上已经是新版」
+/// —— 于是既不提示更新，用户也永远升不上去，而实际跑的是个老二进制。
+/// 记为基线（v1.19.34）则是**保守但安全**的：真新真旧都会在判据里体现成
+/// 「可能更旧」，用户点一次「更新内核」就对齐了，代价只是一次多余下载。
 fn legacy_install() -> Option<Install> {
     let binary = legacy_binary();
     if !binary.exists() {
         return None;
     }
     Some(Install {
-        version: KERNEL_VERSION.to_string(),
+        version: crate::server::core::sub_kernel::KERNEL_VERSION.to_string(),
         dir: kernel_dir(),
         binary,
         legacy: true,
@@ -280,12 +290,50 @@ pub(super) fn prepare_install_at(root: &Path, source: &Path, version: &str, arch
         }
     }
     verify_binary(&binary)?;
-    let asset = super::assets::current().ok_or_else(|| "当前平台暂不支持代理内核".to_string())?;
-    if super::import::sha256_file(&binary)? != asset.binary_sha256 {
-        return Err(format!("内核二进制校验失败：请选择当前平台的官方 {version} 内核；未修改现有安装"));
+    // ── 解压后二进制的逐字节比对（有两把哈希时才做）─────────────
+    // 基线版本的表里同时有「压缩包」与「解压后二进制」两把 sha256，能比对比对。
+    // 上游动态查询**只有**压缩包 digest（GitHub API 的 asset `digest`），官方
+    // 不给解压后的哈希 —— 那一层就只能跳过，仅保留 `verify_binary` 的魔数结构
+    // 校验（MZ / ELF / Mach-O）。取舍写在 assets.rs 模块头。
+    //
+    // 手工导入（`import::prepare`）走的是同一条路径：它先按两把哈希认出「这是
+    // 压缩包还是解压后的二进制」，所以传进来的哈希一定与来源形态匹配。
+    let expected = expected_binary_sha256(version);
+    if let Some(expected) = expected {
+        let actual = super::import::sha256_file(&binary)?;
+        if actual != expected {
+            return Err(format!(
+                "内核二进制校验失败：请选择当前平台的官方 {version} 内核；未修改现有安装"
+            ));
+        }
+    } else {
+        log_line(&format!(
+            "ℹ️ {version} 无解压后二进制哈希（上游未提供），已通过可执行文件结构校验"
+        ));
     }
     write_ok_marker(&prepared.staging, version)?;
     Ok(prepared)
+}
+
+/// 该版本「解压后二进制」的期望 sha256（没有就是 None → 跳过逐字节比对）。
+fn expected_binary_sha256(version: &str) -> Option<String> {
+    pick_binary_sha256(super::assets::current(), version)
+}
+
+/// 从一份发布信息里挑出「与目标版本匹配」的解压后哈希 —— 纯函数，便于测试。
+///
+/// 只有**同一版本**才能套用：上游 API 的 digest 只覆盖压缩包，`binary_sha256`
+/// 只可能来自基线那一版。若不做版本比对，动态版本会去拿基线那把哈希比，
+/// 结果必然是「校验失败」（表现是「点了下载，装不上」）。
+fn pick_binary_sha256(
+    release: Option<super::assets::Release>,
+    version: &str,
+) -> Option<String> {
+    let release = release?;
+    if release.version != version {
+        return None;
+    }
+    release.binary_sha256
 }
 
 /// 安装切换前保留旧目录，指针写入失败时恢复原目录。
@@ -573,5 +621,61 @@ pub fn cleanup_residue() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::sub_kernel::assets::Release;
+
+    fn release(version: &str, binary: Option<&str>) -> Release {
+        Release {
+            version: version.to_string(),
+            name: format!("mihomo-windows-amd64-{version}.zip"),
+            archive_sha256: "a".repeat(64),
+            binary_sha256: binary.map(str::to_string),
+            from_upstream: binary.is_none(),
+        }
+    }
+
+    /// 装机命令的**核心判据**：哈希期望值不能跨版本套用。
+    ///
+    /// 动态版本（上游查到的 v1.19.35）本身没有「解压后二进制」的哈希，只有
+    /// 基线那一版有。如果这里不加版本比对，任何动态版本都会去拿基线那把哈希
+    /// 比，结果必然是「校验失败」—— 表现就是「点了下载，装不上」。
+    #[test]
+    fn binary_hash_only_applies_to_its_own_version() {
+        let hash = "b".repeat(64);
+        let same = release("v1.19.34", Some(&hash));
+        assert_eq!(
+            pick_binary_sha256(Some(same), "v1.19.34").as_deref(),
+            Some(hash.as_str()),
+            "同版本必须用本版本的哈希"
+        );
+        let same = release("v1.19.34", Some(&hash));
+        assert!(
+            pick_binary_sha256(Some(same), "v1.19.35").is_none(),
+            "跨版本绝不能套用哈希，否则动态版本必然校验失败"
+        );
+        // 上游那一版本来就没有解压后哈希 → 跳过逐字节比对
+        let upstream = release("v1.19.35", None);
+        assert!(pick_binary_sha256(Some(upstream), "v1.19.35").is_none());
+        // 不支持的平台（current 为 None）也不该有哈希
+        assert!(pick_binary_sha256(None, "v1.19.35").is_none());
+    }
+
+    /// 版本目录名里不能出现路径分隔符 —— `commit_install` 直接拿它拼路径，
+    /// 上游 tag 一旦包含 `/` 就会写到 `versions/` 外面去。
+    #[test]
+    fn upstream_version_is_path_safe() {
+        let Some(release) = super::super::assets::current() else {
+            return;
+        };
+        assert!(!release.version.contains('/'));
+        assert!(!release.version.contains('\\'));
+        assert!(!release.version.contains(':'));
+        assert!(!release.name.contains('/'));
+        assert!(!release.name.contains('\\'));
     }
 }

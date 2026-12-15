@@ -162,6 +162,10 @@ pub async fn entry(request: axum::extract::Request) -> Response {
         ("POST", "remove") => remove(&body).await,
         ("POST", "decode-qr") => decode_qr(&body),
         ("GET", "kernel") => ok_json(sub_kernel::status_json()),
+        // 手动查上游版本（界面「检查更新」）：**同步等结果**，让用户点完就
+        // 看到新版本号，而不是「点了没反应、过一会儿自己变」。
+        // 网络请求最多 20 秒（assets::fetch_json 的超时），等在这里是可接受的。
+        ("POST", "kernel/check-version") => kernel_check_version().await,
         ("POST", "kernel/download") => kernel_download(&body).await,
         ("POST", "kernel/download/cancel") => kernel_download_cancel(),
         ("POST", "kernel/import") => kernel_import::import(&body).await,
@@ -464,6 +468,42 @@ async fn kernel_download(body: &Bytes) -> Response {
         object.insert("saved".to_string(), Value::Bool(proxy_saved && dir_saved));
     }
     ok_json(status)
+}
+
+/// POST /api/subscriptions/kernel/check-version（手动查上游最新版）。
+///
+/// ── 为什么是同步而不是投命令 ────────────────────────────────
+/// 这是用户按了一颗按钮在等结果的动作，不是后台状态维护。投进 worker 队列
+/// 再让前端轮询，用户看到的是「点了没反应」。这里直接 `await` 那次 HTTP：
+/// 成功就把新版本号并进快照返回，失败也如实带上原因（不静默 —— 用户主动
+/// 点的按钮，沉默等于坏掉）。
+///
+/// 失败**不影响**已装内核与后续下载：`assets::current()` 继续给基线，
+/// 状态里 `versionFromUpstream: false` 就是它的证据。
+async fn kernel_check_version() -> Response {
+    match sub_kernel::force_refresh().await {
+        Ok(release) => {
+            logging::log(
+                "[Subscription]",
+                &format!("🔎 手动检查内核更新：上游最新版 {}", release.version),
+            );
+            let mut status = sub_kernel::status_json();
+            if let Some(object) = status.as_object_mut() {
+                object.insert("checked".to_string(), Value::Bool(true));
+            }
+            ok_json(status)
+        }
+        Err(error) => {
+            // 200 + `checked:false` + 原因：前端据此提示「没查到，仍在用 X」，
+            // 而不是弹一个「请求失败」让人以为整个订阅功能坏了
+            let mut status = sub_kernel::status_json();
+            if let Some(object) = status.as_object_mut() {
+                object.insert("checked".to_string(), Value::Bool(false));
+                object.insert("checkError".to_string(), Value::String(error));
+            }
+            ok_json(status)
+        }
+    }
 }
 
 /// POST /api/subscriptions/kernel/download/cancel（停止下载）。

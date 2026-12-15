@@ -52,16 +52,155 @@ pub mod zip;
 /// 镜像线路白名单（镜像前缀只在 `download` 里定义一份，API 层校验时复用）
 pub use download::{is_known_mirror, MIRROR_PREFIXES};
 
-/// 内核版本（pin 死：换版本时改这里并同步 `assets.rs` 里的 **12 份 sha256**
-/// —— 六个平台 × 压缩包/二进制各一把，不追 latest，避免上游发版悄悄改行为）。
+/// 内核的**基线**版本（兜底用；真正生效的版本见 [`assets::current`]）。
 ///
-/// 2026-12-05 由 `v1.19.32` 升到 `v1.19.34`。取 1.19.34 而不是最新 tag 的理由：
-/// ① 1.19.33 带了 `CVE-2026-97031`（crypto/tls）的安全修复；② 1.19.33 修了
-/// 「亚毫秒的 URL 测试被判成失败」—— 正是本功能测速走的 `/proxies/{alias}/delay`
-/// 那条链；③ 1.19.34 加了 Snell v6（出站+入站），机场用 v6 的节点之前解析不了。
-/// 两版之间没有移除字段或改配置语义，我们生成的配置（mode / external-controller /
-/// listeners / proxy-providers / rules 等）不受影响。
-pub const KERNEL_VERSION: &str = "v1.19.34";
+/// ── 2026-12-15 语义变更：从「pin 死」改成「基线」─────────────────
+/// 原来这里是唯一的版本来源，改一次要同步 `assets.rs` 里 **12 份 sha256**
+/// （六个平台 × 压缩包/二进制各一把）。用户的诉求是「mihomo 更新了，
+/// 你这里还是 v1.19.34」—— 版本跟着我们发版走，官方新特性永远慢一拍。
+///
+/// 现在改成：**启动时查一次上游最新 release**（`assets::refresh`），查到就用
+/// 上游的版本号与 asset digest；查不到（国内直连 api.github.com 常失败）就
+/// 退回这里的基线。两条路都保证「能装、能校验」，区别只是版本新旧。
+///
+/// 本常量因此只承担两件事：
+///   1. 没有任何网络时的兜底版本；
+///   2. 旧布局迁移（`layout::legacy_install`）时给那个「无版本标记的 exe」
+///      安一个保守的名字 —— 记成基线，界面就会提示可更新，用户点一次即对齐。
+/// **加新版本不再需要改这里** —— 上游发版后本程序自己就能看到。
+pub const KERNEL_VERSION: &str = assets::BASELINE_VERSION;
+
+/// 当前生效的版本号：上游查到就用上游的，否则退回基线。
+///
+/// ── 与 `KERNEL_VERSION` 的分工 ──────────────────────────────
+/// `KERNEL_VERSION` 是**兜底常量**，`current_version()` 是**运行期答案**。
+/// 界面上的「可更新到 X」判断的是「磁盘上实际装的版本」（
+/// `layout::installed_version`）与 `current_version()` 的先后关系 ——
+/// 所以这里必须返回真正可安装的最新版，写死就会让用户永远看不到更新提示。
+pub fn current_version() -> String {
+    assets::current()
+        .map(|release| release.version)
+        .unwrap_or_else(|| KERNEL_VERSION.to_string())
+}
+
+/// 上游版本查询的节流窗口（**还没查到过**时）。
+///
+/// 状态接口被界面每秒轮询一次，如果没有节流，每次轮询都会打一次
+/// `api.github.com` —— 匿名限额 60 次/小时，几十秒就打光，之后连正常查询
+/// 都会被 403 挡掉。十分钟一次足够：内核发版以天为单位。
+const REFRESH_INTERVAL_MS: u64 = 10 * 60 * 1000;
+
+/// 已查到之后的复查窗口（**更长**）。
+///
+/// 桌面端常常开着好几天，只在启动时查一次会让「上游发版」永远发现不到。
+/// 但也不能按十分钟查 —— 那就白烧限额了。六小时一次：发版以天为单位，
+/// 半天内一定跟上，日常开销可以忽略。用户想立刻看到，用「检查更新」。
+const REFRESH_RECHECK_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// 上次尝试查询上游的时刻（毫秒时间戳；0 = 还没查过）
+static LAST_REFRESH_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// 上一次自动查询是否还在飞（防并发重复请求）
+static REFRESHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 占住 `REFRESHING` 的守卫：**Drop 里清**。
+///
+/// 为什么不用「查完手动 store(false)」：`refresh()` 里有一堆 `?`、reqwest 与
+/// serde 的路径，任何一条 panic 都会让手动那次 store 跑不到 —— 于是标志永远为
+/// true，此后再也查不到上游版本（表现是「永远显示内置版本，点检查更新也没反应」，
+/// 而且完全没有报错）。Drop 在展开（unwind）时照样执行，这个坑就堵住了。
+struct RefreshGuard;
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        REFRESHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// 抢 `REFRESHING`：抢到返回守卫，没抢到返回 None。
+fn acquire_refresh() -> Option<RefreshGuard> {
+    if REFRESHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        None
+    } else {
+        Some(RefreshGuard)
+    }
+}
+
+/// 触发一次上游版本查询（后台跑，失败静默 —— 基线兜底）。
+///
+/// 调用点有三处：`spawn_worker`（进程启动）、状态接口（界面打开订阅页时）、
+/// 手动「检查更新」（[`force_refresh`]）。节流见上面两个窗口常量，重复调用安全。
+pub fn kick_refresh() {
+    let now = crate::server::logging::now_ms();
+    // 查到过就用更长的复查窗口（六小时），没查到过用短窗口（十分钟重试）——
+    // 「一次失败就再也不试」会让开机无网的机器永远停在基线版本
+    let window = if assets::upstream_known() {
+        REFRESH_RECHECK_MS as i64
+    } else {
+        REFRESH_INTERVAL_MS as i64
+    };
+    let last = LAST_REFRESH_MS.load(std::sync::atomic::Ordering::SeqCst);
+    if last != 0 && now.saturating_sub(last) < window {
+        return;
+    }
+    // 节流窗口是秒级的，挡不住「同一毫秒里两个请求同时进来」——再抢一次标志兜底，
+    // 否则首屏几个并发请求会各打一次 GitHub API
+    let Some(guard) = acquire_refresh() else { return };
+    LAST_REFRESH_MS.store(now, std::sync::atomic::Ordering::SeqCst);
+    spawn_refresh_task(guard);
+}
+
+/// 强制重新查询上游（手动「检查更新」按钮）：无视节流与既有结果，**同步等结果**。
+///
+/// 与 [`kick_refresh`] 分开是因为两者的语义不同：节流面的是**自动**查询
+/// （省匿名限额），用户主动点的那次不该被「十分钟前查过了」挡掉 —— 否则用户
+/// 明明看到官方发版了、点一下还是旧版本号，会以为功能坏了。
+///
+/// 返回值直接来自网络请求，所以调用方（API handler）能立刻告诉用户成没成。
+pub async fn force_refresh() -> Result<assets::Release, String> {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    // 手动查询也要占住同一把锁：自动查询正在飞时不再叠一条（两条同样的请求
+    // 只白烧一次限额）。占不到就等自动那次收尾，然后直接汇报它的结果。
+    let Some(_guard) = acquire_refresh() else {
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !REFRESHING.load(AtomicOrdering::SeqCst) {
+                break;
+            }
+        }
+        // 等完了：查到上游就报成功，否则把那次失败的原因原样交出去
+        return match assets::current() {
+            Some(release) if release.from_upstream => Ok(release),
+            _ => Err(assets::refresh_error().unwrap_or_else(|| "上一次查询还没有结果".to_string())),
+        };
+    };
+    LAST_REFRESH_MS.store(crate::server::logging::now_ms(), AtomicOrdering::SeqCst);
+    // `_guard` 在 return 时 drop，把 REFRESHING 清掉（panic 时也一样）
+    assets::refresh().await
+}
+
+/// 真正发起那次网络请求（`kick_refresh` 用；`guard` 随任务结束 drop）。
+fn spawn_refresh_task(guard: RefreshGuard) {
+    crate::spawn_task(async move {
+        let _guard = guard;
+        match assets::refresh().await {
+            Ok(release) => {
+                logging::log(
+                    "[Subscription]",
+                    &format!("🔎 代理内核已发现上游最新版 {}", release.version),
+                );
+                // 版本变了，「可更新到 X」的判据就变了 —— 让界面下次轮询拿到新值
+                // （status_json 每次都实时读 assets，不需要额外刷新快照）
+            }
+            Err(error) => {
+                logging::log(
+                    "[Subscription]",
+                    &format!("⚠️ 查询代理内核上游版本失败（继续使用基线 {KERNEL_VERSION}）: {error}"),
+                );
+            }
+        }
+    });
+}
 
 /// 内核目录名（`config_dir` 下的子目录，与日志 / updates 同级）
 pub const KERNEL_DIR_NAME: &str = "proxy-kernel";
@@ -102,12 +241,18 @@ fn account_store() -> Option<&'static AccountStore> {
     STORE.get().and_then(Option::as_ref)
 }
 
-/// 当前平台的发布资产（名字 + sha256 pin）。
+/// 当前平台可安装的发布资产（版本 + 文件名 + 压缩包 sha256）。
+///
+/// ── 2026-12-15 语义变更 ─────────────────────────────────────
+/// 原来返回 `(&'static str, &'static str)`（名字 + 写死的 sha256），因为那时
+/// 只有一张静态表。现在查到上游就用上游的 tag 与 asset digest，两者都是运行
+/// 期字符串，所以返回 [`assets::Release`] —— **它同时带版本号**，下载 / 安装
+/// 也就不必再读 `KERNEL_VERSION`。
 ///
 /// 不支持的平台返回 None（界面提示「暂不支持的平台」；内核是 Go 预编译
 /// 二进制，官方 Release 只出这几组）。
-pub fn asset_for_current_platform() -> Option<(&'static str, &'static str)> {
-    assets::current().map(|asset| (asset.name, asset.archive_sha256))
+pub fn asset_for_current_platform() -> Option<assets::Release> {
+    assets::current()
 }
 
 /// 内核二进制的期望文件名（下载后统一改名到它，config / 状态文件引用固定名）
@@ -271,9 +416,13 @@ fn send(command: Command) {
 ///      起来，运行中的 exe 就 rename 不动了；
 ///   ② `layout::cleanup_residue()`：清半截下载包、解压暂存目录、回收位与
 ///      不被指针引用的旧版本目录。
+///
+/// 另外**异步**查一次上游最新 release（[`kick_refresh`]）：这是 `await` 的
+/// 网络请求，绝不能阻塞启动路径 —— 查不到就走基线，功能不受影响。
 pub fn spawn_worker() {
     layout::migrate_legacy();
     layout::cleanup_residue();
+    kick_refresh();
     let (tx, mut rx) = mpsc::unbounded_channel::<Command>();
     if SENDER.set(tx).is_err() {
         return;
@@ -320,7 +469,12 @@ async fn execute(command: Command) {
                     });
                     logging::log(
                         "[Subscription]",
-                        &format!("✅ 代理内核 {KERNEL_VERSION} 下载完成"),
+                        // 报**装上**的版本而不是可安装的版本：两者在「下载途中
+                        // 上游又发了一版」时可能不同，日志要能对得上磁盘
+                        &format!(
+                            "✅ 代理内核 {} 下载完成",
+                            layout::installed_version().unwrap_or_else(current_version)
+                        ),
                     );
                     // 下完自动拉起（有启用的订阅才有意义；没有时用户之后点重启）
                     if !providers.is_empty() {
@@ -386,6 +540,9 @@ async fn execute(command: Command) {
             // 的进程挡住。
             runtime::cleanup_stale_kernel().await;
             runtime::stop_kernel().await;
+            // 删之前先记下磁盘上是哪个版本：uninstall 之后指针已摘，
+            // installed_version() 会是 None，日志里就没法说「删的是哪一版」
+            let removed_version = layout::installed_version().unwrap_or_else(current_version);
             match download::uninstall() {
                 Ok(outcome) => {
                     // 内核没了 = 订阅节点的监听器全没了：端口必须一起回收，否则
@@ -411,7 +568,7 @@ async fn execute(command: Command) {
                     });
                     logging::log(
                         "[Subscription]",
-                        &format!("🗑️ 已删除代理内核 {KERNEL_VERSION}（订阅与账号引用保留）"),
+                        &format!("🗑️ 已删除代理内核 {removed_version}（订阅与账号引用保留）"),
                     );
                     if outcome.residue {
                         // 指针已摘（installed 立刻为 false），只是磁盘上还有
@@ -577,6 +734,13 @@ pub fn request_remove() {
 /// running，内核进程在两次操作之间崩溃时快照还是 true —— 这里补一次
 /// 本地端口探活（connect 到控制端口，毫秒级），状态不符时如实报 false。
 pub fn status_json() -> Value {
+    // 打开订阅页 / 轮询状态时顺手补一次上游查询（内部节流，重复调用安全）。
+    // 放在这里而不是只在启动时查一次：启动那一刻常常是开机没网，等用户真正
+    // 打开订阅页时网络早就通了。
+    kick_refresh();
+    let release = assets::current();
+    let upstream_version = assets::upstream_version();
+    let refresh_error = assets::refresh_error();
     with_status(|snapshot| {
         let controller_port = snapshot.controller_port;
         let snapshot_running = snapshot.running;
@@ -594,21 +758,32 @@ pub fn status_json() -> Value {
                 .unwrap_or(false);
         json!({
             "installed": installed(),
-            "version": KERNEL_VERSION,
-            // 磁盘上实际生效的版本（版本化目录后可能与 pin 的 KERNEL_VERSION
-            // 不同 —— 比如旧布局迁移过来的）；未安装为 null
+            // 当前**可安装**的版本：上游查到就是上游最新版，否则是基线。
+            // 前端 `kernelUpdateTarget()` 拿它跟 `installedVersion` 比，
+            // 比出「磁盘上的更旧」就显示「可更新到 X」徽标 + 「更新内核」按钮。
+            "version": release.as_ref().map(|release| release.version.clone()),
+            // 磁盘上实际生效的版本（版本化目录后可能与 `version` 不同 ——
+            // 已装的是旧版、或者手动导入了别的版本）；未安装为 null
             "installedVersion": layout::installed_version(),
+            // 版本来源：true = 上游 API 实时查到；false = 静态基线兜底。
+            // 界面据此说明「为什么显示的是基线版本」（比如直连被墙）。
+            "versionFromUpstream": release.as_ref().map(|release| release.from_upstream),
+            // 上游最新版（查到才有；与 version 相同，单列出来是为了让界面
+            // 能区分「这是上游查到的」和「这是兜底基线」）
+            "upstreamVersion": upstream_version,
+            // 最近一次查上游失败的原因（成功为 null）—— 界面上就是那一行灰字
+            "versionCheckError": refresh_error,
             // 卸载后仍有删不掉的文件（已移入回收位，下次启动清理）：界面据此
             // 说明「已卸载，残留稍后清理」，而不是假装磁盘上什么都没有
             "pendingCleanup": layout::pending_cleanup(),
-            "asset": asset_for_current_platform().map(|(name, _)| name),
-            "downloadUrl": assets::download_url(),
+            "asset": release.as_ref().map(|release| release.name.clone()),
+            "downloadUrl": release.as_ref().map(|release| release.download_url()),
             "releaseUrl": assets::release_url(),
             "platform": std::env::consts::OS,
             "arch": std::env::consts::ARCH,
             "binaryName": kernel_binary_name(),
             "maxImportBytes": import::MAX_FILE_BYTES,
-            "sha256": assets::current().map(|asset| asset.archive_sha256),
+            "sha256": release.as_ref().map(|release| release.archive_sha256.clone()),
             "installBusy": import::busy(),
             "import": {
                 "id": snapshot.import.id,

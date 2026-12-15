@@ -2244,6 +2244,8 @@ pub fn shim_js() -> &'static str {
     removeSubscription: function (id) { return call('POST', '/api/subscriptions/remove', { id: String(id || '') }); },
     decodeQrImage: function (payload) { return call('POST', '/api/subscriptions/decode-qr', payload || {}); },
     getKernelStatus: function () { return call('GET', '/api/subscriptions/kernel'); },
+    // 手动查上游最新内核版本（与桌面壳 bridge.rs 同名方法成对）
+    checkKernelVersion: function () { return call('POST', '/api/subscriptions/kernel/check-version', {}); },
     downloadKernel: function (payload) { return call('POST', '/api/subscriptions/kernel/download', payload || {}); },
     importKernel: function (payload) { return call('POST', '/api/subscriptions/kernel/import', payload || {}); },
     cancelKernelDownload: function () { return call('POST', '/api/subscriptions/kernel/download/cancel', {}); },

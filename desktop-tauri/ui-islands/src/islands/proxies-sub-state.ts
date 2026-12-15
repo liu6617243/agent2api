@@ -47,12 +47,27 @@ export type SubscriptionItem = {
 /** 内核状态（`sub_kernel::status_json`） */
 export type KernelStatus = KernelImportStatus & {
   installed: boolean
-  version: string
   /**
-   * 磁盘上实际生效的版本（版本化目录后可能与 pin 的 `version` 不同，
+   * 当前**可安装**的版本：查到上游就是官方最新版（`v1.19.35`），查不到就
+   * 退回程序内置的基线（`v1.19.34`）。未安装时也非空 —— 它是「点了下载会装
+   * 哪一版」的答案，所以界面的「内核 vX」与更新判据都以它为准。
+   */
+  version?: string | null
+  /**
+   * 磁盘上实际生效的版本（版本化目录后可能与 `version` 不同，
    * 比如旧布局迁移过来的）；未安装为 null / 缺省。
    */
   installedVersion?: string | null
+  /** `version` 的来源：true = 上游 API 实时查到；false / null = 静态基线兜底 */
+  versionFromUpstream?: boolean | null
+  /** 上游查到的最新版（与 version 相同；单列出来便于界面区分来源） */
+  upstreamVersion?: string | null
+  /** 最近一次查上游失败的原因（成功为 null）—— 界面上就是那一行提示 */
+  versionCheckError?: string | null
+  /** 手动「检查更新」这次查到没有（只有 checkKernelVersion 的响应带） */
+  checked?: boolean
+  /** 手动「检查更新」失败原因（只有 checkKernelVersion 的响应带） */
+  checkError?: string | null
   /**
    * 卸载后磁盘上仍有删不掉的文件（已移入回收位，下次启动清理）。界面据此
    * 说明「已卸载，残留稍后清理」，而不是假装磁盘上什么都没有。
@@ -124,6 +139,8 @@ export type SubscriptionBridge = {
   removeSubscription?: (id: string) => Promise<SubscriptionsPayload | null | undefined>
   decodeQrImage?: (payload: { imageBase64: string }) => Promise<{ url?: string } | null | undefined>
   getKernelStatus?: () => Promise<KernelStatus | null | undefined>
+  /** 手动查上游最新内核版本（同步返回；查不到带 `checked:false` + `checkError`） */
+  checkKernelVersion?: () => Promise<KernelStatus | null | undefined>
   downloadKernel?: (choice?: KernelDownloadChoice) => Promise<KernelStatus | null | undefined>
   importKernel?: (input: KernelImportInput) => Promise<KernelStatus | null | undefined>
   cancelKernelDownload?: () => Promise<KernelStatus | null | undefined>
@@ -628,22 +645,69 @@ export function compareKernelVersion(a: string, b: string): number {
 }
 
 /**
- * 内核能不能更新到本程序钉的版本 —— 返回目标版本号，不需要更新时返回 null。
+ * 内核能不能更新到**当前可安装的版本** —— 返回目标版本号，不需要更新时 null。
  *
- * 判据是**磁盘上实际生效的版本**（`installedVersion`）比钉的版本旧。
- * 内核是「按需手动下载」的，升级 pin 不会动已经装好的那份：不提示的话，
- * 老用户会一直跑旧内核，状态栏写着旧版本号而程序里钉的是新的（2026-12-05
- * 升 v1.19.34 时确认过这条路径：`current` 指针只认它自己写的版本）。
+ * 判据是**磁盘上实际生效的版本**（`installedVersion`）比可安装版本旧。
+ * 内核是「按需手动下载」的，程序换了目标版本不会动已经装好的那份：不提示
+ * 的话，老用户会一直跑旧内核，状态栏写着旧版本号而程序里认的是新的。
+ *
+ * `status.version` 已不再是写死的常量（2026-12-15 改成跟随上游：查到官方
+ * 最新 release 就是那一版，查不到才退回内置基线），所以这条判据天然跟着
+ * 官方更新走 —— 上游发版后界面自己会冒出「可更新到 v1.19.35」。
  *
  * 手动导入了**更新**内核时不该提示「更新」（那会变成降级），所以只在
- * `compareKernelVersion(installed, pinned) < 0` 时返回。
+ * `compareKernelVersion(installed, target) < 0` 时返回。
  */
 export function kernelUpdateTarget(): string | null {
   const status = kernel()
   if (!status?.installed) return null
-  const current = status.installedVersion || status.version
-  if (!current || !status.version) return null
-  return compareKernelVersion(current, status.version) < 0 ? status.version : null
+  const target = status.version
+  const current = status.installedVersion || target
+  if (!current || !target) return null
+  return compareKernelVersion(current, target) < 0 ? target : null
+}
+
+/**
+ * 手动检查上游最新内核版本（界面「检查更新」）。
+ *
+ * 与自动查询的区别：自动查询有十分钟节流（省 GitHub 的匿名限额），用户
+ * 主动点的那次不受限 —— 否则「明明官方发版了，点一下还是旧号」会被当成
+ * 功能坏了。后端同步等这次 HTTP，所以这里能立刻给出成败。
+ *
+ * @returns 查到的版本号；没查到返回 null（原因在 `status.checkError`）
+ */
+export async function checkKernelVersion(): Promise<string | null> {
+  const bridge = wb().workbuddyDesktop
+  if (typeof bridge?.checkKernelVersion !== 'function') {
+    toast(t('当前环境不支持检查内核更新（桥接方法缺失）'), 'err')
+    return null
+  }
+  patch({ pending: true })
+  try {
+    const status = await bridge.checkKernelVersion()
+    if (!status) return null
+    // 响应是**内核状态**（不是整份列表），所以只就地换掉 `data.kernel`；
+    // 拿它顶替整份列表会把订阅列表清空（`items` 丢了，界面当场空白）
+    if (state.data) patch({ data: { ...state.data, kernel: status } })
+    if (status.checked === false) {
+      const reason = status.checkError || t('未知原因')
+      toast(t('没查到内核新版本：{reason}', { reason }), 'err')
+      return null
+    }
+    const latest = status.upstreamVersion || status.version || ''
+    const installed = status.installedVersion || ''
+    if (installed && latest && compareKernelVersion(installed, latest) >= 0) {
+      toast(t('内核已是最新（{version}）', { version: installed }), 'ok')
+    } else if (latest) {
+      toast(t('发现新内核 {version}', { version: latest }), 'ok')
+    }
+    return latest || null
+  } catch (error) {
+    toast(t('检查内核更新失败：{reason}', { reason: errorMessage(error) }), 'err')
+    return null
+  } finally {
+    patch({ pending: false })
+  }
 }
 
 /**
@@ -675,7 +739,9 @@ export async function removeKernel(options?: { bypassConfirm?: boolean; quiet?: 
     toast(t('当前环境不支持订阅（桥接方法缺失）'), 'err')
     return false
   }
-  const version = kernel()?.version
+  // 说的是**要删掉的那个**（磁盘上的版本），不是「可安装的最新版」——
+  // 两者在「有更新但还没装」时不同，报错的版本号会让人以为删错了
+  const version = kernel()?.installedVersion || kernel()?.version
   if (!options?.bypassConfirm) {
     const ok = await window.wbConfirm?.ask?.({
       title: t('删除内核'),
@@ -749,7 +815,7 @@ export async function upgradeKernel(): Promise<boolean> {
   const status = kernel()
   const target = kernelUpdateTarget()
   if (!status || !target) return false
-  const current = status.installedVersion || status.version
+  const current = status.installedVersion || status.version || ''
   const ok = await window.wbConfirm?.ask?.({
     title: t('更新代理内核'),
     html: t('当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。', {

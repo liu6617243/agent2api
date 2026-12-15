@@ -635,6 +635,8 @@ const BRIDGE_JS: &str = r#"
     //                          由轮询 kernel 看结果
     //   · refreshSubscription  强制拉取一条订阅的内容（节点变了自动重启内核）
     //   · getKernelStatus      单独读内核状态（下载进度的轮询走它）
+    //   · checkKernelVersion   手动查上游最新内核版本（同步返回；查不到也如实
+    //                          带原因，不静默）
     //   · downloadKernel       开始下载内核（后台任务，downloading →
     //                          done/error/canceled）；参数是弹窗的两个选择
     //                          `{proxy, dir}`（都可省；dir 空串 = 恢复默认），
@@ -653,6 +655,9 @@ const BRIDGE_JS: &str = r#"
     removeSubscription: id => call('POST', '/api/subscriptions/remove', { id: String(id || '') }),
     decodeQrImage: payload => call('POST', '/api/subscriptions/decode-qr', payload || {}),
     getKernelStatus: () => call('GET', '/api/subscriptions/kernel'),
+    // 手动查上游最新内核版本（界面「检查更新」）；同步返回，`checked:false` +
+    // `checkError` 表示这次没查到（仍在用基线版本，不影响已装内核）
+    checkKernelVersion: () => call('POST', '/api/subscriptions/kernel/check-version', {}),
     downloadKernel: payload => call('POST', '/api/subscriptions/kernel/download', payload || {}),
     importKernel: payload => call('POST', '/api/subscriptions/kernel/import', payload || {}),
     cancelKernelDownload: () => call('POST', '/api/subscriptions/kernel/download/cancel', {}),

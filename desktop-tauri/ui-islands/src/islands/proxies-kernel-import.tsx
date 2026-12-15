@@ -93,7 +93,14 @@ export function KernelImportDialog({ onClose }: { onClose: () => void }) {
             <Button size='sm' variant='outline' disabled={!status?.downloadUrl} onClick={() => void openExternal(status?.downloadUrl || '')}>{t('手动下载官方内核')}</Button>
             <Button size='sm' variant='ghost' disabled={!status?.downloadUrl} data-copy={status?.downloadUrl || ''}>{t('复制下载链接')}</Button>
           </div>
-          <p className='mt-2'>{t('支持官方压缩包和解压后的内核二进制；只接受当前版本，SHA-256 校验不通过时不会替换现有内核。')}</p>
+          {/* 能接受的形态随版本来源而变：内置基线那一版两把哈希都有（压缩包
+              + 解压后的二进制），跟随上游的版本只有压缩包 digest —— 文案必须
+              跟着说，否则用户按「支持解压后的二进制」导入会被校验拒掉 */}
+          <p className='mt-2'>
+            {status?.versionFromUpstream
+              ? t('该版本来自官方最新发布，只能导入官方压缩包（官方未提供解压后二进制的校验值）；SHA-256 不通过时不会替换现有内核。')
+              : t('支持官方压缩包和解压后的内核二进制；只接受当前版本，SHA-256 校验不通过时不会替换现有内核。')}
+          </p>
           {status?.sha256 ? <p className='mt-2 break-all font-mono select-text'>SHA-256: {status.sha256}</p> : null}
         </div>
         <div className='flex flex-col gap-1.5'>

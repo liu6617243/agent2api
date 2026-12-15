@@ -467,5 +467,13 @@
   "移除旧版并更新": "Remover versão antiga e atualizar",
   "当前内核 {current}，本程序使用 {target}。更新会先移除旧内核（订阅节点暂时失去监听端口，引用它们的账号回退直连），然后让你选线路下载新版；订阅本身保留。": "O kernel atual é {current}; esta versão usa {target}. A atualização remove primeiro o kernel antigo (os nós de assinatura perdem temporariamente as portas de escuta e as contas que os referenciam voltam à conexão direta) e depois permite escolher um espelho para baixar o novo. As assinaturas em si são mantidas.",
   "正在测试中，等这一轮跑完再点": "Um teste já está em andamento — aguarde esta rodada terminar",
-  "当前筛选条件下没有可测试的节点": "Não há nós para testar com o filtro atual"
+  "当前筛选条件下没有可测试的节点": "Não há nós para testar com o filtro atual",
+  "（未查到官方最新版，使用内置版本）": " (versão oficial mais recente não encontrada; usando a versão interna)",
+  "检查更新": "Verificar atualizações",
+  "没查到内核新版本：{reason}": "Não foi possível verificar uma nova versão do kernel: {reason}",
+  "内核已是最新（{version}）": "O kernel está atualizado ({version})",
+  "发现新内核 {version}": "Novo kernel disponível: {version}",
+  "检查内核更新失败：{reason}": "Falha ao verificar atualizações do kernel: {reason}",
+  "当前环境不支持检查内核更新（桥接方法缺失）": "Este ambiente não pode verificar atualizações do kernel (método de ponte ausente)",
+  "该版本来自官方最新发布，只能导入官方压缩包（官方未提供解压后二进制的校验值）；SHA-256 不通过时不会替换现有内核。": "Esta versão vem do lançamento oficial mais recente, então apenas o arquivo oficial pode ser importado (não há checksum publicado para o binário descompactado). O kernel atual permanece intacto se a verificação SHA-256 falhar."
 }
