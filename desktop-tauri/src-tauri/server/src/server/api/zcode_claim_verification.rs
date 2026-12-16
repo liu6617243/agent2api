@@ -43,6 +43,14 @@ fn record_daily_claim(
     if let Err(error) = store.plugin_set_ledger(account, "dailyCheckin", &daily) {
         crate::server::logging::verbose("[Claim]", &format!("今日领取状态未能落盘：{error}"));
     }
+    // 签到中心「签到记录」也要补这一行 —— 兑奖走的是这条独立通道，
+    // 不经过 `run_checkin`，不补的话台账里只留着签到任务那条「需要人工验证」，
+    // 用户看到的是「明明成功了却显示没领」（§201）。
+    let name = store
+        .public_account_snapshot(account)
+        .and_then(|snapshot| snapshot.get("displayName").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    crate::server::core::checkin_records::record_claim_verification(provider, account, &name, result);
     if let Some(object) = value.as_object_mut() {
         object.insert("dailyCheckin".to_string(), daily);
     }

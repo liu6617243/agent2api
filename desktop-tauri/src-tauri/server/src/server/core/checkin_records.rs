@@ -302,6 +302,31 @@ fn insert(entry: Entry<'_>) {
     }
 }
 
+/// 独立领取通道（`/api/zcode/claim-verification` 的 `complete`）落账。
+///
+/// 小浣熊的每日积分自 2026-12-10 起要「人机验证」才能领：签到任务走到
+/// `captcha` 就停，真正兑奖发生在用户在界面上滑完滑块、主包调
+/// `claim.verification.complete` 之后。那条通道**不经过 `run_checkin`**，
+/// 所以没有 `record_row` 那一笔 —— 结果是：积分其实已经到账（账单里有
+/// 今日发放），签到中心却只留着一条几小时前（或几天前）的「需要人工验证」，
+/// 看起来「签到明明成功了却没显示成功领取」。
+///
+/// 这里补记账：把通道返回的 `result`（插件 `complete_daily_claim` 的 JSON）
+/// 当成 claim 走同一份 outcome 判定 —— success → `success`，已领 → `already`，
+/// 其余按 `failed` 记。判据只此一份（`record_row` 同一套分支），不另写。
+///
+/// `source` = `single`（人在面板上点的单账号领取，与手动签到的归类一致 ——
+/// 记录页的「手动」筛选用 `source IN ('manual','single','activity')`）；
+/// `reason` = 「手动领取」。
+pub fn record_claim_verification(provider: &str, account: &str, name: &str, result: &Value) {
+    let row = json!({
+        "id": account,
+        "name": if name.is_empty() { account } else { name },
+        "claim": result,
+    });
+    record_row(&row, provider, "single", "手动领取");
+}
+
 /// 结果行的字符串字段读取（非字符串给缺省）
 fn text_or(value: Option<&Value>, fallback: &str) -> String {
     value
