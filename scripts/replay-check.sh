@@ -181,6 +181,12 @@ hit "desktop-tauri/ui/icons.js"                     "memory: '<g fill="
 hit "desktop-tauri/ui/index.html"                   "css/page-memory.css"
 hit "desktop-tauri/ui/css/page-memory.css"          "mm-prof-tabs"
 hit "desktop-tauri/i18n/i18n-src/en/common.json"    "记忆中枢"
+# 页面岛登记（§200）：v3.7.1 把 v3.6.10 的 `import.meta.glob('./islands/*.tsx')`
+# 自动引入换成了 17 项显式 `registerPageLoader` 白名单。fork 自研三页不在白名单里
+# → 它们的 .tsx 从未被任何模块 import → 构建后没有 chunk → 切页一片空白（无报错）。三条都不能少。
+hit "desktop-tauri/ui-islands/src/island-registry.ts" "registerPageLoader('memory'"
+hit "desktop-tauri/ui-islands/src/island-registry.ts" "registerPageLoader('skills-hub'"
+hit "desktop-tauri/ui-islands/src/island-registry.ts" "registerPageLoader('webdav-sync'"
 # 导入来源（§119）：Trae 必须同时有「加密库」与「原生记忆」两条。
 # 只留加密库那条，卡片照样有、页面照样开 —— 点「导入该来源」扫的是 SQLCipher
 # 主库，解不开 → 0 条，症状是「点了没反应」。不报错的静默缺失。

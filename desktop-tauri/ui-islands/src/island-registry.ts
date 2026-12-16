@@ -200,3 +200,13 @@ registerPageLoader('settings', () => Promise.all([
   import('./islands/system-info-pane'),
   loadUpdatePanel(),
 ]))
+
+// ─── fork 自研页（上游白名单里没有，必须自己登记）───────────────
+// v3.7.1 把 v3.6.10 的 `import.meta.glob('./islands/*.tsx')` 自动引入换成了
+// 上面这份 17 项显式白名单。fork 自研的「资源库」三页（记忆中枢 / 技能仓库 /
+// WebDAV 同步）不在这份白名单里 —— 它们的 `.tsx` 从未被任何模块 import，
+// 构建后根本没有 chunk，切页时自然一片空白（界面上看起来「点了没反应」）。
+// 三条都不能少：缺一条那一页就是空的。
+registerPageLoader('memory', () => import('./islands/memory-page'))
+registerPageLoader('skills-hub', () => import('./islands/skills-hub-page'))
+registerPageLoader('webdav-sync', () => import('./islands/webdav-sync-page'))
