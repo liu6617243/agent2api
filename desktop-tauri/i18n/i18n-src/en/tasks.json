@@ -377,6 +377,7 @@
   "每周窗口": "",
   "每天 {time} · {win}": "",
   "每天执行时间": "",
+  "每隔": "",
   "沙箱轻脚本插件，按声明自动渲染表单与操作按钮": "Sandboxed script plugins that render forms & buttons declaratively",
   "没有匹配的任务": "No matching tasks",
   "没有匹配的提供商或配额组": "No matching providers or quota groups",

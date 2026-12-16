@@ -39,7 +39,8 @@ import {
 import { AccountsCredentialReveal } from './accounts-credential-reveal'
 import {
   extraBodyEqual, formatExtraBodyDraft, headersEqual, headersRecordToRows, normalizeExtraBodyMode,
-  parseExtraBodyDraft, parseHeaderRows, type CustomHeaderRow, type ExtraBodyMode,
+  normalizeImagesEditStyle, parseExtraBodyDraft, parseHeaderRows,
+  type CustomHeaderRow, type ExtraBodyMode, type ImagesEditStyle,
 } from '../../../ui-shared/custom-provider-payload'
 
 type AccountLike = AccountRecord
@@ -113,6 +114,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const [providerHeaders, setProviderHeaders] = React.useState<CustomHeaderRow[]>([])
   const [providerExtraBodyText, setProviderExtraBodyText] = React.useState('')
   const [providerExtraBodyMode, setProviderExtraBodyMode] = React.useState<ExtraBodyMode>('default')
+  const [providerImagesEditStyle, setProviderImagesEditStyle] = React.useState<ImagesEditStyle>('multipart')
   /** 自定义账号的凭证草稿：新 Key（留空 = 不改，走「清除」按钮）与「无需鉴权」勾选 */
   const [apiKeyDraft, setApiKeyDraft] = React.useState('')
   const [noAuthDraft, setNoAuthDraft] = React.useState(account?.noAuth === true)
@@ -181,6 +183,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       setProviderHeaders(headersRecordToRows(found.headers))
       setProviderExtraBodyText(formatExtraBodyDraft(found.extraBody))
       setProviderExtraBodyMode(normalizeExtraBodyMode(found.extraBodyMode))
+      setProviderImagesEditStyle(normalizeImagesEditStyle(found.imagesEditStyle))
     }).catch(() => { /* 目录不可用：退化成「不是自定义家」，不注入那一段 */ })
     return () => { alive = false }
   }, [id])
@@ -300,6 +303,9 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   const providerExtraBodyModeDirty = Boolean(
     provider && providerExtraBodyMode !== normalizeExtraBodyMode(provider.extraBodyMode),
   )
+  const providerImagesEditStyleDirty = Boolean(
+    provider && providerImagesEditStyle !== normalizeImagesEditStyle(provider.imagesEditStyle),
+  )
   const dirtyPanes: Record<PaneId, boolean> = {
     basic: enabled !== before.enabled || allowRouteSkip !== before.allowRouteSkip
       || (name.trim() || before.name) !== before.name || userAgent.trim() !== before.userAgent
@@ -318,7 +324,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
     provider: Boolean(provider && (
       providerName.trim() !== (provider.name || '') || providerProtocol !== (provider.protocol || 'chat_completions')
       || providerBaseUrl.trim() !== (provider.baseUrl || '') || providerEmulation !== (provider.clientEmulation || '')
-      || providerHeadersDirty || providerExtraBodyDirty || providerExtraBodyModeDirty
+      || providerHeadersDirty || providerExtraBodyDirty || providerExtraBodyModeDirty || providerImagesEditStyleDirty
     )),
   }
   const dirtyCount = Object.values(dirtyPanes).filter(Boolean).length
@@ -554,6 +560,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
   function readProviderPatch(): { error: string } | {
     id: string; name: string; protocol: string; baseUrl: string; clientEmulation: string
     headers: Record<string, string>; extraBody: Record<string, unknown>; extraBodyMode: ExtraBodyMode
+    imagesEditStyle: ImagesEditStyle
   } | null {
     if (!provider) return null
     const nextName = providerName.trim()
@@ -571,12 +578,14 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
     if ('error' in parsedExtraBody) return { error: parsedExtraBody.error }
     const beforeEmulation = typeof provider.clientEmulation === 'string' ? provider.clientEmulation : ''
     const beforeMode = normalizeExtraBodyMode(provider.extraBodyMode)
+    const beforeEditStyle = normalizeImagesEditStyle(provider.imagesEditStyle)
     if (
       provider.name === nextName && provider.protocol === providerProtocol
       && provider.baseUrl === nextBase && beforeEmulation === providerEmulation
       && headersEqual(provider.headers, parsedHeaders.headers)
       && extraBodyEqual(provider.extraBody, parsedExtraBody.extraBody)
       && beforeMode === providerExtraBodyMode
+      && beforeEditStyle === providerImagesEditStyle
     ) return null
     return {
       id: provider.id, name: nextName, protocol: providerProtocol,
@@ -584,6 +593,7 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
       headers: parsedHeaders.headers,
       extraBody: parsedExtraBody.extraBody,
       extraBodyMode: providerExtraBodyMode,
+      imagesEditStyle: providerImagesEditStyle,
     }
   }
 
@@ -1040,9 +1050,11 @@ export function AccountSettingsDialog({ id, onClose, initialAccount, routeContex
                     name={providerName} protocol={providerProtocol} baseUrl={providerBaseUrl}
                     accountBaseUrl={target.baseUrl || ''} emulation={providerEmulation}
                     headers={providerHeaders} extraBodyText={providerExtraBodyText} extraBodyMode={providerExtraBodyMode}
+                    imagesEditStyle={providerImagesEditStyle}
                     onName={setProviderName} onProtocol={setProviderProtocol} onBaseUrl={setProviderBaseUrl}
                     onEmulation={setProviderEmulation} onHeaders={setProviderHeaders}
                     onExtraBodyText={setProviderExtraBodyText} onExtraBodyMode={setProviderExtraBodyMode}
+                    onImagesEditStyle={setProviderImagesEditStyle}
                     onClearAccountBaseUrl={() => void clearAccountBaseUrl()}
                     disabled={interactionBusy} onRemove={() => void removeProvider()} onModels={() => void openModels()} /> : null}
                 </div>

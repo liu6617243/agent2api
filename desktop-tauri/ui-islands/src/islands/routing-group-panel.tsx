@@ -93,9 +93,18 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
      「账号全部禁用 / 还没有账号」折叠区 —— 那里既没有开关可点也没有删除入口，
      于是永远删不掉（2026-12-12 报障）。 */
   const removeMember = async (member: RouteMember) => {
+    /* 最后一条成员不能删（上游 v3.7.1 的保护同样保留）：界面上 `canRemove`
+       已经把菜单项置灰，这里再兜一层，防御绕过 UI 的调用。 */
+    if (group.members.length <= 1) return
     if (await confirmDialog(t('只从这个路由组里移除「{name}」，不影响该提供商的账号、其他模型与其他路由组。', { name: name(member) }), {
       title: t('移除模型'), confirmText: t('移除'),
-    })) update(next => { next.members = next.members.filter(item => item.id !== member.id) })
+    })) {
+      update(next => {
+        if (next.members.length <= 1) return
+        next.members = next.members.filter(item => item.id !== member.id)
+      })
+      setAccountMember(current => current === member.id ? null : current)
+    }
   }
   const removeSection = async (label: string, members: RouteMember[]) => {
     if (!members.length) return
@@ -119,7 +128,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
   const allOpen = expandable.length > 0 && expandable.every(member => isOpen(member.id))
   const renderMember = (member: RouteMember) => <RoutingMemberCard key={member.id} member={member} accounts={accounts} name={name(member)} label={label(member.provider)}
     index={active.indexOf(member)} first={orderingPeers(member.id)[0]?.id === member.id} last={orderingPeers(member.id).at(-1)?.id === member.id}
-    open={isOpen(member.id)} locked={locked} query={query} drag={drag} activity={activity}
+    open={isOpen(member.id)} locked={locked} canRemove={group.members.length > 1} query={query} drag={drag} activity={activity}
     onOpen={open => setOpened(current => ({ ...current, [member.id]: open }))} onJoin={on => editMember(member.id, next => {
       /* 只写 `included`，**不再顺手补 `accounts`**（2026-12-09 修）。
          上一版在这里把该家账号全塞进去，理由是「空账号会让成员被排除」。
@@ -180,7 +189,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
         </Collapsible> : null
       })}
       {query && !group.members.some(matches) ? <Empty>{t('没有匹配的候选')}</Empty> : null}
-      <Button variant='dashed' className='routing-add-member' disabled={locked} onClick={() => setDialog('add')}><RouteIcon name='plus' size={14} />{t('添加模型')}</Button>
+      <Button variant='dashed' className='routing-add-member' disabled={locked} onClick={() => { void editor.refresh(); setDialog('add') }}><RouteIcon name='plus' size={14} />{t('添加模型')}</Button>
     </div>
   </section>
   return <>
@@ -189,7 +198,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
         <div className='routing-config-card-scroll'>
           <header className='routing-config-head'><div><span className='routing-config-eyebrow'>{t('跨模型组合')}</span><h2>{group.name}</h2></div>
             <RoutingActions label={t('路由配置操作')} actions={[
-              { label: t('编辑路由组'), icon: 'settings', disabled: locked, onClick: () => setDialog('edit') },
+              { label: t('编辑路由组'), icon: 'settings', disabled: locked, onClick: () => { void editor.refresh(); setDialog('edit') } },
               { label: t('调用示例'), disabled: locked, onClick: () => setDialog('example') },
               { label: t('删除路由组'), destructive: true, disabled: locked, onClick: () => void editor.remove() },
             ]} />
@@ -276,7 +285,8 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
       onChange={next => update(target => { target.priority = next })}
       onClose={() => setDialog(null)}
     /> : null}
-    {dialog === 'edit' ? <RoutingGroupDialog group={group} reserved={reserved} onSave={group => update(next => Object.assign(next, group))} onClose={() => setDialog(null)} /> : null}
+    {dialog === 'edit' ? <RoutingGroupDialog group={group} choices={(editor.data?.catalog || []).filter(choice => choice.model.toLowerCase() !== group.model.toLowerCase()
+      && !Object.values(editor.drafts).some(draft => draft.group.model.toLowerCase() === choice.model.toLowerCase()))} accounts={accounts} lastUsed={lastUsed} reserved={reserved} onSave={group => update(next => Object.assign(next, group))} onClose={() => setDialog(null)} /> : null}
     {dialog === 'add' ? <RoutingMemberDialog choices={(editor.data?.catalog || []).filter(choice => choice.model.toLowerCase() !== group.model.toLowerCase()
       && !Object.values(editor.drafts).some(draft => draft.group.model.toLowerCase() === choice.model.toLowerCase()))} members={group.members} accounts={accounts} lastUsed={lastUsed} onAdd={members => update(next => { next.members.push(...members) })} onClose={() => setDialog(null)} /> : null}
     {selectedAccountMember ? <RoutingMemberAccounts member={selectedAccountMember} accounts={accounts} sorting={sorting} onSave={ids => editMember(selectedAccountMember.id, member => { member.accounts = ids })} onClose={() => setAccountMember(null)} /> : null}

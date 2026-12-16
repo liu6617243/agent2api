@@ -171,7 +171,6 @@
   "定时任务脚本插件": "Plugins de script agendado",
   "定时任务视图": "Visualização de tarefas agendadas",
   "定时任务视图切换": "Alternar visualização de tarefas agendadas",
-  "定时查询积分": "Consulta agendada de pontos",
   "定时表达式格式有误": "Expressão cron inválida",
   "定时规则（Cron）": "Agendamento (Cron)",
   "定时触发": "Agendado",
@@ -378,6 +377,7 @@
   "每周窗口": "",
   "每天 {time} · {win}": "",
   "每天执行时间": "",
+  "每隔": "",
   "沙箱轻脚本插件，按声明自动渲染表单与操作按钮": "Plugins em sandbox que renderizam formulários e botões declarativamente",
   "没有匹配的任务": "Nenhuma tarefa encontrada",
   "没有匹配的提供商或配额组": "Nenhum provedor ou grupo de cota correspondente",
@@ -535,5 +535,6 @@
   "默认定时计划": "Agendamento padrão",
   "默认时区": "Fuso horário padrão",
   "默认超时（秒）": "Tempo limite padrão (s)",
-  "默认配额": ""
+  "默认配额": "",
+  "定时查询积分": "Consulta agendada de pontos"
 }

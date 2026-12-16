@@ -47,6 +47,7 @@ pub const CLIENTS: &[BuiltinClient] = &[
     // ua 作为账号级自定义 UA 的一键预置项。
     BuiltinClient { id: "agent2api-memory", name: "agent2api-memory", value: "agent2api-memory", products: &["agent2api-memorybrain", "agent2api-memory"], ua: "Agent2API-MemoryBrain/1.0" },
     BuiltinClient { id: "gemini-cli", name: "Gemini CLI", value: "Gemini CLI", products: &["geminicli", "gemini-cli"], ua: "GeminiCLI/0.1.0" },
+    BuiltinClient { id: "claude-desktop", name: "Claude Desktop", value: "Claude Desktop", products: &["claude-desktop"], ua: "claude-cli/2.1.296 (external, claude-desktop)" },
 ];
 
 pub const DECLARATION_HEADER: &str = "x-agent2api-client";
