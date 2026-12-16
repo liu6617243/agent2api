@@ -298,6 +298,7 @@ pub(super) fn quota_refusal_error(client_text: String, reset_at: i64, is_quota: 
 /// 断言 `Some(90)` 便随机红（Windows CI 上已实测：§86 那轮绿、§87 这轮红）。
 ///
 /// 这类「时钟取两次」的测试没法靠重跑解决，只能把时刻变成可控入参。
+#[cfg(test)]
 fn quota_refusal_error_at(
     client_text: String,
     reset_at: i64,
