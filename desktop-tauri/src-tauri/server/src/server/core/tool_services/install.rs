@@ -715,7 +715,8 @@ mod tests {
                 "sk-test",
                 None,
                 0,
-            );
+            )
+            .unwrap_or_else(|error| panic!("{id} 的 mcp_entry 构造失败：{error}"));
             // codex 用 `http_headers`，其余用 `headers`
             let key = if entry.get("http_headers").is_some() { "http_headers" } else { "headers" };
             let headers = headers_of(&entry, key).unwrap_or_else(|| panic!("{id} 缺少 {key}：{entry}"));
@@ -746,7 +747,8 @@ mod tests {
             crate::server::core::tool_services::WEB_SEARCH_SERVICE_ID,
             crate::server::core::tool_services::VISION_SERVICE_ID,
         ] {
-            let entry = mcp_entry(def, service, "http://127.0.0.1:3065/mcp", "sk-test", None, 0);
+            let entry = mcp_entry(def, service, "http://127.0.0.1:3065/mcp", "sk-test", None, 0)
+                .unwrap_or_else(|error| panic!("{service} 的 mcp_entry 构造失败：{error}"));
             let key = if entry.get("http_headers").is_some() { "http_headers" } else { "headers" };
             let headers = headers_of(&entry, key).unwrap_or_default();
             assert!(
