@@ -427,7 +427,10 @@ async fn responses_endpoint_inner(
                     context,
                     pipeline::terminal::RESPONSES,
                     turn,
-                    move |chunk| machine.push(chunk),
+                    move |input| match input {
+                        pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                        pipeline::TransformInput::Eof => machine.finish(),
+                    },
                 );
                 // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
                 guard.handoff();
@@ -772,7 +775,10 @@ async fn messages_endpoint_inner(
                     context,
                     pipeline::terminal::ANTHROPIC,
                     turn,
-                    move |chunk| machine.push(chunk),
+                    move |input| match input {
+                        pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                        pipeline::TransformInput::Eof => machine.finish(),
+                    },
                 );
                 // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
                 guard.handoff();
