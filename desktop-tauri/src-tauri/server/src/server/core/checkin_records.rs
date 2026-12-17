@@ -318,13 +318,52 @@ fn insert(entry: Entry<'_>) {
 /// `source` = `single`（人在面板上点的单账号领取，与手动签到的归类一致 ——
 /// 记录页的「手动」筛选用 `source IN ('manual','single','activity')`）；
 /// `reason` = 「手动领取」。
+///
+/// ── 兑奖成功时合并掉当天的 captcha 中转记录 ──────────────────
+/// 一次小浣熊签到会先记一条 `captcha`（「需要人工验证」，签到任务走到滑块就
+/// 停），用户滑完滑块兑奖成功后再补记本条 `success`。两条都留会让记录页在
+/// 同一天同一账号出现「需要人工验证」+「成功领取」并列，看着像没签成功。
+/// 所以：**本条判为「今日已完成」时，先删掉该账号当天的 captcha 行再写入**，
+/// 只留终态一条。未完成态不动 —— 此时 captcha 那条「去滑滑块」的提示仍有用，
+/// 且下次滑完成功会被本条一并清掉。
 pub fn record_claim_verification(provider: &str, account: &str, name: &str, result: &Value) {
+    // 判「终态」复用 `record_row` 同一份 `checkin_completed_today` —— 它在
+    // `record_row` 里正是把该行判成 success/already 的那个函数。这里若自己再
+    // 只看 `success` 字段，会出现「row 判成功、却没清 captcha」的口径分叉
+    // （如 `{outcome:"claimed"}` 或文案含「已领取」的返回）。
+    if checkin_completed_today(result) {
+        clear_captcha_today(provider, account);
+    }
     let row = json!({
         "id": account,
         "name": if name.is_empty() { account } else { name },
         "claim": result,
     });
     record_row(&row, provider, "single", "手动领取");
+}
+
+/// 清掉某账号**当天**的 `captcha` 中转记录（只在兑奖成功、写终态前调用）。
+///
+/// `insert` 写 `date` 用 `beijing::today_key()`，这里同源，保证删的就是同一天
+/// 那批。写失败不报错（与 `insert` 同一取向）；先删后插，即使删除落空也只是
+/// 退回「两条并存」的旧行为，不会丢终态记录。
+fn clear_captcha_today(provider: &str, account: &str) {
+    let Some(db) = database() else { return };
+    let date = beijing::today_key();
+    let failed = db
+        .with_mut(|conn| -> Result<(), rusqlite::Error> {
+            conn.execute(
+                "DELETE FROM checkin_records
+                  WHERE provider = ?1 AND account_id = ?2 AND date = ?3 AND outcome = ?4",
+                params![provider, account, date, OUTCOME_CAPTCHA],
+            )?;
+            Ok(())
+        })
+        .map(|result| result.is_err())
+        .unwrap_or(true);
+    if failed {
+        logging::verbose("[Checkin]", "合并 captcha 中转记录失败（按原样保留两条）");
+    }
 }
 
 /// 结果行的字符串字段读取（非字符串给缺省）
