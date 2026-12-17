@@ -69,7 +69,7 @@ fn auth_error(message: &str) -> GatewayError {
     GatewayError::with_status(401, message)
 }
 
-fn confirm_work_agreement(token: &str) -> Result<(), GatewayError> {
+async fn confirm_work_agreement(token: &str) -> Result<(), GatewayError> {
     let url = format!("{}/products/work/agreements/confirm", iam_api_base());
     let response = send_raw(
         "POST",
@@ -150,7 +150,7 @@ pub(super) async fn ensure_work_agreement(token: &str) -> Result<(), GatewayErro
         || code.as_deref() == Some("AGREEMENT_REQUIRED")
         || response.status == 403;
     if needs_agreement {
-        confirm_work_agreement(token)?;
+        confirm_work_agreement(token).await?;
     }
     Ok(())
 }
