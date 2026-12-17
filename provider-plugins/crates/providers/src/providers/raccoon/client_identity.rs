@@ -3,9 +3,34 @@
 use std::sync::OnceLock;
 
 const CLIENT_NAME: &str = "@raccoon/office-desktop";
-const CLIENT_VERSION: &str = "v1.1.5";
+/// 对外声明的官方客户端版本，**全仓唯一口径**（对话、余额/签到/领取三条路径共用）。
+///
+/// 为什么不再散落在多处：原来 `client_identity` / `headers` / `balance::mobile`
+/// 各自写死 `v1.1.5`、`v1.1.5`、`v1.0.3`，同一客户端对外报了三个版本号，
+/// 上游按版本判能力时会前后不一致。
+///
+/// 为什么默认值仍是 `v1.1.5` 而不是跟上游跳 `v1.2.9`：
+/// - `mod.rs` 头部的本地实测结论——完整官方头（含 `x-client-version`）**换不来
+///   风控豁免**，账号进惩罚窗口后带齐全套头单发同样 429；跳版本没有实际收益。
+/// - `v1.1.5` 是当前实测能正常跑通的取值，改默认值等于没验证就换基线。
+///
+/// 但版本号终究会随上游漂移，所以做成**运行时覆盖**（见 [`client_version`]）：
+/// 真到对不上那天改环境变量 / 外部头文件即可，不必重新发插件。
+pub(super) const DEFAULT_CLIENT_VERSION: &str = "v1.1.5";
 const SDK_VERSION: &str = "2.8.0";
 const PYTHON_VERSION: &str = "3.12.13";
+
+/// 当前应对外声明的客户端版本：`RACCOON_CLIENT_VERSION` 覆盖优先，否则用默认值。
+///
+/// 每次调用现读（与 `headers::append_external` 「每条请求读一次」同取向），
+/// 便于不重启进程就切换；环境变量非法（空 / 非可见 ASCII）时回退默认值。
+pub(super) fn client_version() -> String {
+    std::env::var("RACCOON_CLIENT_VERSION")
+        .ok()
+        .and_then(|value| clean(&value))
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_CLIENT_VERSION.to_string())
+}
 
 pub(super) fn headers() -> Vec<(String, String)> {
     let mut headers = vec![
@@ -39,7 +64,7 @@ pub(super) fn headers() -> Vec<(String, String)> {
             "X-Client-Platform".to_string(),
             format!("desktop-{}-{}", desktop_os(), desktop_arch()),
         ),
-        ("X-Client-Version".to_string(), CLIENT_VERSION.to_string()),
+        ("X-Client-Version".to_string(), client_version()),
         ("X-Client-Channel".to_string(), "official".to_string()),
     ];
     static OS_VERSION: OnceLock<String> = OnceLock::new();

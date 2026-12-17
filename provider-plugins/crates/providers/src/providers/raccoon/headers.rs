@@ -47,7 +47,9 @@ pub(super) fn desktop_client_headers() -> Vec<(String, String)> {
     vec![
         ("X-Client-Name".to_string(), "raccoon-work".to_string()),
         ("X-Client-Platform".to_string(), platform.to_string()),
-        ("X-Client-Version".to_string(), "v1.1.5".to_string()),
+        // 版本号统一取 `client_identity::client_version()`（支持
+        // `RACCOON_CLIENT_VERSION` 覆盖），不要在这里再写死字面量。
+        ("X-Client-Version".to_string(), super::client_identity::client_version()),
     ]
 }
 

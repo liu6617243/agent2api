@@ -927,17 +927,28 @@ pub(super) async fn submit_claim(
     }
     if let Some(code) = super::upstream_errors::business_code(&payload) {
         if code != 0 {
-            let message = super::upstream_errors::message(&payload);
-            let message = if message.trim().is_empty() {
+            let upstream = super::upstream_errors::message(&payload);
+            // 1000201 / 1000202 = 验证码无效 / 过期（抓包 `#12-5` 的
+            // `1000201 captcha_invalid`）。这不是凭证或接口故障，而是「这次滑块
+            // 验证废了，重滑一次配**同一个** claim_token 就能成功」（抓包 `#12-7`
+            // 已印证实测）。必须给玩家一句能照做的指引，并把上游那句技术性
+            // `captcha_invalid` 挡在外面 —— 否则界面只会弹一个看不懂的 400。
+            if matches!(code, 1000201 | 1000202) {
+                return Err(GatewayError::with_status(
+                    409,
+                    "验证码已失效，请重新滑动验证后再领取今日积分".to_string(),
+                )
+                .with_optional_code(Some(code)));
+            }
+            let message = if upstream.trim().is_empty() {
                 format!("每日积分领取被拒绝（{code}）")
             } else {
-                message
+                upstream
             };
             // 1000204 已领取 / 1000203·1000207 令牌过期：都不是「凭证坏了」
             // 也不是「接口坏了」，用 409 让界面区分「换个方式重试」与真故障
             let status = match code {
                 1000204 | 1000203 | 1000207 => 409,
-                1000201 | 1000202 => 400,
                 _ => 502,
             };
             return Err(GatewayError::with_status(status, message));
@@ -1155,6 +1166,11 @@ pub(super) fn desktop_client_headers() -> Vec<(String, String)> {
 /// 只影响走哪条端点，不影响凭证 —— 手机端接口认的也是桌面端登录签发的
 /// 同一把 Bearer token（实测 + JWT claims 无平台字段双重确认）。
 /// 只服务新手任务的手机端首登奖励（`onboarding.rs`）。
+///
+/// ⚠️ 这个 `v1.0.3` 是**手机 App 壳自身的版本号**（`getPlatform()` / App 版本），
+/// 与桌面客户端的 [`super::client_identity::client_version`] 是两回事，
+/// **刻意不并入同一个常量**：两条链路对外声称的是不同产品身份，硬凑成一个
+/// 反而会让手机端接口拿到桌面端的版本号。改桌面版本号时不要连累这里。
 pub(super) fn mobile_client_headers() -> Vec<(String, String)> {
     vec![
         ("X-Client-Platform".to_string(), "app-android".to_string()),
