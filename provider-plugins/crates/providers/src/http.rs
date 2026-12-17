@@ -282,6 +282,12 @@ pub struct ApiResponse {
     pub ok: bool,
     /// 解析出的 JSON（空体 / 非 JSON 一律 `None`）。
     pub payload: Option<Value>,
+    /// 响应带 `x-tt-system-error` 且状态码 403 —— 火山引擎 WAF 拦截。
+    ///
+    /// 小浣熊余额接口在某些网络环境下会被边缘 WAF 直接 403（issue #84）。
+    /// 调用方据此区分「账号/凭证坏了」与「这条接口被边缘拦了」，后者可回退
+    /// 到 `setting_info` 读取可用积分，并记一段冷却避免反复撞 403。
+    pub edge_403: bool,
 }
 
 /// 发一次请求并返回原始结果（网关 `auth_http::send_raw` 的插件侧等价物）。
@@ -329,13 +335,14 @@ pub async fn send_raw(
     let response = builder.with_account_user_agent().send().await?;
     let status = response.status().as_u16();
     let ok = response.status().is_success();
+    let edge_403 = status == 403 && response.headers().contains_key("x-tt-system-error");
     let text = response.text().await?;
     let payload = if text.trim().is_empty() {
         None
     } else {
         serde_json::from_str::<Value>(&text).ok()
     };
-    Ok(ApiResponse { status, ok, payload })
+    Ok(ApiResponse { status, ok, payload, edge_403 })
 }
 
 /// 空体 / 非 JSON 一律给 `Value::Null`（与网关 `send_raw` 同口径）。

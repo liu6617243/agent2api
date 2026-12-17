@@ -52,23 +52,33 @@ pub fn is_iam_token(token: &str) -> bool {
 
 pub(super) fn validate_iam_token(token: &str) -> Result<(), crate::errors::GatewayError> {
     let claims = decode_jwt_claims(token).unwrap_or(Value::Null);
+    // IAM token 的 `iss` 恒是**裸域** `xiaohuanxiong.com/iam`（上游 `jwt.rs`
+    // 写死同一个字符串），不会随主站改成 `www.` 而变 —— 所以这里不能只从
+    // `auth_api_base()` 推导（推导会得到 `www.xiaohuanxiong.com/iam`，把全部
+    // IAM 账号判成无效）。两种写法都认，测试环境仍可用 `RACCOON_IAM_ISSUER` 覆盖。
     let issuer = std::env::var("RACCOON_IAM_ISSUER")
         .ok()
         .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            url::Url::parse(&super::auth_api_base())
-                .ok()
-                .and_then(|url| {
-                    let host = url.host_str()?;
-                    Some(match url.port() {
-                        Some(port) => format!("{host}:{port}/iam"),
-                        None => format!("{host}/iam"),
-                    })
-                })
-                .unwrap_or_else(|| "xiaohuanxiong.com/iam".to_string())
-        });
-    let valid = claims.get("iss").and_then(Value::as_str) == Some(issuer.as_str())
+        .filter(|value| !value.is_empty());
+    let mut accepted: Vec<String> = vec!["xiaohuanxiong.com/iam".to_string()];
+    if let Some(derived) = url::Url::parse(&super::auth_api_base()).ok().and_then(|url| {
+        let host = url.host_str()?;
+        Some(match url.port() {
+            Some(port) => format!("{host}:{port}/iam"),
+            None => format!("{host}/iam"),
+        })
+    }) {
+        if !accepted.contains(&derived) {
+            accepted.push(derived);
+        }
+    }
+    if let Some(issuer) = issuer {
+        accepted = vec![issuer];
+    }
+    let valid = claims
+        .get("iss")
+        .and_then(Value::as_str)
+        .is_some_and(|iss| accepted.iter().any(|allowed| allowed == iss))
         && claims
             .get("sub")
             .and_then(Value::as_str)

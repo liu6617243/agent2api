@@ -83,5 +83,14 @@ pub(super) fn classify(status: u16, body: &Value) -> proto::ErrorClass {
             status,
         };
     }
+    // 小浣熊上游用 `providerCode == "raccoon_content_blocked"` 标记内容策略
+    // 拒绝（上游 errors.rs；与通用三句文案同一类，但上游可能只给这个码）。
+    if body.get("providerCode").and_then(Value::as_str) == Some("raccoon_content_blocked") {
+        return proto::ErrorClass::ContentBlocked {
+            status,
+            message: format!("{message}{}", crate::content_block::CONTENT_BLOCK_HINT),
+            upstream_code: business_code(body),
+        };
+    }
     crate::content_block::classify_or_fatal(status, body, message, business_code(body))
 }

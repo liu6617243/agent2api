@@ -12,7 +12,8 @@
 //!     / `pro_expired_time`。
 //!
 //! ── 域名与 `RACCOON_MAIN_SITE_URL`（别和 `RACCOON_AUTH_API_BASE` 搞混）──
-//! 源实现读的是 **`RACCOON_MAIN_SITE_URL`**（默认 `https://xiaohuanxiong.com`），
+//! 源实现读的是 **`RACCOON_MAIN_SITE_URL`**（默认 `https://www.xiaohuanxiong.com`；
+//! 上游 issue #84 起带 `www.`，裸域会命中火山引擎 WAF 403），
 //! 而本项目既有的 `RACCOON_AUTH_API_BASE`（见 `raccoon/mod.rs`）是**鉴权接口**
 //! 的完整前缀（`{origin}/api/web/auth/v1`）。两者默认指向同一个站点，但覆盖语义
 //! 不同：本文件只复用主站 origin（`RACCOON_MAIN_SITE_URL`），**不从
@@ -32,6 +33,9 @@
 
 use serde_json::{json, Map, Value};
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use agent2api_provider_sdk::PluginCtx;
 
 use crate::beijing;
@@ -45,7 +49,10 @@ use super::credentials;
 pub(super) const REQUEST_TIMEOUT_MS: u64 = 20_000;
 
 /// 默认主站 origin（源实现 `apiOrigin()` 的兜底值）
-const DEFAULT_MAIN_SITE_URL: &str = "https://xiaohuanxiong.com";
+///
+/// ⚠️ 必须带 `www.`（上游 issue #84 / commit 83b8c28066）：裸域
+/// `xiaohuanxiong.com` 在部分网络环境下会命中火山引擎 WAF 直接 403。
+const DEFAULT_MAIN_SITE_URL: &str = "https://www.xiaohuanxiong.com";
 
 /// 钱包字段 → 展示名（逐字照抄源实现 `WALLET_LABELS`）。
 ///
@@ -68,6 +75,139 @@ pub(super) fn main_site_url() -> String {
         .unwrap_or_else(|| DEFAULT_MAIN_SITE_URL.to_string())
 }
 
+/// 余额接口边缘 403 的冷却（180 秒，按账号）。
+///
+/// 火山引擎 WAF 拦下 `/api/web/points/v1/balance` 时（带 `x-tt-system-error`
+/// 的 403），同一网络环境下短期内重试只会继续撞 403 —— 上游 WASM 版用
+/// 会话级 `points-balance:cooldown` 记 180s（commit 83b8c28066）。原生插件
+/// 没有会话 KV，用进程级小表（上限 256，过期即清）实现同一语义。
+const BALANCE_COOLDOWN_MS: i64 = 180_000;
+const BALANCE_COOLDOWN_MAX: usize = 256;
+
+fn balance_cooldowns() -> &'static Mutex<HashMap<String, i64>> {
+    static GATES: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    GATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn balance_cooling(account_id: &str, now: i64) -> bool {
+    let mut guard = match balance_cooldowns().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match guard.get(account_id).copied() {
+        Some(expires_at) if expires_at > now => true,
+        Some(_) => {
+            guard.remove(account_id);
+            false
+        }
+        None => false,
+    }
+}
+
+fn hold_balance_cooldown(account_id: &str, now: i64) {
+    let mut guard = match balance_cooldowns().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.retain(|_, expires_at| *expires_at > now);
+    if guard.len() >= BALANCE_COOLDOWN_MAX {
+        guard.clear();
+    }
+    guard.insert(account_id.to_string(), now + BALANCE_COOLDOWN_MS);
+}
+
+fn clear_balance_cooldown(account_id: &str) {
+    if let Ok(mut guard) = balance_cooldowns().lock() {
+        guard.remove(account_id);
+    }
+}
+
+fn available_points(value: &Value) -> Option<i64> {
+    to_int(value.get("total_chargeable_points")).or_else(|| to_int(value.get("available_points")))
+}
+
+/// 取积分：先打 `/api/web/points/v1/balance`；被边缘 WAF 403 拦下（或响应
+/// 缺可用积分）时回退 `setting_info` 的 `available_points`。
+///
+/// 返回 `(数据, 是否来自 setting_info, 主接口失败原因)`。判定顺序与上游
+/// `fetch_points` 一致：
+///   · 冷却中 → 直接走 setting_info，不再撞 403；
+///   · 401 / 409 / 503 → 原样抛出（凭证问题不该被回退掩盖）；
+///   · 边缘 403 → 记 180s 冷却，再走 setting_info；
+///   · setting_info 也失败 → 冷却中清掉冷却（下次重新试主接口），否则报主接口的错误。
+async fn fetch_points(
+    origin: &str,
+    account_id: &str,
+    token: &str,
+    org_headers: &[(String, String)],
+) -> Result<(Value, bool, Option<String>), GatewayError> {
+    let now = crate::logging::now_ms();
+    let in_cooldown = balance_cooling(account_id, now);
+    // 与上游 `control_headers()` 一致：桌面客户端身份头 + 组织身份 + 语言头。
+    // 只带 Authorization 时部分网关路径会按「非官方客户端」处理。
+    let mut control_headers = desktop_client_headers();
+    for (name, value) in org_headers {
+        if !control_headers
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
+        {
+            control_headers.push((name.clone(), value.clone()));
+        }
+    }
+    control_headers.push(("X-Raccoon-Language".to_string(), "zh".to_string()));
+    let mut first_error: Option<GatewayError> = None;
+    if !in_cooldown {
+        match request_json(origin, "/api/web/points/v1/balance", token, &control_headers).await {
+            Ok(points) if points.is_object() && available_points(&points).is_some() => {
+                return Ok((points, false, None));
+            }
+            Ok(points) => {
+                first_error = Some(GatewayError::with_status(
+                    502,
+                    if points.is_object() {
+                        "积分余额响应缺少可用积分"
+                    } else {
+                        "积分余额响应不是 JSON 对象"
+                    },
+                ));
+            }
+            Err(error) => {
+                if matches!(error.status_code, 401 | 409 | 503) {
+                    return Err(error);
+                }
+                if error.code.as_deref() == Some("raccoon_edge_403") {
+                    hold_balance_cooldown(account_id, now);
+                }
+                first_error = Some(error);
+            }
+        }
+    }
+    let setting_path = if org_headers.is_empty() {
+        "/api/web/office/v3/setting_info"
+    } else {
+        "/api/web/org/user/office/v1/setting_info"
+    };
+    let info = match request_json(origin, setting_path, token, &control_headers).await {
+        Ok(value) => value,
+        Err(error) => {
+            if error.status_code == 401 {
+                return Err(error);
+            }
+            if in_cooldown {
+                clear_balance_cooldown(account_id);
+                return Err(error);
+            }
+            return Err(first_error.unwrap_or(error));
+        }
+    };
+    if !info.is_object() || available_points(&info).is_none() {
+        return Err(first_error.unwrap_or_else(|| {
+            GatewayError::with_status(502, "小浣熊设置接口未返回可用积分")
+        }));
+    }
+    Ok((info, true, first_error.map(|error| error.message)))
+}
+
 /// 查询某账号的余额 / 积分（归一化形状见 `ProviderAdapter::query_usage` 的文档）。
 ///
 /// ── 订阅是「尽力而为」而不是必需 ──────────────────────────────
@@ -88,9 +228,9 @@ pub(super) async fn query_usage(ctx: &PluginCtx, account_id: &str) -> Result<Val
     let mut org_headers = Vec::new();
     super::headers::append_org(&mut org_headers, &credentials.org_code)
         .map_err(|message| GatewayError::with_status(400, message))?;
-    let points = request_json(
+    let (points, from_setting, points_error) = fetch_points(
         &origin,
-        "/api/web/points/v1/balance",
+        account_id,
         &credentials.token,
         &org_headers,
     )
@@ -162,7 +302,17 @@ pub(super) async fn query_usage(ctx: &PluginCtx, account_id: &str) -> Result<Val
     };
 
     let mut raw = Map::new();
-    raw.insert("points".to_string(), points);
+    if from_setting {
+        // 来自 setting_info 回退：与上游 `raw.pointsSource` 同一口径
+        raw.insert("pointsSource".to_string(), Value::String("setting_info".to_string()));
+        raw.insert("settingInfo".to_string(), points.clone());
+        raw.insert("points".to_string(), points);
+    } else {
+        raw.insert("points".to_string(), points);
+    }
+    if let Some(error) = points_error {
+        raw.insert("pointsError".to_string(), Value::String(error));
+    }
     if !subscription_error.is_null() {
         raw.insert("subscriptionError".to_string(), subscription_error);
     }
@@ -243,10 +393,17 @@ pub(super) async fn request_json_ex(
         return Err(GatewayError::with_status(401, "登录态已过期，无法查询积分"));
     }
     if !response.ok {
-        return Err(GatewayError::with_status(
+        let error = GatewayError::with_status(
             502,
             format!("积分查询返回 HTTP {}", response.status),
-        ));
+        );
+        // 火山引擎 WAF 边缘 403（带 `x-tt-system-error`）：调用方据此走
+        // setting_info 回退并记冷却（issue #84）。
+        return Err(if response.edge_403 {
+            error.with_code("raccoon_edge_403")
+        } else {
+            error
+        });
     }
     if let Some(code) = super::upstream_errors::business_code(&payload) {
         if code != 0 {
@@ -1056,6 +1213,9 @@ pub async fn claim_daily_grant(ctx: &PluginCtx, account_id: &str) -> Result<Valu
     let settings = if already_completed {
         json!({ "popups": [], "toast": Value::Null })
     } else {
+        // 签到前先确认 RaccoonWork 附加服务条款（未签会阻断 setting_info，
+        // 表现为签到永远「未入账」——上游 commit e12e35dd9d）。
+        super::iam::ensure_work_agreement(&credentials.token).await?;
         let mut settings_headers = desktop_client_headers();
         super::headers::append_org(&mut settings_headers, &credentials.org_code)
             .map_err(|message| GatewayError::with_status(400, message))?;

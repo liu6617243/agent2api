@@ -35,10 +35,16 @@ use crate::errors::GatewayError;
 pub const ID: &str = "raccoon";
 
 /// 默认 LLM 网关地址（源实现 `DEFAULT_LLM_BASE_URL`）
-const DEFAULT_LLM_BASE_URL: &str = "https://xiaohuanxiong.com/api/web/llm/v2";
+///
+/// ⚠️ 必须带 `www.`（上游 issue #84 / commit 83b8c28066）：裸域
+/// `xiaohuanxiong.com` 在部分网络环境下会命中火山引擎 WAF 直接 403，
+/// 余额、模型目录、签到与每日积分领取一起不可用。
+const DEFAULT_LLM_BASE_URL: &str = "https://www.xiaohuanxiong.com/api/web/llm/v2";
 
 /// 默认鉴权 API 前缀（源实现 `DEFAULT_AUTH_ORIGIN` + `DEFAULT_AUTH_API_PREFIX`）
-const DEFAULT_AUTH_ORIGIN: &str = "https://xiaohuanxiong.com";
+///
+/// 同上：与上游 `endpoints::ORIGIN` 一致用 `www.` 域名。
+const DEFAULT_AUTH_ORIGIN: &str = "https://www.xiaohuanxiong.com";
 const DEFAULT_AUTH_API_PREFIX: &str = "/api/web/auth/v1";
 
 /// 小浣熊适配器。
