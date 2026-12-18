@@ -60,6 +60,7 @@ import {
   persistFilters,
   persistRange,
   readRange,
+  requestsPageActive,
   shared,
   type Filters,
   type IntervalTask,
@@ -263,6 +264,24 @@ function RequestsPage() {
   const loadedOnceRef = React.useRef(false)
   const liveRef = React.useRef<ScopedRefreshController | null>(null)
   const [liveNow, setLiveNow] = React.useState(0)
+  const [pageActive, setPageActive] = React.useState(requestsPageActive)
+  const pageActiveRef = React.useRef(pageActive)
+
+  // 切页时 `.page` 会 display:none：隐藏期间停用虚拟化（见下方 enabled 的说明），
+  // 切回来时把列表拉回顶部，直接跟随最新记录。
+  React.useEffect(() => {
+    const onPage = () => {
+      const next = requestsPageActive()
+      if (next && !pageActiveRef.current) {
+        pendingScrollRef.current = 0
+        if (listRef.current) listRef.current.scrollTop = 0
+      }
+      pageActiveRef.current = next
+      setPageActive(next)
+    }
+    window.addEventListener('wb:page', onPage)
+    return () => window.removeEventListener('wb:page', onPage)
+  }, [])
 
   const applyFilters = React.useCallback((patch: Partial<Filters>): Filters => {
     current.filters = { ...current.filters, ...patch }
@@ -550,7 +569,11 @@ function RequestsPage() {
     measureElement: el => el.getBoundingClientRect().height,
     overscan: 8,
     scrollPaddingStart: 34,
-    enabled: virtual,
+    // 页面切走后 .page 是 display:none，已挂载的行会被 ResizeObserver 量成 0 高；
+    // 切回来重新量回 48 时，virtual-core 把每行 +48 当成「锚点上方尺寸变化」补偿进
+    // scrollTop，累积成整屏行高（实测 24 行 → 1152px），列表就停在旧位置不跟最新记录。
+    // 隐藏期间停用虚拟化（测量缓存随之清空、观察器断开），重新激活时从顶部重新测量。
+    enabled: virtual && pageActive,
   })
   const renderEntryRow = (index: number, measure?: (el: HTMLDivElement | null) => void) => {
     const entry = data.entries[index]

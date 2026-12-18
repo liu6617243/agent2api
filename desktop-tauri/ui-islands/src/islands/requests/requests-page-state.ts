@@ -90,6 +90,15 @@ export type RequestsSharedWindow = {
 
 export const shared = (): RequestsSharedWindow => window as unknown as RequestsSharedWindow
 
+/**
+ * 请求日志页当前是否处于激活态。`currentPage` 缺失（老外壳没有这个字段）时按激活处理，
+ * 与 memory / webdav 等页面的口径一致。
+ */
+export function requestsPageActive(): boolean {
+  const page = shared().wbApp?.currentPage
+  return !page || page === 'requests'
+}
+
 export const COLUMNS: Column[] = [
   { key: 'time', label: t('时间'), sel: '.req-time', track: '68px', align: 'left', locked: true },
   { key: 'process', label: t('状态'), sel: '.req-process', track: '118px', align: 'center', legacyAlign: 'right' },
