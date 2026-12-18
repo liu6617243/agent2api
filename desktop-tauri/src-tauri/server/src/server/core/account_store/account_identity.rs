@@ -9,6 +9,12 @@ const USER_KEYS: &[&str] = &["userId", "user_id", "userid", "uid"];
 const ACCESS_KEYS: &[&str] = &["accessToken", "access_token", "token", "session", "oauth_access_token"];
 const REFRESH_KEYS: &[&str] = &["refreshToken", "refresh_token"];
 const API_KEYS: &[&str] = &["apiKey", "api_key", "accessToken", "access_token"];
+/// 网关 Basic 那一对凭据（`modelAppKey` / `modelAppSecret`）里的 key。
+///
+/// 曾经是 OfficeAce 专属（它不用 Bearer token，转发凭证是网关 Basic 的一对）。
+/// 该家下线后这个键进了**通用链**：旧备份文件里仍有它的记录，身份必须继续
+/// 落在同一处，否则同一份备份重装两次会算出两个身份、判不出重复。
+const APP_KEYS: &[&str] = &["modelAppKey", "model_app_key", "appKey"];
 
 fn field_text(value: &Value) -> Option<String> {
     match value {
@@ -101,7 +107,10 @@ fn credential_keys(provider: &str) -> Vec<&'static [&'static str]> {
         Some(ProviderKind::CommandCode) => vec![API_KEYS],
         Some(ProviderKind::CodeArts) => vec![&["access_key_id", "accessKeyId", "accessToken"], REFRESH_KEYS],
         Some(ProviderKind::Antigravity) => vec![REFRESH_KEYS, ACCESS_KEYS],
-        _ => vec![ACCESS_KEYS, REFRESH_KEYS, &["apiKey", "api_key"], &["jwt"]],
+        // 通用链带上 `modelAppKey` 那一对：曾经只有 OfficeAce 用它，而它已下线。
+        // 旧备份文件里仍有那家的记录，身份必须继续落在同一个键上 ——
+        // 否则同一份备份装两次会算出两个身份、判不出重复（见 `APP_KEYS`）。
+        _ => vec![ACCESS_KEYS, REFRESH_KEYS, &["apiKey", "api_key"], &["jwt"], APP_KEYS],
     }
 }
 

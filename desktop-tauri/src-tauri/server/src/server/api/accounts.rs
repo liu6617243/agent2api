@@ -1034,7 +1034,7 @@ pub async fn import_accounts(state: &ServerState, body: &Bytes) -> Response {
         None => payload,
     };
     match crate::server::core::account_transfer::import_accounts(state.store(), &payload) {
-        Ok(result) => ok_json(result)
+        Ok(result) => ok_json(result),
         Err(error) => store_error(error),
     }
 }
