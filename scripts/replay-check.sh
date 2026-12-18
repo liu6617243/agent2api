@@ -134,6 +134,10 @@ hit "$S/api/accounts.rs"            "codearts_accounts"
 hit "$S/core/cloud_sync/webdav.rs"  "JGY_QUOTA_403"
 hit "desktop-tauri/src-tauri/src/codearts_login.rs" "looks_like_tgc"
 hit "desktop-tauri/src-tauri/src/login.rs"          "capture_codearts_tgc"
+# 探测缓存层（fork 自加，上游是「每次现探测」；指纹逻辑必须一起带）
+hit "$S/core/agents/paths.rs"            "DETECT_TTL"
+hit "$S/core/agents/paths.rs"            "DETECT_ENV_KEYS"
+hit "$S/core/agents/paths.rs"            "env_fingerprint"
 
 echo "── 主包 · 前端 ──────────────────────────────────────────"
 hit "desktop-tauri/ui-islands/src/islands/accounts-panels.tsx" "CreditExpiryCell"
