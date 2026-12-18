@@ -138,8 +138,8 @@ impl Provider for DumateProvider {
     /// **403 不能一律当登录失效**——实测 `model_access_denied`（「无权访问」）
     /// 是「这个账号没权限用这个模型」，令牌本身有效。若落进 `TokenExpired`，
     /// 网关会把它当「登录失效」刷新凭证并在原账号重试一次（刷新完仍是 403）。
-    /// 这类 403 应归 `Fatal` 原样透传 —— 与 officeace 的 `81004`（这个模型
-    /// 没权限）同一条处置。
+    /// 这类 403 应归 `Fatal` 原样透传 —— 与「这个模型没权限」的上游错误码
+    /// 同一条处置。
     fn classify(&self, status: u16, body: &Value) -> proto::ErrorClass {
         let raw = body
             .pointer("/error/message")

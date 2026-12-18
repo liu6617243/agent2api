@@ -43,7 +43,7 @@ pub fn sources(provider: &str, report: &Value) -> Vec<Value> {
         // 额度仍应算得出来，不该因为「界面入口没了」就变成空白。
         "qwenwork" | "qwenwork-intl" => credits(provider, report, "credits", &mut sources),
         "workbuddy" | "workbuddy-intl" => credits(provider, report, "积分", &mut sources),
-        "trae" | "officeace" => credits(provider, report, unit, &mut sources),
+        "trae" => credits(provider, report, unit, &mut sources),
         "raccoon" | "autoclaw" => wallets(provider, report, unit, &mut sources),
         _ => {},
     }

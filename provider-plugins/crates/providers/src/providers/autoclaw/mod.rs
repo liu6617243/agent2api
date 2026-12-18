@@ -193,7 +193,7 @@ impl Provider for AutoClawProvider {
         //   `credit_expiry` —— 逐批行带**毫秒** `expireAt`（`balance.rs` 的
         //     `ledger_batches` 从账单流水的 `wallet_expires_at` 取，那是上游
         //     真给的绝对时刻）。开了它明细才能显示「11-11 23:59 到期」并按
-        //     「快到期优先」排序 —— 与 Trae / 小浣熊 / MiniMax / OfficeAce
+        //     「快到期优先」排序 —— 与 Trae / 小浣熊 / MiniMax
         //     同一形态。**别只开 `credit_detail`**：那样明细里只有「N 天内」
         //     （`points/expiring` 的相对时长），看起来像这一家不支持具体日期。
         //   `email_as_name` —— 只有国际版：国内版的账号名是手机号 / 昵称。

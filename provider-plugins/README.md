@@ -24,9 +24,9 @@ Raccoon WASM retains manual and proactive renewal for ordinary accounts and rest
 WASM migration additions:
 
 - Imported Kiro external identity credentials can renew through a controlled host entry when they retain the refresh token, client ID and official token endpoint. Ordinary network permissions do not authorize arbitrary origins. Social renewal retains the official US and European sources; AWS enterprise authentication uses an exact commercial-region list, separately from the subscription's business region.
-- The host parses legacy JSON-string credentials within the current call while retaining the exact original text for conditional saving, without deleting and recreating accounts. Local renewal and OfficeAce account-server access preserve those checks too. Both QwenWork editions retain enterprise, organization and team fields; derived enterprise credentials cannot use the personal-device renewal path and need a complete enterprise credential update at expiry. They are not consumed or silently downgraded; international compatibility remains unverified.
+- The host parses legacy JSON-string credentials within the current call while retaining the exact original text for conditional saving, without deleting and recreating accounts. Local renewal preserves those checks too. Both QwenWork editions retain enterprise, organization and team fields; derived enterprise credentials cannot use the personal-device renewal path and need a complete enterprise credential update at expiry. They are not consumed or silently downgraded; international compatibility remains unverified.
 - QwenWork device IDs and the original QuWork device identity needed for redemption use separately authorized fixed-file readers. Device IDs are never modified.
-- Kuku restores user-selected Cookie SQLite database imports. OfficeAce account-server access supports the account proxy while retaining exact official-domain and source checks.
+- Kuku restores user-selected Cookie SQLite database imports.
 - WorkBuddy China checks official connectivity before its single chat submission and selects the official backup origin or validated address candidates when needed. It preserves the original proxy and TLS verification and does not replay a submitted chat.
 - Raccoon parses standard streaming responses directly without a redundant protocol-conversion round trip. Tools, reasoning, usage, error detection, real completion markers and bounded streaming are retained. The matching host grants capped compute budgets from actual input and new upstream content, with separate fuel, stack, memory and timeout diagnostics. Implemented but unverified.
 
@@ -51,7 +51,6 @@ All additions are implemented but unverified. Compilation, packaging and signatu
 | Trae | ✓ | ✓ | ✓ | ✓ | ✓ | Not provided by this plugin |
 | KukuAI (Baidu Wenku) | ✓ | ✗ | ✓ | ✓ | ✓ | — |
 | MonkeyCode (Chaitin, domestic) | ✓ | ✗ | ✓ | Implemented; unverified (WASM) | Implemented; unverified (WASM) | — |
-| OfficeAce (Huawei Cloud, OfficeClaw) | ✓ | ✓ | ✓ | ✓ | ✓ | Implemented; unverified (new-user rewards share daily settlement) |
 | AtomCode (AtomGit / GitCode) | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | AStudio (iFlytek Astron Studio) | ✓ (chat / tools / thinking / image input) | ✗ | ✓ | ✓ | ✓ (daily sign-in credits) | — |
 | QuWork | Implemented; unverified (chat / tools / reasoning / image input) | Implemented; unverified (account session) | Implemented; public catalog inspected | Implemented; unverified | Implemented; unverified | Implemented; unverified (daily rewards / benefit redemption / monthly gift records) |

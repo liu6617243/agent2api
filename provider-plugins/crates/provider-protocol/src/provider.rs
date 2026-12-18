@@ -203,8 +203,8 @@ pub struct AccountFeatures {
     /// `credits[]` 里带**逐份到期时刻**（`expireAt`），可以按「快到期优先」排序。
     ///
     /// ── 为什么与 `credit_detail` 分开 ───────────────────────────
-    /// 有明细 ≠ 明细里有到期时间。真实分布是分裂的：WorkBuddy / Trae /
-    /// OfficeAce 的逐份读数带 `expireAt`；小浣熊只给余额一个数、ZCode 的纯比例
+    /// 有明细 ≠ 明细里有到期时间。真实分布是分裂的：WorkBuddy / Trae 的
+    /// 逐份读数带 `expireAt`；小浣熊只给余额一个数、ZCode 的纯比例
     /// 窗口连总量都没有、Qoder 的桶级口径没有时刻、Loomy / ModelScope 的两行
     /// 都是常驻额度。排序是用户**预先设定**的偏好（设置弹窗里得先能勾上），
     /// 所以它要的是静态声明，而不是「此刻读到没有」。

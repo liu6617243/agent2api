@@ -584,7 +584,7 @@ fn read_campaign(payload: &Value) -> Vec<Batch> {
 /// ── 谁缺谁不写，一个 `null` 都不许出去 ──────────────────────
 /// 前端的 `Number(null) === 0`，把「上游没给」写成 0 会画成「剩 0 / 共 0」这种
 /// 看起来像读到了的假读数。所以三个数与两个时刻都收 `Option`，`None` 直接不出键
-/// （与 officeace / trae 的行构造同一条纪律）。
+/// （与 trae 的行构造同一条纪律）。
 ///
 /// `unit` 不写：本家所有批次都是「积分」，与文档级 `unit` 相同，不必每行再标一遍。
 fn row_of(batch: &Batch) -> Value {

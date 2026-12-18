@@ -246,11 +246,10 @@ function onboardingRow(row) {
     // 手点 = 强制实查上游（结算过的账号进页面走记忆，零上游请求）
     onClick: () => void queryOnboarding(row.id, { expand: true, refresh: true }),
   }));
-  // 「一键领取」的可点性：OfficeAce 的奖励由上游按天自动发放、账本一律已到账
-  // （待领数恒 0），它的领取是「触发今天的结算」；别家仍是「有待领才可点」。
+  // 「一键领取」的可点性：有待领才可点。
   const canClaim = cache.status === 'loaded'
     && !cache.claiming
-    && (row.provider === 'officeace' || unclaimed > 0);
+    && unclaimed > 0;
   right.append(button(
     cache.claiming ? '领取中…' : unclaimed > 0 ? `一键领取（${unclaimed}）` : '领取',
     { tone: 'outline', disabled: !canClaim, onClick: () => void claimOnboardingAll(row.id) },

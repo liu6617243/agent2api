@@ -65,7 +65,7 @@ const POINTS_EXPIRING_PATH: &str = "/agent-assetmgr/api/v1/points/expiring?biz_a
 /// ── 为什么必须多打这一条 ──────────────────────────────────────
 /// `points/expiring` 只给**聚合**结果：「1,846 积分将于 3 天内到期」——
 /// `expire_time_value` 是**相对天数**，不是时刻。别的家（小浣熊 / Trae /
-/// MiniMax / OfficeAce）的明细行都能显示「11-11 23:59 到期」，因为它们手里
+/// MiniMax）的明细行都能显示「11-11 23:59 到期」，因为它们手里
 /// 有每一批的绝对到期时刻；AutoClaw 的 `wallets` 接口**不带到期字段**
 /// （`public_wallet_type` / `balance` / `priority` 而已），能拿到绝对时刻的
 /// 只有这里：账单流水里每笔 `credit` 都带 `wallet_expires_at`。

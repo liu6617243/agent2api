@@ -1,6 +1,6 @@
 [package]
 name = "agent2api-providers"
-description = "Agent2API 官方提供商插件包：20 家内置提供商实现"
+description = "Agent2API 官方提供商插件包：9 家内置提供商实现"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -25,14 +25,16 @@ path = "src/main.rs"
 #
 # 2026-12-10：用户界面里未启用的七家 feature 一并删除 ——
 # atomcode / kuku / monkeycode / catpaw / accio / astudio / quwork。
-# 留下的十家：raccoon / autoclaw / officeace / workbuddy / qwenwork /
+#
+# 2026-12-18：`officeace` feature 删除（按用户要求把果办整个从插件移除）。
+# 它独占的顶层模块 `dpop.rs` / `timeutil.rs` 一并删除（CodeArts 用自己那版）。
+# 留下的九家：raccoon / autoclaw / workbuddy / qwenwork /
 # trae / codearts / dumate / minimax（+ qoder 仅作为 qwenwork 的共用实现）。
 [features]
 default = ["all"]
-all = ["raccoon", "autoclaw", "officeace", "workbuddy", "qoder", "qwenwork", "trae", "codearts", "minimax", "dumate"]
+all = ["raccoon", "autoclaw", "workbuddy", "qoder", "qwenwork", "trae", "codearts", "minimax", "dumate"]
 raccoon = []
 autoclaw = []
-officeace = []
 workbuddy = []
 qoder = []
 qwenwork = []

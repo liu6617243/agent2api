@@ -21,9 +21,16 @@
 //! `astudio`、`quwork`。
 //!
 //! 判据是用户截图里那几个**灰色开关**，与 `plugins.json` 的 `providers{}`
-//! 逐条核对一致（关闭的正好是这七家）。留下的十家全部是绿色开关：
-//! `raccoon` / `autoclaw` / `officeace` / `workbuddy` / `workbuddy-intl` /
+//! 逐条核对一致（关闭的正好是这七家）。留下的九家全部是绿色开关：
+//! `raccoon` / `autoclaw` / `workbuddy` / `workbuddy-intl` /
 //! `qwenwork` / `trae` / `codearts` / `dumate` / `minimax`。
+//!
+//! ── 已下线（2026-12-18，按用户要求）─────────────────────────
+//! `officeace`（OfficeAce 果办）整个从本包移除：`crates/providers/src/providers/officeace/`
+//! 实现目录、feature、注册项、`pack.json` 条目、图标一并删除。它独占的
+//! 顶层模块 `dpop.rs`（JSON 形态的 DPoP proof）与 `timeutil.rs`
+//! （RFC 3339 → 毫秒）随之删除 —— CodeArts 有自己那版 `providers/codearts/dpop.rs`，
+//! 强类型凭据路径不依赖这两个模块。
 //!
 //! 同样**实现 + feature + 注册 + pack.json 条目 + 文档 + 图标**一起删，
 //! 不留「注册了但界面没有」的死实现。要恢复某一家：把目录放回来、加回
@@ -34,8 +41,6 @@
 pub mod codearts;
 #[cfg(feature = "autoclaw")]
 pub mod autoclaw;
-#[cfg(feature = "officeace")]
-pub mod officeace;
 #[cfg(feature = "qoder")]
 pub mod qoder;
 #[cfg(feature = "raccoon")]
@@ -70,6 +75,10 @@ pub fn registry() -> Vec<BoxProvider> {
     // atomcode / kuku / monkeycode / catpaw / accio / astudio / quwork。
     // 判据与 `plugins.json` 的 `providers{}` 逐条核对一致。
     //
+    // 2026-12-18：`officeace`（果办）按用户要求整个移除 —— 上面那句「十家」
+    // 随之变成九家（raccoon / autoclaw / workbuddy×2 / qwenwork / trae /
+    // codearts / dumate / minimax）。
+    //
     // 已删除的历史段落（保留结论，别照着旧代码找）：
     // · Cline（2026-12-09）：`cline-pass` 早被主包 `SUSPENDED_IDS` 判停用，
     //   声明与实现对不上，两头一起删。
@@ -99,9 +108,6 @@ pub fn registry() -> Vec<BoxProvider> {
     {
         list.push(Box::new(autoclaw::AutoClawProvider::CN));
     }
-
-    #[cfg(feature = "officeace")]
-    list.push(Box::new(officeace::OfficeAceProvider));
 
     // WorkBuddy 的两个地区同样是两个 provider、两个实例
     #[cfg(feature = "workbuddy")]
