@@ -36,12 +36,17 @@ export function subscribeScopedLiveRefresh(options: ScopedLiveRefreshOptions): S
   let lastLoadedAt = Date.now()
   let refreshing = false
   let retryDelay = 1000
+  // 切页回来时可能有一段「已收到 change、但刷新被 pause 清掉」的窗口；
+  // 仅靠 revision 差异会漏掉它，因此记一次「激活后必须补刷」。
+  let wasActive = options.isActive()
+  let needsRefreshOnActivate = false
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   let throttleTimer: ReturnType<typeof setTimeout> | undefined
 
   const triggerRefresh = () => {
     if (disposed || refreshing || !options.isActive()) return
+    needsRefreshOnActivate = false
     clearTimeout(throttleTimer)
     throttleTimer = undefined
     refreshing = true
@@ -90,8 +95,18 @@ export function subscribeScopedLiveRefresh(options: ScopedLiveRefreshOptions): S
     const previous = lastRevision
     lastRevision = next
     touch()
-    // 首次进页建连时，组件挂载加载已拿到当前快照；只在后续变更或断线期有新增时刷新。
-    if (event === 'ready' && previous === null) return
+    if (event === 'ready') {
+      // 从别的页面切回来：离开前那次 change 可能已经推进了 revision，
+      // 但被 pause 清掉的节流刷新还没执行。建连后的 ready 无条件补一次，
+      // 否则 revision 与 lastRevision 相同就会把这段更新永久漏掉。
+      if (needsRefreshOnActivate) {
+        needsRefreshOnActivate = false
+        scheduleRefresh()
+        return
+      }
+      // 首次进页建连时，组件挂载加载已拿到当前快照；只在后续变更或断线期有新增时刷新。
+      if (previous === null) return
+    }
     if (previous !== next) scheduleRefresh()
   }
 
@@ -142,10 +157,14 @@ export function subscribeScopedLiveRefresh(options: ScopedLiveRefreshOptions): S
 
   const reconcile = () => {
     if (disposed) return
-    if (options.isActive()) {
+    const active = options.isActive()
+    if (active) {
+      if (!wasActive) needsRefreshOnActivate = true
+      wasActive = true
       retryDelay = 1000
       void connect()
     } else {
+      wasActive = false
       pause()
     }
   }
