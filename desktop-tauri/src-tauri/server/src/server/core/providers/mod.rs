@@ -185,8 +185,6 @@ pub enum ProviderKind {
     /// 本家没有 region 参数、端点全球统一（`sandbox`/`daily`/`prod` 是**环境**
     /// 不是地区），因此不需要地区拆分，也不需要 `region.rs`。
     Antigravity,
-    /// OfficeAce（华为云果办 / OfficeClaw / jiuwenclaw）；`officeace`
-    OfficeAce,
     /// OrcaTerm（腾讯云遨驰终端）；`orcaterm`
     OrcaTerm,
     /// 智谱清言（`chatglm.cn`）；`chatglm`
@@ -253,7 +251,6 @@ pub const PROVIDERS: &[ProviderMeta] = &[
     ProviderMeta { id: "antigravity", label: "Antigravity" },
     // 以下各家排在末尾：它们与前面几家的模型名大面积同名，注册表顺序决定
     // 目录合并时同名模型先归谁家 —— 放末尾即「同名时优先已有各家」。
-    ProviderMeta { id: "officeace", label: "OfficeAce 果办" },
     ProviderMeta { id: "orcaterm", label: "OrcaTerm" },
     ProviderMeta { id: "chatglm", label: "智谱清言" },
     ProviderMeta { id: "modelscope", label: "ModelScope 国内版" },
@@ -345,7 +342,6 @@ pub fn kind_from_id(id: &str) -> Option<ProviderKind> {
         "monkeycode-intl" => Some(ProviderKind::MonkeyCodeIntl),
         "commandcode" => Some(ProviderKind::CommandCode),
         "antigravity" => Some(ProviderKind::Antigravity),
-        "officeace" => Some(ProviderKind::OfficeAce),
         "orcaterm" => Some(ProviderKind::OrcaTerm),
         "chatglm" => Some(ProviderKind::Chatglm),
         "modelscope" => Some(ProviderKind::Modelscope),
@@ -395,7 +391,6 @@ pub const fn kind_id(kind: ProviderKind) -> &'static str {
         ProviderKind::MonkeyCodeIntl => "monkeycode-intl",
         ProviderKind::CommandCode => "commandcode",
         ProviderKind::Antigravity => "antigravity",
-        ProviderKind::OfficeAce => "officeace",
         ProviderKind::OrcaTerm => "orcaterm",
         ProviderKind::Chatglm => "chatglm",
         ProviderKind::Modelscope => "modelscope",

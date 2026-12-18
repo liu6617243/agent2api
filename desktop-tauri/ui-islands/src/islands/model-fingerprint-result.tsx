@@ -43,7 +43,8 @@ function formatMs(value: unknown): string {
 
 const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = [
   { test: status => status === 429, hint: t('该账号对这个模型正在限额冷却，等一会儿自己会好；也可以先测别的账号。') },
-  { test: status => status === 401 || status === 403, hint: t('上游拒绝了这条登录态：重新登录一次，或把这条账号删掉。') },
+  { test: status => status === 401, hint: t('上游拒绝了这条登录态：重新登录一次，或把这条账号删掉。') },
+  { test: status => status === 403, hint: t('上游拒绝了这个账号：多半是该账号没有这个模型的访问权限（不是登录失效），重新登录没有用；换一个账号，或改用有权限的模型。') },
   { test: status => status === 404, hint: t('上游不认识这个模型名：先点「获取模型」刷新清单，或核对默认绑定指向的上游模型。') },
   { test: status => status === 504, hint: t('上游没在预算内给完回答。可以只勾一个账号或减少探测轮数再试。') },
   { test: status => status >= 500, hint: t('多半是上游自己的问题，过一会儿再试。') },

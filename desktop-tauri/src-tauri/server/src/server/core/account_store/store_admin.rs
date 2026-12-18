@@ -721,8 +721,7 @@ impl AccountStore {
     ///   ③ 全局去重（手工编辑出的并列号）；
     ///   ④ Cline 拆池改名（`provider: "cline"` + `pool` 字段 → 两家里的某一家）；
     ///   ⑤⑥ WorkBuddy / Qoder 国际版拆家（只改 provider）；
-    ///   ⑦ OfficeAce 账号名自愈（从记录里躺着的 refreshToken 解显示名）；
-    ///   ⑧ 智谱清言令牌从嵌套 `auth` 抬到顶层。
+    ///   ⑦ 智谱清言令牌从嵌套 `auth` 抬到顶层。
     ///
     /// 顺序上 ④ 必须在 ①②③ **之后**：前几步按 provider 分组时看到的还是旧 id
     /// （一条 `cline` 组），改名后这一组被拆成两条；若反过来先改名，优先级整队
@@ -782,12 +781,7 @@ impl AccountStore {
         // 只改 provider，不改作为请求历史引用键的账号 id。
         let qoder_moved = super::qoder_accounts::migrate_accounts(&mut state.accounts);
 
-        // ⑦ OfficeAce 账号名自愈（存量记录的 name 曾是十六进制 id，显示名躺在
-        // refreshToken 的 claims 里）已随实现搬到插件：插件在登录时就把名字取全，
-        // 而网关不再解析这家令牌的 claims。存量记录的名字原样保留 —— 它们是
-        // 用户看得见的历史，不该因为一次升级被改写。
-
-        // ⑧ 智谱清言令牌从嵌套 `auth` 抬到顶层
+        // ⑦ 智谱清言令牌从嵌套 `auth` 抬到顶层
         // （见 `chatglm_accounts::migrate_nested_tokens`）：首版把令牌写进了嵌套
         // `auth`，而 `has_credentials()` 只读顶层 —— 不抬的话那几条存量记录会一直
         // 被静默过滤掉（模型管理里看不到这一家、余额报「没有可用凭证」）。

@@ -634,9 +634,6 @@ impl AccountStore {
                 object.insert("userAgent".to_string(), Value::String(value.to_string()));
             }
         }
-        // OfficeAce 的凭据注入已随实现搬到插件：插件从 `store.get` 直接读
-        // secret（不经过会话形态），网关不再需要把它的网关 Basic 那一对
-        // 摊进会话。
         session
     }
 

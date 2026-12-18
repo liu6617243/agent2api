@@ -256,7 +256,6 @@ async fn import_single_account_file(
         "created": result.get("added").and_then(Value::as_u64).unwrap_or(0) > 0,
         "proxySaved": true,
     });
-    super::account_import_setup::complete(state, &[imported_id.clone()], &mut response).await;
     crate::server::core::providers::subscriptions::refresh_after_account_saved(
         state.store().clone(),
         provider,
@@ -329,7 +328,14 @@ async fn import_batch_account_file(
         Ok(result) => result,
         Err(error) => return store_error(error),
     };
-    let imported_ids = super::account_import_setup::imported_ids(&result);
+    let imported_ids: Vec<String> = result
+        .get("importedIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
     for imported_id in &imported_ids {
         if apply_outer_settings {
             if let Err(error) = state
@@ -368,7 +374,6 @@ async fn import_batch_account_file(
         "proxySaved": true,
         "account": Value::Null,
     });
-    super::account_import_setup::complete(state, &imported_ids, &mut response).await;
     if let Some(first_id) = imported_ids.first() {
         response["account"] = state
             .store()

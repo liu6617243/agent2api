@@ -175,7 +175,7 @@ pub struct TurnParts {
     pub reasoning: String,
     /// 本轮出现过工具调用
     pub has_tool_calls: bool,
-    /// 本轮的 `finish_reason`（None = 上游没给终帧，例如 officeace 那种缺终止帧的流）
+    /// 本轮的 `finish_reason`（None = 上游没给终帧，例如那种缺终止帧的流）
     pub finish: Option<String>,
 }
 

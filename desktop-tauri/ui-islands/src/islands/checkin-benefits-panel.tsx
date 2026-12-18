@@ -1,7 +1,6 @@
 import * as React from 'react'
 import { Badge, Button, Empty, ItemGroup, cn } from '@ui'
 import { CheckinRow } from './checkin-row'
-import { OfficeaceSubscriptionRow } from './checkin-officeace-row'
 import { PlansSection, type ListSlice, type PlansCounts } from './checkin-plans-section'
 import { CheckinPluginTasks } from './checkin-plugin-tasks'
 import { DetailLine, TaskTick, type StatusFilter } from './checkin-shared'
@@ -56,7 +55,7 @@ function OnboardingRow({ row }: { row: OnboardingEntry }): React.ReactElement {
       expandable={tasks.length > 0} expanded={expanded} onExpandedChange={setExpanded}
       description={<>
         {cache.settled
-          ? row.provider === 'officeace' ? t('今天已领') : t('一次性福利已结清，无需重复查询')
+          ? t('一次性福利已结清，无需重复查询')
           : status === 'loaded'
             ? `已领 ${tasks.filter(task => task.done).length}/${tasks.length} · 累计 ${cache.earned} 积分`
             : status === 'loading' ? '正在查询…' : '尚未查询任务状态'}
@@ -72,10 +71,8 @@ function OnboardingRow({ row }: { row: OnboardingEntry }): React.ReactElement {
             : status === 'error'
               ? <Badge variant="destructive" shape="tag">查询失败</Badge>
               : null}
-      note={row.provider === 'officeace' || status === 'error' ? <>
+      note={status === 'error' ? <>
         {status === 'error' && cache.error ? <p>{t('查询失败：{error}', { error: cache.error })}</p> : null}
-        {row.provider === 'officeace' ? <OfficeaceSubscriptionRow accountId={row.id}
-          disabled={batchClaiming || status === 'loading' || cache.claiming} /> : null}
       </> : undefined}
       actions={<>
         <Button

@@ -14,7 +14,6 @@ const PROVIDER_LABELS: Record<string, string> = {
   zcode: 'ZCode 国内版',
   'zcode-intl': 'ZCode 国际版',
   codearts: 'CodeArts',
-  officeace: 'OfficeAce 果办',
   orcaterm: 'OrcaTerm',
   chatglm: '智谱清言',
   zhipu: '智谱清言',

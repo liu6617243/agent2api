@@ -178,7 +178,7 @@ pub fn reload_usage(records: &HashMap<String, UsageRecord>) {
 
 pub fn supports_credit_expiry(provider: &str) -> bool {
     super::plugin_host::account_features_of(provider).map(|features| features.credit_expiry)
-        .unwrap_or_else(|| matches!(provider, "workbuddy" | "workbuddy-intl" | "trae" | "officeace"))
+        .unwrap_or_else(|| matches!(provider, "workbuddy" | "workbuddy-intl" | "trae"))
 }
 
 /// 一次性取「账号 id → 最早**未过期**积分到期时刻」（毫秒）的快照。

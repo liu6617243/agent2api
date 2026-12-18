@@ -424,7 +424,6 @@ export function PluginTaskSettings({
     '猫猫旅行巡检': t('猫猫旅行巡检'),
     '成长中心每日活跃': t('成长中心每日活跃'),
     '连登补签与档位奖励': t('连登补签与档位奖励'),
-    'OfficeAce 模型可用性探测': t('OfficeAce 模型可用性探测'),
   }
 
   if (!rows.length) return null

@@ -191,7 +191,7 @@ pub fn is_newline_keepalive(chunk: &Value) -> bool {
 /// 以它作为「这一轮结束了」契约的客户端会判流不完整；`error` 缺了，故障被静默）。
 ///
 /// **这是那三样豁免的唯一实现** —— 增删条款只改这里，不要在任何调用点旁边再抄一份：
-/// 2026-10 那次事故（OfficeAce 的收尾帧带一个空 `reasoning_content`，被 reasoning
+/// 2026-10 那次事故（某家上游的收尾帧带一个空 `reasoning_content`，被 reasoning
 /// 累积分支整帧吞掉，客户端永远等不到 stop reason）的成因就是同一份判据散成了两处、
 /// 只有一处补齐了守卫。
 pub fn carries_terminal_signal(chunk: &Value) -> bool {
@@ -449,7 +449,7 @@ impl ReasoningCoalescer {
             .unwrap_or(false);
 
         // ── reasoning 累积：只吞「纯思考增量」────────────────────────
-        // 判据用 `reasoning.is_some()`（键在就算），所以 OfficeAce 那种
+        // 判据用 `reasoning.is_some()`（键在就算），所以那种
         // `delta:{content:"", reasoning_content:""} + finish_reason + usage`
         // 的**收尾帧**也会落进这里 —— 空串攒不出任何东西、`acc` 仍为空，
         // 于是这一帧被整帧吞掉、连 `[DONE]` 处的冲刷都补不回来。
@@ -951,10 +951,10 @@ mod tests {
         assert_eq!(feed(&mut coalescer, &good_stop), good_stop);
     }
 
-    /// OfficeAce 工具调用流的**收尾帧原样字节**（NAS dev `debug_traffic`，
+    /// 工具调用流的**收尾帧原样字节**（NAS dev `debug_traffic`，
     /// 请求 `74eeb698…`，上游第 17 帧）：`delta` 里同时有 `content:""` 与
     /// `reasoning_content:""`，终止信息与统计只挂在**这一帧**上。
-    fn officeace_terminal_frame() -> String {
+    fn terminal_frame_with_empty_reasoning() -> String {
         raw(json!({
             "id": "as-92kpqm9s7j",
             "object": "chat.completion.chunk",
@@ -981,7 +981,7 @@ mod tests {
     /// 连 `[DONE]` 处的冲刷都补不回来 —— 这条按上游原字节回放，旧实现必红。
     #[test]
     fn a_terminal_frame_with_an_empty_reasoning_delta_still_reaches_the_client() {
-        let terminal = officeace_terminal_frame();
+        let terminal = terminal_frame_with_empty_reasoning();
         let mut coalescer = ReasoningCoalescer::new();
         let mut out = feed(&mut coalescer, &terminal);
         out.push_str(&feed(&mut coalescer, "data: [DONE]\n\n"));
@@ -1060,7 +1060,7 @@ mod tests {
     /// 且终止帧之后 `acc` 必须已清空、不再补一帧空的 reasoning。
     #[test]
     fn the_accumulated_reasoning_is_flushed_before_the_terminal_frame() {
-        let terminal = officeace_terminal_frame();
+        let terminal = terminal_frame_with_empty_reasoning();
         let mut coalescer = ReasoningCoalescer::new();
         let mut out = feed(&mut coalescer, &frame(json!({"reasoning_content": "先想一句"})));
         assert!(out.is_empty(), "还没到阈值时不该下发");

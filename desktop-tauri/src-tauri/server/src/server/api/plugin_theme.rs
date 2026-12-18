@@ -80,7 +80,6 @@ const PROVIDER_ICONS: &[(&str, &[u8])] = &[
     ("monkeycode", include_bytes!("../../../../../ui/assets/providers/monkeycode.png")),
     ("commandcode", include_bytes!("../../../../../ui/assets/providers/commandcode.png")),
     ("antigravity", include_bytes!("../../../../../ui/assets/providers/antigravity.png")),
-    ("officeace", include_bytes!("../../../../../ui/assets/providers/officeace.png")),
     ("orcaterm", include_bytes!("../../../../../ui/assets/providers/orcaterm.png")),
     ("chatglm", include_bytes!("../../../../../ui/assets/providers/chatglm.png")),
     ("modelscope", include_bytes!("../../../../../ui/assets/providers/modelscope.png")),

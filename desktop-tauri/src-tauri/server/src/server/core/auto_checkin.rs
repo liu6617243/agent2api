@@ -75,8 +75,6 @@ pub fn default_time() -> String {
 ///     `freepoint/taskComplete`，见 `providers::kuku::checkin`）。接口幂等，
 ///     重复领取只返回 reward_point=0；业务会话由换发的 genflowpro STOKEN
 ///     保障（`kuku::engine`）。
-///   - **OfficeAce 果办**：**一次调用**领当天全部奖励（每日签到 + 一次性新人礼
-///     是同一条上游动作）。实现已搬到提供商插件，幂等由上游保证。
 ///   - **CodeArts**：当日**ops 福利**（实现已搬到插件，`checkin.claim` 走
 ///     `welfare.claim`）。它与别家的形态差别最大（三个接口、两套状态、一个
 ///     幂等键），所以 2026-10 之前一直**不进**这条链、只在签到中心留一颗手动
@@ -93,7 +91,7 @@ pub fn default_time() -> String {
 /// 查询但没有签到，因此不在此列 —— 它的账号在批量签到里被算作 `skipped`。
 /// ZCode 每日赠送套餐活动已下架，也已从每日签到清单中移除。
 /// 加一家之前先确认它的签到链路真的存在（一个点了必然报错的复选框比没有更糟）。
-pub const CHECKIN_PROVIDERS: [&str; 17] = [
+pub const CHECKIN_PROVIDERS: [&str; 16] = [
     "workbuddy",
     "workbuddy-intl",
     "raccoon",
@@ -104,7 +102,6 @@ pub const CHECKIN_PROVIDERS: [&str; 17] = [
     "trae",
     "loomy",
     "kuku",
-    "officeace",
     // 追加在**末尾**：这个数组的顺序就是界面复选框与签到中心分组行的顺序，
     // 插在中间会让所有存量用户的清单顺序变一下（没有功能影响，但没必要动）。
     "codearts",
@@ -307,7 +304,7 @@ pub fn known_schedule_targets() -> Vec<String> {
 /// ── 为什么需要一个版本号（而不是读的时候无条件补齐）───────────
 /// 「签到范围」是**每条定时条目自己勾的清单**（`checkin_schedules`）。新加进来的
 /// 家不可能出现在存量条目的清单里，而用户的期望是**默认就在范围内** ——
-/// 2026-10 用户明确要求 OfficeAce 果办与 CodeArts 默认开启。可是「每次读都补齐」
+/// 2026-10 用户明确要求 CodeArts 默认开启。可是「每次读都补齐」
 /// 会让这一家的勾选框再也取消不掉（读完就补回来，界面上表现为「取消勾选没反应」）。
 /// 所以补齐只做一次，靠配置里的版本号记账；版本一旦写上去，用户之后再取消勾选
 /// 就真的生效了。执行点见 `checkin_schedules::extend_providers_once`。
@@ -319,8 +316,7 @@ pub const PROVIDERS_VERSION: i64 = 6;
 /// 版本 3 = 智谱清言；版本 4 = ModelScope 的两个站点与 AtomCode；
 /// 版本 5 = LobsterAI（两条 provider PR 各自用了一个号，合起来取并集）；
 /// 版本 6 曾用于 ZCode 两站点，现已因官方赠送套餐活动下架从签到清单移除。
-const PROVIDERS_ADDED_IN: [(&str, i64); 7] = [
-    ("officeace", 2),
+const PROVIDERS_ADDED_IN: [(&str, i64); 6] = [
     ("codearts", 2),
     ("chatglm", 3),
     ("modelscope", 4),

@@ -420,11 +420,10 @@ fn import_one_item(
     //
     // ── 为什么不能只认 accessToken / refreshToken ─────────────────
     // 各家的凭证键不同：自定义账号是 `apiKey`（且可空 —— 与添加路径同口径，
-    // 部分上游不需要 key）、OfficeAce 是 `modelAppKey` + `modelAppSecret` 那一对、
-    // ZCode 还带 `jwt`、Command Code 把 key 落在 `accessToken`。旧实现只认
-    // 前两个键，于是 OfficeAce 的账号**导得出去、导不回来**（每条都报
-    // 「缺少 accessToken 与 refreshToken」）—— 每加一家就要回来补一次，正是
-    // 这套逻辑要根治的维护负担。
+    // 部分上游不需要 key）、ZCode 还带 `jwt`、Command Code 把 key 落在 `accessToken`。
+    // 旧实现只认前两个键，于是那些凭证落在别的键上的账号
+    // **导得出去、导不回来**（每条都报「缺少 accessToken 与 refreshToken」）——
+    // 每加一家就要回来补一次，正是这套逻辑要根治的维护负担。
     //
     // 现在按「记录里有没有**任何**一个已知凭证键」判：判据来自同一张表
     // （`CREDENTIAL_KEYS`），新增一家时只要凭证落在这几个键上就不用改这里。

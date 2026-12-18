@@ -19,17 +19,6 @@ export function normalizeOnboardingTasks(raw: unknown): OnboardingTask[] {
   })
 }
 
-export function currentOnboardingCache(
-  provider: string | undefined,
-  cache: OnboardingCache | undefined,
-  now = Date.now(),
-): OnboardingCache | undefined {
-  if (provider !== 'officeace' || !cache?.checkedAt || cache.status === 'loading' || cache.claiming) return cache
-  // 果办奖励按北京时间每日结算，不能把当天结果当作永久结清。
-  const day = (stamp: number) => Math.floor((stamp + 8 * 3_600_000) / 86_400_000)
-  return day(cache.checkedAt) === day(now) ? cache : undefined
-}
-
 export function onboardingSummary(cache: OnboardingCache) {
   const checked = cache.status === 'loaded' || cache.settled || Boolean(cache.checkedAt)
   const pending = checked && !cache.settled
@@ -44,9 +33,8 @@ export function onboardingFromCenter(
   previous: Map<string, OnboardingCache>,
 ): Map<string, OnboardingCache> {
   const next = new Map<string, OnboardingCache>()
-  const now = Date.now()
   for (const row of center.extras.onboarding) {
-    const cached = currentOnboardingCache(row.provider, previous.get(row.id), now)
+    const cached = previous.get(row.id)
     if (cached?.status === 'loading' || cached?.claiming) {
       next.set(row.id, cached)
       continue
@@ -60,7 +48,7 @@ export function onboardingFromCenter(
         settled: true,
         settledAt: Number(row.settled.at) || undefined,
       })
-    } else if (cached && (!cached.settled || row.provider === 'officeace')) {
+    } else if (cached && !cached.settled) {
       next.set(row.id, cached)
     }
   }

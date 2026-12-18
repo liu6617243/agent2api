@@ -209,18 +209,6 @@ pub(super) fn allowed_hosts(provider: &str) -> Option<&'static [&'static str]> {
         // 症状就是上面警告过的那种静默故障：用户明明授权成功，网关却永远等不到码
         // —— 回调本身就是一次普通 HTTP 导航，没有可供回调识别兜底的协议特征。
         //
-        // OfficeAce 同样不设限：授权页在 `auth.huaweicloud.com`，它会按用户选的
-        // 登录方式继续跳华为云账号 / 扫码等不可穷举的主机（与 CodeArts 同一情形）。
-        // **不用回本机** —— 授权码由网关**轮询云端**取回（`/v1/claw/auth/code`，
-        // 见 `providers::officeace::oauth` 的模块头），所以这里没有 CodeArts 那种
-        // loopback 回调要放行；但「不设限」仍是必须显式写出的选择（落进默认分支
-        // 会拿到 WorkBuddy 的白名单 → 窗口白屏）。
-        // 插件登录走的是 `run_dynamic_login`，不查这张表而是用插件申报的
-        // `allowed_hosts`，插件那边同样必须申报为空：最后 302 到的云端回调
-        // （`agentarts…myhuaweicloud.com/v1/claw/auth/callback`）就是云端记下授权码的
-        // 地方，只列 `auth.huaweicloud.com` 会把这一跳静默拦下，表现为
-        // 「验证码输完不跳转、轮询一直未就绪」，系统浏览器里却一切正常。
-//
         // OrcaTerm（腾讯云遨驰终端）同样不设限：登录窗口开在官方 OAuth 授权页
         // （`orcaterm.com/oauth/authorize`），它会 302 到 `open.weixin.qq.com`
         // 的微信二维码（`qrconnect`），沿途还会拉 `res.wx.qq.com` 的样式与
@@ -248,7 +236,7 @@ pub(super) fn allowed_hosts(provider: &str) -> Option<&'static [&'static str]> {
         "catpaw" | "qoder" | "qoder-intl" | "qwenwork" | "qwenwork-intl" | "cline-free"
         | "autoclaw"
         | "autoclaw-intl" | "accio" | "accio-cn" | "zcode" | "zcode-intl" | "codearts" | "trae"
-        | "kuku" | "antigravity" | "officeace" | "orcaterm" | "atomcode" | "lobsterai" => None,
+        | "kuku" | "antigravity" | "orcaterm" | "atomcode" | "lobsterai" => None,
         // WorkBuddy 的两个地区共用这一张表（表里 `workbuddy.ai` 那一行就是国际站
         // 的登录域）。**显式列出**而不是靠下面的默认分支：上面那条警告要求
         // 「新 provider 落到默认分支」必须是有意的选择，写出来才看得出是选过的
@@ -423,11 +411,6 @@ pub(super) fn normalize_provider(provider: &str) -> Result<&'static str, String>
         // （`POST /api/session/login/kuku/complete`，见 `run_embedded` 的
         // 等待循环与 `submit_kuku_login`）。
         "kuku" => Ok("kuku"),
-        // OfficeAce（华为云果办 / OfficeClaw）：授权地址由**后端适配器**现拼
-        // （先向云端要 state，见 `providers::officeace::oauth`），壳侧只负责开窗口
-        // 与轮询 —— 与 ZCode / CodeArts 同一条路。它的授权码由网关**轮询云端**
-        // 取回（云端回调页不往本机跳），所以窗口最后停在云端页上也不影响登录判定。
-        "officeace" => Ok("officeace"),
         // OrcaTerm（腾讯云遨驰终端）：地址由**后端适配器**返回（官方 OAuth 授权页，
         // 它会 302 到微信二维码），壳侧负责开窗口并把回调
         // `orcaterm://oauth_callback?session_id=…` 交回网关换令牌
@@ -435,7 +418,7 @@ pub(super) fn normalize_provider(provider: &str) -> Result<&'static str, String>
         "orcaterm" => Ok("orcaterm"),
         // AtomCode（AtomGit / GitCode）：授权地址由**后端适配器**向代理现取
         // （`providers::atomcode::oauth`），壳侧只负责开窗口与轮询 —— 与
-        // ZCode / OfficeAce 同一条路。它的授权回调由代理自己在
+        // ZCode 同一条路。它的授权回调由代理自己在
         // `acs.atomgit.com/callback` 终结、**永远不回到本机**，授权结果由网关
         // 轮询代理判定（`auth/check` → `auth/token`），所以窗口最后停在代理页上
         // 也不影响登录判定，壳侧既不用捕获自定义协议也不用转交回调。

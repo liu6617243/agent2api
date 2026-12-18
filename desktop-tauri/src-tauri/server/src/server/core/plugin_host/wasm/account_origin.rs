@@ -94,19 +94,11 @@ impl Declaration {
         if !raw.starts_with("https://") || raw[8..].split(['/', '?', '#']).next().is_none_or(|part| part.is_empty() || part.contains('@')) {
             return Err(denied("账号服务器来源必须是规范 HTTPS 地址"));
         }
-        // OfficeAce 存量凭据允许官方裸主机或尾斜线；仅恢复它原有固定 /v2 规范化。
-        // Binding 仍保存原账号字段，规范化不允许任意路径，也不能改变域名、端口或调用来源。
-        let compatible = if self.secret_field == "baseUrl" && self.base_path == "/v2"
-            && self.host_suffix == ".officeace.cn-southwest-2.huaweicloud-agentarts.com" {
-            let base = raw.trim_end_matches('/');
-            Some(if base.ends_with("/v2") { base.to_string() } else { format!("{base}/v2") })
-        } else { None };
-        let normalized = compatible.as_deref().unwrap_or(raw);
-        let url = url::Url::parse(normalized).map_err(|_| denied("账号服务器来源格式无效"))?;
+        let url = url::Url::parse(raw).map_err(|_| denied("账号服务器来源格式无效"))?;
         if url.scheme() != "https" || url.port_or_known_default() != Some(443) || !url.username().is_empty()
             || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
-            || url.path() != self.base_path || !normalized.ends_with(&self.base_path)
-            || normalized != url.as_str() || url.host_str().is_none_or(|host| !self.contains_host(host)) {
+            || url.path() != self.base_path || !raw.ends_with(&self.base_path)
+            || raw != url.as_str() || url.host_str().is_none_or(|host| !self.contains_host(host)) {
             return Err(denied("当前账号服务器来源不符合已授权的域名、端口或基础路径"));
         }
         Ok(url)

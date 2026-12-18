@@ -27,7 +27,6 @@ pub(super) fn load(provider: &str) -> Option<CachedCatalog> {
         ProviderKind::MonkeyCodeIntl => "monkeycodeIntl",
         ProviderKind::CommandCode => "commandcode",
         ProviderKind::Antigravity => "antigravity",
-        ProviderKind::OfficeAce => "officeace",
         ProviderKind::Chatglm => "chatglm",
         ProviderKind::Modelscope => "modelscopeCn",
         ProviderKind::ModelscopeIntl => "modelscopeIntl",

@@ -409,14 +409,14 @@ impl ServerState {
         core::assistant_sessions::install(db.clone());
         core::assistant_images::install(db.clone());
         // 定时签到的「签到范围」一次性补齐：把加入版本晚于配置里那一版的家补进
-        // 每条条目的范围（用户的期望是 OfficeAce 果办 / CodeArts 默认开启）。
+        // 每条条目的范围（用户的期望是 CodeArts 默认开启）。
         // 放在这里是因为它要读写配置快照（`config::init` 已在上方就位），且必须早于
         // 第一次 `/api/checkin-schedules` —— 界面读到的就该是补过的清单。
         // 只补一次：版本写上去之后，用户取消勾选就真的生效了。
         if core::checkin_schedules::extend_providers_once() {
             logging::console_line(
                 "[Checkin]",
-                "已把新加入的签到提供商补进定时条目的签到范围（OfficeAce 果办 / CodeArts）",
+                "已把新加入的签到提供商补进定时条目的签到范围（CodeArts）",
             );
         }
         // 每账号的「限制器」（余额 / Token 规则列表）：Token 周期消耗的窗口
@@ -469,8 +469,6 @@ impl ServerState {
         // 位置必须在这里：它得早于下面那次 `restore_cached_catalogs` 预热 ——
         // 各家的目录句柄首次初始化时才读缓存，句柄先被碰到就再也读不回来了。
         core::providers::catalog_cache::install(db.clone());
-        // OfficeAce 的模型可用性探测随实现搬到了插件（探测结论在插件进程内，
-        // 收窄也由插件在 `models.list` 里做）—— 网关这边不再有这份状态。
         // models.dev 模型元数据（能力位 / 思考档位）的刷新结果也落同一个库
         // （kv 的 `modelsDevCatalog` 键）。与 catalog_cache 同一形态：未 install
         // 时只读内嵌快照（功能仍在，只是拿不到上次的刷新结果），所以位置不敏感；

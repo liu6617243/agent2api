@@ -177,15 +177,6 @@ impl DynamicNavigation {
     }
 }
 
-fn is_officeace_cloud_callback(url: &url::Url) -> bool {
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port_or_known_default() == Some(443)
-        && url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("agentarts.cn-southwest-2.myhuaweicloud.com"))
-        && url.path() == "/v1/claw/auth/callback"
-}
-
 pub(super) fn is_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]")
 }
@@ -288,9 +279,6 @@ pub(super) async fn run_dynamic_login(
 ) -> Result<Value, String> {
     let mut profile = None;
     let mut window = None;
-    // 果办云端回调页（/v1/claw/auth/callback）授权成功后会倒计时自动 window.close()，
-    // 一旦已到达该回调页，关窗不代表用户放弃登录，继续等待后端轮询落库。
-    let officeace_callback_reached = Arc::new(AtomicBool::new(false));
     // 库库只读取本次独立的官方主站窗口，不接受插件自报 Cookie 捕获配置。
     let capture_kuku = provider == "kuku";
     let capture_dumate = provider == "dumate";
@@ -365,15 +353,9 @@ pub(super) async fn run_dynamic_login(
             let direct_callback = !target.is_remote() && provider == "codearts";
             // 华为云登录页（auth.huaweicloud.com）把 IAM 用户、华为账号、企业联邦等入口
             // 用 window.open(…, "_blank") 打开：
-            // - CodeArts 依赖主窗口直连本机回环回调，改道在当前窗口打开；
-            // - OfficeAce（果办）依赖原窗口保留 service= 回调链并在登录后跳去云端回调，
-            //   改道覆盖当前窗口会把 service= 冲掉，导致登录成功却一直等待回调，因此放行独立 HTTPS 弹窗。
+            // - CodeArts 依赖主窗口直连本机回环回调，改道在当前窗口打开。
             let codearts_login_page = provider == "codearts";
-            let officeace_login_page = provider == "officeace";
             let capture_doubao = provider == "doubaowork";
-            let nav_officeace_reached = officeace_callback_reached.clone();
-            let popup_officeace_reached = officeace_callback_reached.clone();
-            let close_officeace_reached = officeace_callback_reached.clone();
             let app_for_nav = app.clone();
             let app_for_popup = app.clone();
             let window_label = login_window_label(flow);
@@ -385,9 +367,6 @@ pub(super) async fn run_dynamic_login(
                 .title(format!("登录 {} 账号", crate::server::core::providers::label_of(provider)))
                 .inner_size(1100.0, 820.0).min_inner_size(760.0, 560.0).center()
                 .on_navigation(move |url| {
-                    if officeace_login_page && is_officeace_cloud_callback(url) {
-                        nav_officeace_reached.store(true, Ordering::SeqCst);
-                    }
                     if nav_policy.is_callback(url) {
                         if direct_callback { return true; }
                         // ── 百度搭子不走 URL 回调 ──────────────────────────
@@ -420,8 +399,7 @@ pub(super) async fn run_dynamic_login(
                 .on_new_window(move |url, _| {
                     // 华为云等直连回环回调的登录页会把华为账号、IAM、企业联邦与第三方登录通过
                     // window.open / target="_blank" 打开；仅转发回调 URL 会导致点击这些入口
-                    // 静默无响应。CodeArts 在当前窗口改道以保持回环捕获，OfficeAce 则放行 HTTPS
-                    // 弹窗以保留主窗口的 service= 回调上下文。
+                    // 静默无响应。CodeArts 在当前窗口改道以保持回环捕获。
                     if (direct_callback && policy.is_callback(&url))
                         || (codearts_login_page && url.as_str() != "about:blank" && !policy.is_callback(&url) && policy.allows(&url))
                     {
@@ -431,12 +409,6 @@ pub(super) async fn run_dynamic_login(
                             if let Some(window) = handle.get_webview_window(&label) { let _ = window.navigate(url); }
                         });
                         return tauri::webview::NewWindowResponse::Deny;
-                    }
-                    if officeace_login_page && url.scheme() == "https" && !policy.is_callback(&url) && policy.allows(&url) {
-                        if is_officeace_cloud_callback(&url) {
-                            popup_officeace_reached.store(true, Ordering::SeqCst);
-                        }
-                        return tauri::webview::NewWindowResponse::Allow;
                     }
                     if capture_doubao && crate::doubaowork_login::allowed(&url) && policy.allows(&url) {
                         return tauri::webview::NewWindowResponse::Allow;
@@ -474,7 +446,6 @@ pub(super) async fn run_dynamic_login(
             let close_target = target.clone();
             built.on_window_event(move |event| {
                 if matches!(event, tauri::WindowEvent::CloseRequested { .. })
-                    && !close_officeace_reached.load(Ordering::SeqCst)
                     && login_is_current(&handle, &state)
                 {
                     clear_active_login(&handle, &state);
@@ -538,7 +509,6 @@ pub(super) async fn run_dynamic_login(
         if !login_is_current_for(app, flow, target) { break Ok(json!({ "ok": false, "canceled": true })); }
         if tokio::time::Instant::now() >= deadline { break Err(format!("登录等待超时（{} 分钟），请重试", timeout.as_secs() / 60)); }
         if window.is_some()
-            && !officeace_callback_reached.load(Ordering::SeqCst)
             && app.get_webview_window(&window_label_for_loop).is_none()
         {
             break Ok(json!({ "ok": false, "canceled": true }));

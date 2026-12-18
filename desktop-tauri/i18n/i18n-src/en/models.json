@@ -94,6 +94,8 @@
   "上游固定为 {level}，绑定其他等级也无法调高。": "Upstream is fixed at {level}; binding another level cannot increase it.",
   "上游已经不再提供这个模型（可能已下线或改了 ID）": "The upstream no longer offers this model (it may have been retired or renamed).",
   "上游拒绝了这条登录态：重新登录一次，或把这条账号删掉。": "Upstream rejected this login session: sign in again, or delete this account.",
+  "上游拒绝了这个账号：多半是该账号没有这个模型的访问权限（不是登录失效），重新登录没有用；换一个账号，或改用有权限的模型。": "Upstream refused this account: most likely it has no access to this model (not a login failure), so signing in again will not help; use another account or a model it can access.",
+  "上游说这个账号无权访问该模型：这是账号权限问题，不是登录失效。重新登录没有用 —— 换一个账号，或在上游给这个账号开通该模型权限后再测。": "Upstream says this account may not access that model: it is an account permission issue, not a login failure. Signing in again will not help — use another account, or grant this account access to the model upstream and test again.",
   "上游未声明": "Not declared upstream",
   "上游未声明（下游会按不支持处理）": "Not declared upstream (downstream treats it as unsupported)",
   "上游未声明（客户端按默认档位处理）": "Not declared upstream (clients use default levels)",

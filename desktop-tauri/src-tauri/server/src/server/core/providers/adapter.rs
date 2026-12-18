@@ -982,7 +982,7 @@ pub trait ProviderAdapter: Send + Sync {
     /// 哪些 `finish_reason` 表示**上游拒答**（HTTP 200 的假成功），默认空 = 不认。
     ///
     /// ── 为什么需要它（本家独有的上游形态）────────────────────────
-    /// 有些上游（实测 OfficeAce / 华为 AgentArts 网关）把内容审核拒绝包装成一次
+    /// 有些上游（实测华为 AgentArts 网关）把内容审核拒绝包装成一次
     /// 正常答复：`HTTP 200`、SSE 干净收尾，但正文是一句固定拒绝话术，终帧
     /// `choices[].finish_reason = content_filter`。只看 HTTP 状态这就是**假成功**
     /// —— 编排层不换家，客户端把套话当答案（真实现象：ZCode 的 agentic 请求打到
@@ -1291,7 +1291,7 @@ pub trait ProviderAdapter: Send + Sync {
     ///   - **回调型**：授权页跳回本机（或跳自定义协议、由壳抓下来转给网关），
     ///     网关等 `login.callback` 到达（`poll_interval_ms == 0`）；
     ///   - **轮询型**：授权回调在上游域名终结、**永不回到本机**（AtomCode /
-    ///     OfficeAce / ZCode 这三家），网关只能自己按间隔问上游「完成了没」
+    ///     ZCode 这两家），网关只能自己按间隔问上游「完成了没」
     ///     （`poll_interval_ms > 0`）。
     ///
     /// 丢掉这个位之后，轮询型插件家的登录会「地址出来了、界面一直挂着等一个
@@ -2606,7 +2606,7 @@ fn seed_current_cline_defaults() {
 ///
 /// 只对**有判据的四家**生效（其余家的清单没有 `visibility` 键，这里自然跳过）：
 /// 别的家目前没有可靠判据，按「没依据就不藏」处理（见
-/// `officeace/probe.rs` 的同一纪律）。
+/// 插件侧 `probe.rs` 的同一纪律）。
 pub(crate) fn seed_hidden_visibility_defaults() {
     for kind in [
         super::ProviderKind::WorkBuddy,

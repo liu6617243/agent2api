@@ -380,7 +380,7 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     pluginProvider: '',
     title: t('插件与提供商设置'),
     summary: t('前往「插件」页管理各提供商插件的专属参数、官方 CLI 环境与维护任务'),
-    keywords: '提供商 插件 专属设置 同步 agy cli antigravity officeace 探测 provider plugin settings',
+    keywords: '提供商 插件 专属设置 同步 agy cli antigravity 探测 provider plugin settings',
   },
   {
     id: 'providers-captcha-pool',

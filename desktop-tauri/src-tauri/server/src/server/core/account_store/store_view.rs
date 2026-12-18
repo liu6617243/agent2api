@@ -459,13 +459,6 @@ impl AccountStore {
             // 公开形态去掉 token 本体、只留 refresh token 尾号与
             // 「有没有 refreshToken / accessToken」（见 `antigravity_accounts.rs`）
             self.to_antigravity_public_account(record)
-        } else if record.provider() == super::OFFICEACE_PROVIDER_ID {
-            // OfficeAce（华为云果办）：只透出标识与到期时刻，网关 Basic 那一对
-            // 与控制面临时凭据都不出这个函数（见 `to_officeace_public_account`）。
-            // 漏这一支时它会掉进下面的 workbuddy 兜底形状：界面多出一批 uid/edition
-            // 之类与它无关的空字段，而「刷新 Token」按钮靠的 hasRefreshToken
-            // 只是**恰好**在兜底形状里也算得出来 —— 那不是设计，是巧合。
-            self.to_officeace_public_account(record)
         } else if record.provider() == super::orcaterm_accounts::ORCATERM_PROVIDER_ID {
             // OrcaTerm（腾讯云遨驰终端桌面客户端）：单一入口（粘贴 accessToken /
             // 导入桌面端登录态），公开形态带 uid(=userId) / loginName(=昵称) /
@@ -607,7 +600,7 @@ impl AccountStore {
                 // 三条相同 —— 选路（`routing::max_concurrent_of`）与前端账号菜单读的
                 // 是**同一份事实**。恒为数字键（0 = 不限），且**只在这里写一次**：
                 // 从前它是各家公开形态里各自的 `insert`，于是逐字段白名单那几家
-                // （monkeycode / antigravity / officeace）漏了它 —— 缺键被选路当成
+                // （monkeycode / antigravity）漏了它 —— 缺键被选路当成
                 // 0 = 不限，上限**静默失效**。CodeArts 与脚本插件的默认并发
                 // 由 `max_concurrent_public_for` 一处承载，未声明默认值的提供商仍为不限。
                 fields.insert(
@@ -987,7 +980,6 @@ fn identifier_key_of(provider: &str) -> Option<&'static str> {
     match provider {
         "workbuddy" | "workbuddy-intl" | "catpaw" | "trae" | "kuku" => Some("uid"),
         "cline-free" | "cline-pass" => Some("account"),
-        "officeace" => Some("id"),
         _ => Some("userId"),
     }
 }

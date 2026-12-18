@@ -64,7 +64,6 @@ pub fn is_domestic_cn_provider(provider_id: &str) -> bool {
             | "trae"
             | "loomy"
             | "kuku"
-            | "officeace"
             | "orcaterm"
             | "chatglm"
             | "atomcode"

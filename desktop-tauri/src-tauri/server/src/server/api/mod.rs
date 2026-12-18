@@ -42,7 +42,6 @@ pub(crate) mod capacity_admission;
 pub(crate) mod runtime_capacity;
 pub mod accounts;
 mod accounts_list;
-mod account_import_setup;
 pub mod accounts_batch;
 mod accounts_export;
 mod accounts_provider_groups;
@@ -152,7 +151,6 @@ pub mod notifications;
 pub mod ollama;
 // Loomy 新手任务的查询 / 一键领取（签到后在界面弹窗），见该文件模块头
 pub mod onboarding;
-mod officeace_subscription;
 pub mod panel;
 pub mod panel_events;
 pub mod panel_oauth;

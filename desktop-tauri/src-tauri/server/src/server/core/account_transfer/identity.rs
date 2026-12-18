@@ -19,8 +19,8 @@ use crate::server::core::providers::{
 ///
 /// 不按 provider 枚举，而是列出全仓
 /// 出现过的凭证落盘键。旧实现只认 `accessToken` / `refreshToken`，于是
-/// OfficeAce（`modelAppKey` + `modelAppSecret`）、自定义家（`apiKey`）、
-/// ZCode（`jwt`）这些账号会被整条判成「缺少凭证」—— 导得出去、导不回来。
+/// 自定义家（`apiKey`）、ZCode（`jwt`）这些账号会被整条判成「缺少凭证」——
+/// 导得出去、导不回来。
 ///
 /// 新增一家时若凭证落在这些键之外（比如某个 `xxxToken`），**要么复用现成键，
 /// 要么在这里补一行**；漏补的症状仍是「导出正常、导入全失败」，但这次只需要
@@ -298,16 +298,16 @@ mod tests {
     /// **新增 provider 不必改本文件**：身份落在通用链的常见字段上即可。
     ///
     /// 锁的是「每加一家就要回来补分支」这个维护负担的根治 —— 旧实现里
-    /// OfficeAce（只有 `modelAppKey`）落到 `userId` 兜底，报「缺少 userId」
+    /// 有些家（只有 `modelAppKey` 那一对凭据）落到 `userId` 兜底，报「缺少 userId」
     /// 整条失败，账号导得出去、导不回来。
     #[test]
     fn generic_chain_covers_providers_without_a_branch() {
-        // OfficeAce：记录里只有 modelAppKey（+ modelAppSecret），没有 uid/userId
+        // 记录里只有 modelAppKey（+ modelAppSecret），没有 uid/userId
         assert_eq!(
             "app-key-1",
             identity_of_item(
-                "officeace",
-                &item(json!({"modelAppKey": "app-key-1", "modelAppSecret": "s", "id": "officeace-x"}))
+                "atomcode",
+                &item(json!({"modelAppKey": "app-key-1", "modelAppSecret": "s", "id": "atomcode-x"}))
             )
             .expect("通用链应认出 modelAppKey")
         );
@@ -332,7 +332,7 @@ mod tests {
             identity_of_item("atomcode", &item(json!({"id": "atomcode-1"}))).expect("退到 id")
         );
         // 什么都没有 = 无法识别（导入该条失败，不做猜测性匹配）
-        assert!(identity_of_item("officeace", &item(json!({"name": "无身份"}))).is_err());
+        assert!(identity_of_item("atomcode", &item(json!({"name": "无身份"}))).is_err());
     }
 
     /// 两侧**必须**算出同一个身份：这是判重能不能成立的前提。
@@ -345,7 +345,7 @@ mod tests {
         for provider in [
             "workbuddy", "workbuddy-intl", "raccoon", "catpaw", "autoclaw", "autoclaw-intl",
             "qoder", "qoder-intl", "cline-free", "cline-pass", "codearts", "trae", "loomy",
-            "kuku", "commandcode", "antigravity", "officeace", "orcaterm", "chatglm",
+            "kuku", "commandcode", "antigravity", "orcaterm", "chatglm",
             "modelscope", "atomcode", "lobsterai", "zcode",
         ] {
             let fields = item(json!({

@@ -74,7 +74,7 @@ export type ProviderFeatures = {
   usageDetail?: boolean
   /**
    * 余额格的读数旁边要不要挂「积分明细」入口（逐份积分包：面额 / 已用 / 剩余 +
-   * 领取 → 到期）—— 已登记的有 WorkBuddy 两家、Trae、OfficeAce、AutoClaw 两家、
+   * 领取 → 到期）—— 已登记的有 WorkBuddy 两家、Trae、AutoClaw 两家、
    * ZCode 两家、Qoder 两家、Loomy、小浣熊。
    *
    * 与 `usageDetail` 的差别是**动不动排版**：那个会把这格换成「套餐徽标 + 读数
@@ -90,7 +90,7 @@ export type ProviderFeatures = {
    * `credits[]` 里带**逐份到期时刻**（`expireAt`），可以按「快到期优先」排序。
    *
    * 与 `creditDetail` 分开是因为真实分布是分裂的：有明细 ≠ 明细里有到期。
-   * WorkBuddy / Trae / OfficeAce 的逐份读数带 `expireAt`；小浣熊只给余额一个数、
+   * WorkBuddy / Trae 的逐份读数带 `expireAt`；小浣熊只给余额一个数、
    * ZCode 的纯比例窗口连总量都没有、Qoder 的桶级口径没有时刻、Loomy /
    * ModelScope 的两行都是常驻额度。
    */
@@ -250,22 +250,6 @@ const PROVIDER_FEATURES: Record<string, ProviderFeatures> = {
   //   故障排查里「BDUSS invalid」是最常见的一条），而且本家没有续期接口，
   //   失效只能重登。这一列对它是「没有可显示的事实」，不是「不会过期」。
   kuku: { usage: true, edition: false, identifier: ['uid'], expiry: [''] },
-  // OfficeAce（华为云果办 / OfficeClaw）。各位各有出处：
-  // `usage: true` —— 额度/积分要**控制面签名**（V11-HMAC-SHA256 打 `/v1/subscription`），
-  //   那条链已经实现（`officeace/balance.rs` + 适配器 `query_usage`），所以余额按钮与
-  //   积分列都开。⚠️ 只导入网关 Basic 那一对、没有控制面凭据的账号查不到余额，
-  //   服务端回 400 `usage_not_configured`，界面按「未配置查询」如实显示（不是报错）。
-  // `edition: false` —— 单一入口（自助 OAuth 浏览器登录 / 粘贴网关 Basic 凭据），
-  //   没有国际版。
-  // `expiry: ['expiresAt']` —— 控制面临时凭据约 2 小时到期；只导入网关 Basic
-  //   凭据时没有这个字段，界面不渲染「有效期」（那一半本来也不过期）。
-  // `identifier: ['id']` —— 账号标识渲染的是**账号 id**（`officeace-<hash>`，
-  //   由网关基址 + app key 派生），不是任何凭据本身：面板上显示 `modelAppKey`
-  //   会把网关 key 露在界面上（`identifierOf` 读的是字段**值**，不只是标签）。
-  // `creditDetail: true` —— 逐条套餐配额 + 逐条奖励活动各一行（奖励活动含已过期的
-  //   —— 弹层把它与「已用完」一起收进末尾折叠组），另加一条联网搜索（单位「次」，
-  //   与文档级的「积分」不同）。
-  officeace: { usage: true, creditDetail: true, creditExpiry: true, edition: false, identifier: ['id'], expiry: ['expiresAt'] },
   // Antigravity（Google AI IDE）。各位各有出处：
   // `usage: true` —— 额度是**两个模型组 × 两个窗口**（5 小时 / 每周）的剩余比例，
   //   见后端 providers::antigravity::balance（retrieveUserQuotaSummary）；
@@ -286,7 +270,7 @@ const PROVIDER_FEATURES: Record<string, ProviderFeatures> = {
   //   外加 `payment-api` 的会员档位），见后端 `providers::chatglm::balance`。
   //   ⚠️ **访客账号没有积分体系**：那些接口对访客一律 401，后端回 400
   //   `usage_not_configured`（文案说明「访客本来就没有积分」），界面按「未配置查询」
-  //   如实显示而不是报错 —— 与 OfficeAce 只导 Basic 凭据那一档同一处置。
+  //   如实显示而不是报错。
   // `creditDetail: true` —— 逐份读数（会员积分 + 会员档位两行），主读数带活动进度。
   // `edition: false` —— 单一站点（国际站是另一个产品 Z.AI/ZCode，已按独立 provider
   //   建模），本家没有地区/版本之分。
@@ -332,7 +316,7 @@ const PROVIDER_FEATURES: Record<string, ProviderFeatures> = {
   //   关掉（与后端 `supports_usage` 的默认 false 同一口径）。
   // `identifier: ['id']` —— 没有可读的用户标识：账号 id 由 key 的 SHA-256 前
   //   12 位拼成（`commandcode-<hash>`，见 account_store::commandcode_accounts
-  //   的模块头），所以标识列显示这个 id 本身，与 officeace 同一处置。
+  //   的模块头），所以标识列显示这个 id 本身。
   // `expiry: ['']` + `longLived: true` —— 单个静态 API Key，上游没有 refresh
   //   接口、key 本身也没有到期时刻（见 credentials.rs 模块头）。
   commandcode: { usage: false, edition: false, identifier: ['id'], expiry: [''], longLived: true },

@@ -75,7 +75,7 @@ pub(super) async fn deliver_response(
     // 有些上游把内容审核拒绝包成一次**正常答复**：HTTP 200、SSE 干净收尾，
     // 正文却是一句固定拒绝话术（实现在终帧带 `finish_reason`）。只看 HTTP
     // 状态这就是**假成功** —— 编排层不换家，客户端把套话当答案（真实现象：
-    // ZCode 的 agentic 请求打到 OfficeAce 条条如此）。
+    // ZCode 的 agentic 请求打到本家条条如此）。
     //
     // 位置在响应头记账之后、任何字节下发之前：预读一小段（有界，见
     // `refusal` 模块头），够判定就判，不够就原样放行。**没声明 `finish_reason`

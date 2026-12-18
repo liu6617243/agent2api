@@ -251,7 +251,6 @@ async fn add_plugin_account(
                 "proxySaved": proxy_saved,
             });
             if imported_file && !imported_id.is_empty() {
-                super::account_import_setup::complete(state, &[imported_id.clone()], &mut result).await;
                 if let Some(account) = state.store().plugin_account(&imported_id) {
                     result["account"] = account.get("public").cloned().unwrap_or(Value::Null);
                 }
@@ -537,12 +536,6 @@ pub async fn dispatch(
                 return super::campaign_rewards::redeem(&state, &id, body).await;
             }
         }
-        if let Some(id) = rest.strip_suffix("/officeace-subscription/activate") {
-            let id = decode_segment(id);
-            if !id.is_empty() {
-                return super::officeace_subscription::activate(&state, &id, body).await;
-            }
-        }
         if let Some(id) = rest.strip_suffix("/campaigns/claim") {
             let id = decode_segment(id);
             if !id.is_empty() {
@@ -598,12 +591,6 @@ pub async fn dispatch(
     // `?refresh=1` 强制实查上游（手点「查询任务」）；不带则吃结算记忆（一次性
     // 福利领完就不再问上游，见 `api::onboarding` 的模块说明）。
     if method == Method::GET {
-        if let Some(id) = rest.strip_suffix("/officeace-subscription") {
-            let id = decode_segment(id);
-            if !id.is_empty() {
-                return super::officeace_subscription::preview(&state, &id).await;
-            }
-        }
         if let Some(id) = rest.strip_suffix("/campaigns") {
             let id = decode_segment(id);
             if !id.is_empty() {
@@ -946,15 +933,6 @@ pub async fn add_account(state: &ServerState, body: &Bytes) -> Response {
                 "Antigravity 的账号管理需要安装提供商插件：本版本不再内置该家的凭证解析与探活实现",
             );
         }
-        // OfficeAce（华为云果办 / OfficeClaw）：实现已整体搬到插件（含自助
-        // OAuth 登录与续期），这里只留拒绝路径 —— 装上插件时上面的
-        // `serves_provider` 分流会先带走。
-        Some(crate::server::core::providers::ProviderKind::OfficeAce) => {
-            return management_error(
-                503,
-                "OfficeAce 的账号管理需要安装提供商插件：本版本不再内置该家的凭证解析与登录实现",
-            );
-        }
         // OrcaTerm（腾讯云遨驰终端桌面客户端）：实现已整体搬到插件，这里不再
         // 保留内置分支 —— 装上插件时上面的 `serves_provider` 分流会带走，
         // 没装插件时落到这里，如实拒绝而不是走一条没有执行体的落库路径。
@@ -1056,11 +1034,7 @@ pub async fn import_accounts(state: &ServerState, body: &Bytes) -> Response {
         None => payload,
     };
     match crate::server::core::account_transfer::import_accounts(state.store(), &payload) {
-        Ok(mut result) => {
-            let ids = super::account_import_setup::imported_ids(&result);
-            super::account_import_setup::complete(state, &ids, &mut result).await;
-            ok_json(result)
-        }
+        Ok(result) => ok_json(result)
         Err(error) => store_error(error),
     }
 }
@@ -1109,7 +1083,7 @@ pub async fn set_current(state: &ServerState, body: &Bytes) -> Response {
 /// 静态 session / API Key，上游根本没有续期接口），因此这里明确报 400 并说明
 /// 做法 —— 静默走 workbuddy 的刷新会拿别家的凭证去打腾讯的鉴权接口。
 ///
-/// 已搬到插件的家（Trae / OfficeAce / AtomCode / LobsterAI …）由上面那条
+/// 已搬到插件的家（Trae / AtomCode / LobsterAI …）由上面那条
 /// 「插件接管优先」分支带走；没装插件时它们的记录仍在库里，会落到各自的显式
 /// 拒绝（503）而不是 workbuddy 兜底。
 ///
@@ -1223,23 +1197,17 @@ pub async fn refresh_account(state: &ServerState, body: &Bytes) -> Response {
             );
         }
     }
-    // OfficeAce 的续期已随实现搬到插件：装上插件时上面的 `serves_provider`
-    // 分流会先带走；没装插件时 `refresh_provider_account` 拿到的是占位适配器，
-    // 会如实报「需要安装插件」。
-    if state.store().officeace_account_record(&id).is_some() {
-        return refresh_provider_account(state, &id, ProviderKind::OfficeAce).await;
-    }
     // AtomCode：续期走它自己的适配器（`POST {broker}/oauth/refresh`，**会轮换**
     // refresh token，且必须单飞 + 写回）。**这条不能省**：漏了就落到 workbuddy
-    // 兜底链路，用户点「刷新 Token」收到的是腾讯那侧的错（与 CodeArts/Trae/
-    // OfficeAce 同一条理由），而 AtomGit 的令牌会因此悄悄过期到只能重新登录。
+    // 兜底链路，用户点「刷新 Token」收到的是腾讯那侧的错（与 CodeArts/Trae
+    // 同一条理由），而 AtomGit 的令牌会因此悄悄过期到只能重新登录。
     if state.store().atomcode_account_record(&id).is_some() {
         return refresh_provider_account(state, &id, ProviderKind::Atomcode).await;
     }
     // LobsterAI：续期走它自己的适配器（`POST /api/auth/refresh`，**会轮换**，
     // 且必须把 uuid 与两个 keyfrom 原样回传）。**这条不能省**：漏了就落到
     // workbuddy 兜底链路，用户点「刷新 Token」收到的是腾讯那侧的错（与
-    // CodeArts/Trae/OfficeAce 同一条理由），而龙虾的令牌会因此
+    // CodeArts/Trae 同一条理由），而龙虾的令牌会因此
     // 悄悄过期到只能重新网页登录 —— 而那一轮登录是用户手动做的。
     // 实现已搬到插件：没装插件时 `refresh_provider_account` 拿到的是占位适配器，
     // 会如实报「需要安装插件」。

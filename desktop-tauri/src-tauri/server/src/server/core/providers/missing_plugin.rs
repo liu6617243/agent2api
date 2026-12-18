@@ -164,7 +164,6 @@ pub fn placeholder(kind: ProviderKind) -> &'static dyn ProviderAdapter {
         ProviderKind::MonkeyCodeIntl,
         ProviderKind::CommandCode,
         ProviderKind::Antigravity,
-        ProviderKind::OfficeAce,
         ProviderKind::OrcaTerm,
         ProviderKind::Chatglm,
         ProviderKind::Modelscope,

@@ -202,8 +202,8 @@ mod tests {
     /// 首版把令牌写进嵌套 `auth`（照抄参考实现的读法），后果是
     /// `has_credentials()` 恒假 ⇒ 整家被静默过滤掉：账号导入成功、模型目录也
     /// 拉得到，但模型管理里看不到这一家、余额报「没有可用凭证」、点名转发报
-    /// 「没有可用账号」。与 `state.rs::has_officeace_key` 注释里描述的 OfficeAce
-    /// 那次同款 —— 改存储键名前先看这条测试。
+    /// 「没有可用账号」。与「换了存储键名就整家被静默过滤」那一类历史故障同款
+    /// —— 改存储键名前先看这条测试。
     #[test]
     fn tokens_must_sit_on_top_level_for_has_credentials() {
         let record = StoredAccount::from_map(

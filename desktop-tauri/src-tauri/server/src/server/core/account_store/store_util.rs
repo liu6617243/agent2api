@@ -158,7 +158,7 @@ pub(super) fn pick_token(payload: &Map<String, Value>, keys: &[&str]) -> String 
 /// 取值口径**只写这一份**，且各家的公开形态**不再自己写这个键**：一律由
 /// `store_view::public_account` 在按 provider 分派之后统一注入（与
 /// `hasCredentials` / `checkinAt` 同处）。从前它是各家公开形态里的逐条
-/// `insert`，于是「逐字段白名单」那几家（monkeycode / antigravity / officeace）
+/// `insert`，于是「逐字段白名单」那几家（monkeycode / antigravity）
 /// 漏掉了它 —— 缺键在选路里被当成 0 = 不限，**并发上限静默失效**。
 pub(crate) fn max_concurrent_public(value: Option<&Value>) -> u64 {
     value.and_then(Value::as_u64).unwrap_or(0)

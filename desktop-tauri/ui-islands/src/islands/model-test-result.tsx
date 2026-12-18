@@ -69,11 +69,23 @@ const PROTOCOL_SHORT: Record<string, string> = {
 
 const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = [
   { test: status => status === 429, hint: t('该账号对这个模型正在限额冷却，等一会儿自己会好；也可以先测别的账号。') },
-  { test: status => status === 401 || status === 403, hint: t('上游拒绝了这条登录态：重新登录一次，或把这条账号删掉。') },
+  { test: status => status === 401, hint: t('上游拒绝了这条登录态：重新登录一次，或把这条账号删掉。') },
+  { test: status => status === 403, hint: t('上游拒绝了这个账号：多半是该账号没有这个模型的访问权限（不是登录失效），重新登录没有用；换一个账号，或改用有权限的模型。') },
   { test: status => status === 404, hint: t('上游不认识这个模型名：先点「获取模型」刷新清单，或核对默认绑定指向的上游模型。') },
   { test: status => status === 504, hint: t('上游没在预算内给完回答。可以只勾一个账号再测一次，看是普遍慢还是某一个账号慢。') },
   { test: status => status >= 500, hint: t('多半是上游自己的问题，过一会儿再试。同一个错误出现在所有账号上时，先查模型目录与映射。') },
 ]
+
+// 上游明说「无权访问该模型」时给一句更准的：这是权限问题，重新登录没用。
+const MODEL_PERMISSION_HINT = t('上游说这个账号无权访问该模型：这是账号权限问题，不是登录失效。重新登录没有用 —— 换一个账号，或在上游给这个账号开通该模型权限后再测。')
+
+function statusHint(status: number, error: unknown): string {
+  const text = String(error ?? '')
+  if (status === 403 && (text.includes('model_access_denied') || text.includes('无权访问'))) {
+    return MODEL_PERMISSION_HINT
+  }
+  return STATUS_HINT.find(item => item.test(status))?.hint ?? ''
+}
 
 export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage = false }: {
   slot: ModelTestSlot; model: string; now: number; expanded: boolean; onToggle: () => void; isImage?: boolean
@@ -99,7 +111,7 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage 
   const result = slot.result
   if (!modelTestOk(slot)) {
     const status = Number(result?.status) || 0
-    const hint = STATUS_HINT.find(item => item.test(status))?.hint ?? (slot.transport ? t('确认桌面端还在运行，再重试一次。') : '')
+    const hint = statusHint(status, result?.error) || (slot.transport ? t('确认桌面端还在运行，再重试一次。') : '')
     return (
       <div className='rounded-md border border-border bg-surface-2'>
         {head(<Badge shape='tag' variant='destructive' className='flex-none'>{status || t('失败')}</Badge>, t('用时 {time}', { time: formatMs(result?.duration_ms) }))}

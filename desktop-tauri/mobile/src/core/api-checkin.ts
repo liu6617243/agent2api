@@ -23,7 +23,6 @@ import type {
   TravelState,
 } from '../../../ui-shared/checkin'
 import type { BenefitRedemptionResult, CampaignClaimResult, CampaignEntry, CampaignPreview } from '../../../ui-shared/checkin-campaign-types'
-import type { OfficeaceSubscriptionResult, OfficeaceSubscriptionState } from '../../../ui-shared/checkin-officeace-types'
 import type { PluginTaskRow } from '../../../ui-shared/plugin-task-types'
 
 export type {
@@ -43,8 +42,6 @@ export type {
   GrowthEntry,
   HistoryRow,
   KeepaliveState,
-  OfficeaceSubscriptionResult,
-  OfficeaceSubscriptionState,
   OnboardingEntry,
   PlanEntry,
   PluginTaskRow,
@@ -285,21 +282,6 @@ export function redeemCampaignBenefit(id: string, code: string): Promise<Benefit
   return apiCall<BenefitRedemptionResult>(`${accountPath(id)}/campaigns/redeem`, {
     method: 'POST',
     body: { code },
-  })
-}
-
-export function getOfficeaceSubscription(id: string): Promise<OfficeaceSubscriptionState> {
-  return apiCall<OfficeaceSubscriptionState>(`${accountPath(id)}/officeace-subscription`)
-}
-
-export function activateOfficeaceSubscription(
-  id: string,
-  confirmAgreements: boolean,
-  agreements?: Array<{ statement: string; version: string }>,
-): Promise<OfficeaceSubscriptionResult> {
-  return apiCall<OfficeaceSubscriptionResult>(`${accountPath(id)}/officeace-subscription/activate`, {
-    method: 'POST',
-    body: { confirmAgreements, agreements },
   })
 }
 

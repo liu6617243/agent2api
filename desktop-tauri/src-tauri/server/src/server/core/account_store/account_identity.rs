@@ -55,12 +55,6 @@ fn variant(fields: &Map<String, Value>) -> String {
     text(fields, &["variant"]).unwrap_or_else(|| "solo".to_string())
 }
 
-fn office_base(fields: &Map<String, Value>) -> String {
-    let base = text(fields, &["baseUrl", "base_url", "api_base", "apiBase"]).unwrap_or_default();
-    let base = base.trim_end_matches('/');
-    if base.is_empty() || base.ends_with("/v2") { base.to_string() } else { format!("{base}/v2") }
-}
-
 pub(crate) fn stable(provider: &str, fields: &Map<String, Value>) -> Option<String> {
     if fields.get("pluginIdentityContract").and_then(Value::as_u64) == Some(1) {
         return fields.get("pluginIdentity").and_then(field_text);
@@ -83,11 +77,6 @@ pub(crate) fn stable(provider: &str, fields: &Map<String, Value>) -> Option<Stri
         Some(ProviderKind::ClineFree | ProviderKind::ClinePass) => {
             text(fields, &["account", "accountId", "account_id", "userId", "user_id", "uid"])
                 .or_else(|| text(fields, &["pluginIdentity"]))
-        }
-        Some(ProviderKind::OfficeAce) => {
-            let key = text(fields, &["modelAppKey", "appKey", "model_app_key"])?;
-            let base = office_base(fields);
-            Some(if base.is_empty() { key } else { format!("{base}\u{0}{key}") })
         }
         Some(ProviderKind::Antigravity) => text(fields, &["email", "userId", "user_id"]).map(|value| value.to_lowercase()),
         Some(ProviderKind::Raccoon | ProviderKind::AutoClaw | ProviderKind::AutoClawIntl
@@ -112,7 +101,6 @@ fn credential_keys(provider: &str) -> Vec<&'static [&'static str]> {
         Some(ProviderKind::CommandCode) => vec![API_KEYS],
         Some(ProviderKind::CodeArts) => vec![&["access_key_id", "accessKeyId", "accessToken"], REFRESH_KEYS],
         Some(ProviderKind::Antigravity) => vec![REFRESH_KEYS, ACCESS_KEYS],
-        Some(ProviderKind::OfficeAce) => vec![&["modelAppKey", "appKey", "model_app_key"]],
         _ => vec![ACCESS_KEYS, REFRESH_KEYS, &["apiKey", "api_key"], &["jwt"]],
     }
 }
@@ -133,7 +121,6 @@ pub(crate) fn conflicts(provider: &str, left: &Map<String, Value>, right: &Map<S
     let scope_conflict = match kind_from_id(provider) {
         Some(ProviderKind::CodeArts) => differs(&["domain_id", "domainId"]) || differs(&["user_id", "userId"]),
         Some(ProviderKind::Trae) => variant(left) != variant(right),
-        Some(ProviderKind::OfficeAce) => office_base(left) != office_base(right),
         _ => false,
     };
     scope_conflict || matches!((stable(provider, left), stable(provider, right)), (Some(left), Some(right)) if left != right)

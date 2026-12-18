@@ -318,7 +318,7 @@ async fn a_real_413_response_is_sent_once_and_handed_back() {
 
 #[test]
 fn a_deterministic_404_skips_the_in_place_resend() {
-    // issue #255 的形状：OfficeAce 对目录里有、套餐里没有的名字回
+    // issue #255 的形状：上游对目录里有、套餐里没有的名字回
     // `404 {"code":null,"message":"Invalid model."}`，旧判据把它当普通 Fatal，
     // 原地重发 3 次 × 5 秒才换号——客户端白等 15 秒，换来的还是同一个 404。
     let not_found = UpstreamErrorClass::Fatal {

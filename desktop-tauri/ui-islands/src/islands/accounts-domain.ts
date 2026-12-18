@@ -735,8 +735,6 @@ export function creditExpiryBatchOf(entry: UsageEntry, now = Date.now()): Credit
  *       逐份给出 `DeductEndTime`（见 workbuddy/adapter.rs）
  *     · trae —— `trae/usage.rs` 把权益包的 `expire_time`（缺则 `end_time`）写成
  *       毫秒 `expireAt`，并按到期升序排好
- *     · officeace —— `officeace/subscription.rs` 的套餐配额 / 奖励活动行都带
- *       `expireAt`（毫秒，`expire_ms > 0` 才写）
  *     · codearts —— `codearts/credits.rs` 把网页门户的 `expiredTime`（基础包，
  *       `+00:00` 形态）与 `expireAt`（活动福利，`Z` 形态）都归一成毫秒；
  *       没贴网页会话 cookie 时退回统计接口的分项行，**那些行没有 `expireAt`** ——

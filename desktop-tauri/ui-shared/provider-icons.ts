@@ -31,7 +31,6 @@ export const BUILTIN_PROVIDER_ICONS: Readonly<Record<string, string>> = {
   commandcode: 'assets/providers/commandcode.png',
   antigravity: 'assets/providers/antigravity.png',
   'agy-cli': 'assets/providers/antigravity.png',
-  officeace: 'assets/providers/officeace.png',
   orcaterm: 'assets/providers/orcaterm.png',
   chatglm: 'assets/providers/chatglm.png',
   'deepseek-web': 'assets/providers/deepseek.png',

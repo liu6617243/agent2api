@@ -360,7 +360,6 @@ async fn run_batch_items(
         "account": Value::Null,
     });
     if !imported_ids.is_empty() {
-        super::account_import_setup::complete(state, &imported_ids, &mut response).await;
         if let Some(first_id) = imported_ids.first() {
             response["account"] = state
                 .store()
@@ -475,7 +474,6 @@ pub async fn maybe_handle_zcode_post(
                         "proxySaved": proxy_saved,
                     });
                     if !id.is_empty() {
-                        super::account_import_setup::complete(state, &[id.clone()], &mut result).await;
                         if let Some(record) = state.store().plugin_account(&id) {
                             result["account"] = record.get("public").cloned().unwrap_or(Value::Null);
                         }
@@ -672,7 +670,6 @@ pub async fn import_zcode_switch(State(state): State<ServerState>, body: Bytes) 
         "account": Value::Null,
     });
     if !imported_ids.is_empty() {
-        super::account_import_setup::complete(&state, &imported_ids, &mut response).await;
         if let Some(first_id) = imported_ids.first() {
             response["account"] = state
                 .store()

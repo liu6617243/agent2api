@@ -60,7 +60,6 @@ fn legacy(provider: &str, task: &Definition) -> Category {
     match (provider, task.id.as_str()) {
         ("workbuddy", "travel" | "growth-daily") => Category::Growth,
         ("workbuddy", "growth-streak") => Category::Rewards,
-        ("officeace", "model-probe") => Category::Maintenance,
         _ => Category::Other,
     }
 }

@@ -94,6 +94,8 @@
   "上游固定为 {level}，绑定其他等级也无法调高。": "O upstream está fixo em {level}; vincular outro nível não pode aumentá-lo.",
   "上游已经不再提供这个模型（可能已下线或改了 ID）": "O upstream não oferece mais este modelo (pode ter sido descontinuado ou renomeado).",
   "上游拒绝了这条登录态：重新登录一次，或把这条账号删掉。": "O upstream rejeitou esta sessão de login: faça login novamente ou exclua esta conta.",
+  "上游拒绝了这个账号：多半是该账号没有这个模型的访问权限（不是登录失效），重新登录没有用；换一个账号，或改用有权限的模型。": "O upstream recusou esta conta: provavelmente ela não tem acesso a este modelo (não é falha de login), então entrar de novo não resolve; use outra conta ou um modelo ao qual ela tenha acesso.",
+  "上游说这个账号无权访问该模型：这是账号权限问题，不是登录失效。重新登录没有用 —— 换一个账号，或在上游给这个账号开通该模型权限后再测。": "O upstream disse que esta conta não pode acessar esse modelo: é um problema de permissão da conta, não de login. Entrar de novo não resolve — use outra conta ou conceda a permissão no upstream e teste novamente.",
   "上游未声明": "Não declarado pelo upstream",
   "上游未声明（下游会按不支持处理）": "Não declarado pelo upstream (o downstream tratará como não suportado)",
   "上游未声明（客户端按默认档位处理）": "Não declarado no upstream (clientes usam níveis padrão)",

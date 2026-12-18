@@ -1,10 +1,9 @@
 import { t } from '../i18n'
 import { bridgeApi, errorMessage, loadCenter, patch, store, toast, type OnboardingCache } from './checkin-store'
-import { currentOnboardingCache, normalizeOnboardingTasks } from './checkin-onboarding-cache'
+import { normalizeOnboardingTasks } from './checkin-onboarding-cache'
 
 export function onboardingOf(id: string): OnboardingCache {
-  const provider = store.center?.extras.onboarding.find(row => row.id === id)?.provider
-  return currentOnboardingCache(provider, store.onboarding.get(id)) ?? {
+  return store.onboarding.get(id) ?? {
     status: 'idle', tasks: [], earned: 0, claiming: false, settled: false,
   }
 }
@@ -53,8 +52,7 @@ export async function queryOnboardingBatch(accountIds: string[]): Promise<void> 
 export function onboardingClaimable(id: string): boolean {
   const cache = onboardingOf(id)
   if (cache.status !== 'loaded' || cache.claiming || cache.settled) return false
-  const provider = store.center?.extras.onboarding.find(row => row.id === id)?.provider
-  return provider === 'officeace' || cache.tasks.some(task => !task.done && !task.blocked)
+  return cache.tasks.some(task => !task.done && !task.blocked)
 }
 
 export async function claimOnboardingBatch(accountIds: string[]): Promise<void> {

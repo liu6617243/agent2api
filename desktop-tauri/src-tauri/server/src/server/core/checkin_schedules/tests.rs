@@ -35,7 +35,6 @@ fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
                         "intern-inkstone",
                         "monkeycode",
                         "monkeycode-intl",
-                        "officeace-plugin",
                         "campaign:doubaowork",
                     ]
                     .into_iter()
@@ -101,7 +100,6 @@ fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
                 "intern-inkstone",
                 "monkeycode",
                 "monkeycode-intl",
-                "officeace-plugin",
                 "campaign:doubaowork",
             ] {
                 assert!(
