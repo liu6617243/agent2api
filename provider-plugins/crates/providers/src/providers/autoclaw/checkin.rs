@@ -162,7 +162,26 @@ pub async fn claim_daily_signin(
     } else {
         match run_daily_signin(ctx, region, account_id).await {
             Ok(task) => task,
-            Err(error) if matches!(error.status_code, 401 | 403 | 404) => return Err(error),
+            // 401/403（登录态过期 / 封禁）与「账号不存在」的 404 都要上抛：换多少
+            // 种读法都没用，必须让用户处理。
+            Err(error) if matches!(error.status_code, 401 | 403) => return Err(error),
+            Err(error)
+                if error.status_code == 404
+                    && error.code.as_deref() == Some("account_not_found") =>
+            {
+                return Err(error)
+            }
+            // HTTP 层 404（`签到返回 HTTP 404`，`code` 为 None）= 旧版 daily_signin
+            // 接口已被上游下线。这是一条**不存在的链路**，不该拖累卡片链路已经到账
+            // 的积分 —— 与 `checkin_card::fetch_card` 对卡片 404 的降级（→ Hidden）
+            // 同一取向。标成 `skipped` 让 `merge` 按 inactive 处理，卡片 `claimed`
+            // 胜出，而不是把整条结果判成失败、丢掉已领的 300 积分。
+            Err(error) if error.status_code == 404 => json!({
+                "success": false,
+                "msg": "旧版每日签到接口已下线",
+                "alreadyCompleted": false,
+                "skipped": true,
+            }),
             Err(error) => json!({
                 "success": false,
                 "msg": error.message,
@@ -246,13 +265,17 @@ async fn run_daily_signin(
 ) -> Result<Value, GatewayError> {
     let record = super::balance::record_for(region, ctx, account_id).await?;
     if !account_id.is_empty() && record.is_none() {
+        // 打 `code` 以便编排层区分「账号不存在」的 404 与「旧签到接口已下线」的
+        // HTTP 层 404 —— 两者状态码相同但语义相反：前者要上抛让用户处理，后者
+        // 要跳过（见 `claim_daily_signin` 的 task 分支）。
         return Err(GatewayError::with_status(
             404,
             format!(
                 "AutoClaw {}账号 {account_id} 不存在或不属于该地区",
                 region.label()
             ),
-        ));
+        )
+        .with_code("account_not_found"));
     }
     // 与积分查询同一条取凭证链（账号记录 → 桌面端实时登录态 → 环境变量）。
     let credentials = credentials::snapshot_for(record.as_ref(), region)?;
@@ -367,7 +390,12 @@ async fn describe_task_state(
 ///
 /// 与 [`checkin_card::CardPart::state`] 同一套词汇，`merge` 才能比较。
 fn task_outcome(task: &Value) -> &'static str {
-    if task.get("success").and_then(Value::as_bool) == Some(true) {
+    // `skipped`：旧链路这一轮根本不该参与判定（服务端日没翻，或该接口已下线）。
+    // 归 `inactive`（rank 5，最不差）—— 不能让一条「没参与」的链路以 `failed`
+    // 压过卡片链路已经成功的 `claimed`。
+    if task.get("skipped").and_then(Value::as_bool) == Some(true) {
+        "inactive"
+    } else if task.get("success").and_then(Value::as_bool) == Some(true) {
         "claimed"
     } else if task.get("alreadyCompleted").and_then(Value::as_bool) == Some(true) {
         "done"
