@@ -304,16 +304,19 @@ pub(super) async fn run_dynamic_login(
             return Err("MonkeyCode 网页登录需要桌面应用内的对应地区官方窗口，请改用粘贴 Session".into());
         }
     }
-    // ── 百度搭子：内置窗口自动捕获，系统浏览器走手动回填 ──────────
-    // 原先是 `mode == "external" ||` 直接拒绝 —— 理由是「系统浏览器在进程外，
-    // 壳读不到 cookie」。但那只说明**自动捕获**在外部模式下不可用，不等于这条
-    // 路没有意义：用户在常用浏览器里登录、从 DevTools 复制 Cookie 贴回来，
-    // 正是插件 `manualCallback` 支持的形态（参考实现 magpie-dumate 的 id 是
-    // `dumate-magpie`，绕过了本判断，所以它两种模式都能用）。
-    //
-    // 现在只校验「必须打开官方登录页」，两种模式都放行：
-    //   - embedded → 下面的 `capture_dumate` 分支照旧自动读 cookie store 回填；
-    //   - external → 没有窗口可读，用户手动贴，`login.callback` 认两种输入。
+    // ── 百度搭子：只走内置窗口自动捕获 ──────────────────────────────
+    // 登录态在百度域 Cookie 里（BDUSS / bce-long-term-sessionid / bce-user-info），
+    // 只有内置窗口的 cookie store 读得到；系统浏览器在进程外，壳读不到，也没有
+    // 回环回调可等。所以 external 模式在这条路上**不会自动完成**，与「手动粘贴
+    // Cookie 字符串」完全重复，还让用户以为登录完就自动添加 —— 桌面壳直接拒绝，
+    // 与 kuku / orcaterm 同一条口径。
+    // （网页端 / 手机端没有内置窗口，仍走网关的 external + 手工回填，不经本函数。）
+    if capture_dumate && mode == "external" {
+        return Err(
+            "百度搭子的登录态只能由内置窗口读取，请用「内置窗口」发起，或改用「手动粘贴 Cookie 字符串」添加账号"
+                .to_string(),
+        );
+    }
     if capture_dumate && auth_url != "https://login.bce.baidu.com/?from=oa_dumate&redirect=https%3A%2F%2Fconsole.bce.baidu.com%2F" {
         return Err("百度搭子网页登录请使用官方登录页".into());
     }

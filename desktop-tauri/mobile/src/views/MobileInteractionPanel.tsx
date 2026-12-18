@@ -326,7 +326,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
                 value={callbackText}
                 onChange={e => setCallbackText(e.currentTarget.value)}
                 placeholder={codeInput
-                  ? t('粘贴页面显示的授权码或令牌…')
+                  ? t('粘贴登录凭证（可能是授权码或整段 Cookie，以本页说明为准）')
                   : t('粘贴授权完成后的回调链接或验证码…')}
               />
               <button
@@ -336,7 +336,7 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
                 disabled={!callbackText.trim() || busy}
                 onClick={() => void handleSubmitCallback()}
               >
-                {codeInput ? t('提交授权码完成登录') : t('提交回调完成登录')}
+                {codeInput ? t('提交登录凭证') : t('提交回调完成登录')}
               </button>
             </>
           ) : (

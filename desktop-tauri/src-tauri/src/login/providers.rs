@@ -275,6 +275,11 @@ pub async fn start_with_options(
     }
     let auto_open_browser = options.get("autoOpenBrowser").and_then(Value::as_bool).unwrap_or(true);
     let mut instructions = started.get("instructions").and_then(Value::as_str).unwrap_or("").to_string();
+    // 百度搭子内置窗口会自动读取登录态，插件自带的「F12 复制 Cookie」说明只适用于
+    // 系统浏览器手工回填 —— 这里换成自动读取的说明，避免界面同时出现两段矛盾指引。
+    if provider == "dumate" && mode_id == "embedded" && !auth_url.trim().is_empty() {
+        instructions = "点上方按钮打开百度登录页并登录百度账号；登录成功后应用会自动读取登录态并添加账号，无需按 F12 复制 Cookie。若长时间仍显示等待，可在下方粘贴整段 Cookie（含 bce-sessionid）。".to_string();
+    }
     if only_external && mode == "embedded" && !auth_url.trim().is_empty() {
         if !instructions.is_empty() { instructions.push('\n'); }
         instructions.push_str("此登录方式只支持系统浏览器，已按提供商要求打开；不会伪装成内嵌窗口。");

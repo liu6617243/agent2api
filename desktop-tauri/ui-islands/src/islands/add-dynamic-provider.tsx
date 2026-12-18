@@ -250,6 +250,14 @@ export function DynamicProviderBlock({
     const accept = (next: MethodsState): void => {
       if (!current) return
       next.methods = next.methods.filter(method => provider !== 'chatglm' || method.type !== 'desktop')
+      // 百度搭子：登录态在窗口 Cookie 里，桌面壳只有内置窗口读得到；系统浏览器那条
+      // 与「手动粘贴 Cookie 字符串」完全重复，且会让用户以为登录完就自动添加。
+      // 桌面端直接收起「打开方式」分段并强制内置窗口，说明也改成自动读取（不再要求 F12）。
+      if (isDesktop) {
+        next.methods = next.methods.map(item => provider === 'dumate' && item.type === 'oauth' && !item.localOnly
+          ? { ...item, embeddedOnly: true, instructions: t('点上方按钮打开百度登录页并登录百度账号；登录成功后应用会自动读取登录态并添加账号，无需按 F12 复制 Cookie。若长时间仍显示等待，可在下方粘贴整段 Cookie（含 bce-sessionid）。') }
+          : item)
+      }
       const retained = next.methods.find(item => item.id === previousSelection)
       const nonSecret = retained ? Object.fromEntries(retained.prompts
         .filter(prompt => !prompt.secret && Object.hasOwn(previousInputs, prompt.key))
@@ -784,7 +792,7 @@ export function DynamicProviderBlock({
       if (reply?.retryable === true) {
         clearCallback()
         setCallbackError(loginText(reply.hint) || (callbackType === 'code'
-          ? t('授权码未被接受，请重新复制页面显示的授权码')
+          ? t('登录凭证未被接受，请重新复制本次登录的凭证（可能是授权码，也可能是整段 Cookie）')
           : t('回调未被接受，请重新复制本次登录的完整回调地址')))
         return
       }
@@ -799,14 +807,14 @@ export function DynamicProviderBlock({
       }
       clearCallback()
       setCallbackNotice(callbackType === 'code'
-        ? t('授权码已提交，仍需等待网关确认账号登录完成。')
+        ? t('登录凭证已提交，仍需等待网关确认账号登录完成。')
         : t('回调已提交，仍需等待网关确认账号登录完成。'))
       // accepted / Pending / accountId 都不触发 finish；终态只由现有 start/wait 链收尾。
     } catch (failure) {
       if (isCurrent()) {
         const detail = loginText(describeError(failure))
         setCallbackError(detail || (callbackType === 'code'
-          ? t('授权码提交失败；请检查输入并重试，登录仍在等待。')
+          ? t('登录凭证提交失败；请检查输入并重试，登录仍在等待。')
           : t('授权回调提交失败；请检查输入并重试，登录仍在等待。')))
       }
     } finally {
@@ -939,22 +947,24 @@ export function DynamicProviderBlock({
         />
       ) : null}
       {manualWaiting ? <section className='flex flex-col gap-3 rounded-lg border border-hairline p-3'
-        aria-label={callbackType === 'code' ? t('授权码或令牌（原样提交）') : t('完整回调地址（原样提交）')}>
+        aria-label={callbackType === 'code' ? t('登录凭证（原样提交）') : t('完整回调地址（原样提交）')}>
         {nextAuthUrl ? <Button variant='outline' className='self-start' disabled={callbackBusy}
           onClick={() => {
             if (progressRef.current.active && progressRef.current.provider === provider) void openExternalAuthUrl(nextAuthUrl)
           }}>{t('打开下一步授权页')}</Button> : null}
         <p className='text-xs text-muted-foreground'>{callbackType === 'code'
-          ? t('此方式需要原样提交授权码或令牌；输入会隐藏，不会当作 URL 或 API 凭证解析。提交后仍需等待网关确认。')
+          ? method?.embeddedOnly
+            ? t('内置窗口登录成功后会自动读取登录态并添加账号，通常无需手动操作。若长时间仍显示等待，可把整段 Cookie（含 bce-sessionid）粘贴到这里作为备用。输入会隐藏，不会当作 URL 或 API 凭证解析。')
+            : t('浏览器登录成功不等于账号已添加：本方式还需要你把登录凭证原样提交回来（可能是授权码，也可能是整段 Cookie，请以本页上方说明为准）。输入会隐藏，不会当作 URL 或 API 凭证解析。提交后仍需等待网关确认。')
           : t('授权完成后如未自动返回，请粘贴本次完整回调地址。打开浏览器不代表登录成功。')}</p>
         <div className='plugin-login-field'>
           <Label htmlFor={`${prefix}-callback`}>{callbackType === 'code'
-            ? t('授权码或令牌（原样提交）') : t('完整回调地址（原样提交）')}</Label>
+            ? t('登录凭证（原样提交）') : t('完整回调地址（原样提交）')}</Label>
           <Input key={`${progress.state}:${callbackType}`} id={`${prefix}-callback`} ref={callbackInputRef}
             type='password' defaultValue=''
             autoComplete='new-password' spellCheck={false} autoCapitalize='none'
             disabled={callbackBusy} placeholder={callbackType === 'code'
-              ? t('授权码或令牌（原样提交）') : t('完整回调地址（原样提交）')}
+              ? t('登录凭证（原样提交）') : t('完整回调地址（原样提交）')}
             onChange={event => {
               setHasCallback(event.currentTarget.value.trim().length > 0)
               setCallbackError('')
@@ -969,7 +979,7 @@ export function DynamicProviderBlock({
         </div>
         <Button variant='outline' disabled={!hasCallback || callbackBusy}
           onClick={() => void sendCallback()}>{callbackBusy ? <Spinner /> : null}{callbackType === 'code'
-            ? t('提交授权码') : t('提交授权回调')}</Button>
+            ? t('提交登录凭证') : t('提交授权回调')}</Button>
         {callbackNotice ? <p role='status' className='text-xs text-muted-foreground'>{callbackNotice}</p> : null}
       </section> : null}
       {callbackError ? <Alert variant='destructive'><AlertDescription>{callbackError}</AlertDescription></Alert> : null}

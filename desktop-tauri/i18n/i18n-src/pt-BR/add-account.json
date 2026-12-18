@@ -1171,5 +1171,14 @@
   "点下面的按钮打开 <b>MiniMax</b> 的官方授权页（<code>minimax.cn</code>），在页面上确认登录即可。确认码会随页面带过去；链接 <b>5 分钟内有效</b>，超时或没确认就会作废（可重新发起）。授权完成后本站会自动收下账号并支持到期自动续期，<b>不需要</b>把任何地址粘回来（授权回调由网关自己完成）。": "",
   "等待 MiniMax 授权完成…": "",
   "粘贴 <code>refreshToken</code>（MiniMax Code 的主凭证）。<b>它是一次性轮换的</b>：每换发一次 access_token 就换一枚新的，旧的那枚随即被上游作废 —— 所以别让两份程序同时刷同一个账号。<br>手头没有 refreshToken 时的正路是上方的「网页登录」：设备码走完会自动落一枚，且之后自动续期。": "",
-  "网页会话 cookie（可选）": "Cookie de sessão web (opcional)"
+  "网页会话 cookie（可选）": "Cookie de sessão web (opcional)",
+  "登录凭证（原样提交）": "Credencial de login (enviada sem alterações)",
+  "提交登录凭证": "Enviar credencial de login",
+  "浏览器登录成功不等于账号已添加：本方式还需要你把登录凭证原样提交回来（可能是授权码，也可能是整段 Cookie，请以本页上方说明为准）。输入会隐藏，不会当作 URL 或 API 凭证解析。提交后仍需等待网关确认。": "Entrar no navegador não adiciona a conta: este método ainda exige que você envie a credencial de login sem alterações (pode ser um código de autorização ou um Cookie completo; siga as instruções acima). A entrada fica oculta e não é interpretada como URL nem como credencial de API. Após enviar, ainda é preciso aguardar a confirmação do gateway.",
+  "登录凭证未被接受，请重新复制本次登录的凭证（可能是授权码，也可能是整段 Cookie）": "A credencial de login não foi aceita. Copie novamente a credencial deste login (pode ser um código de autorização ou um Cookie completo).",
+  "登录凭证已提交，仍需等待网关确认账号登录完成。": "Credencial enviada; ainda aguardando o gateway confirmar que o login foi concluído.",
+  "登录凭证提交失败；请检查输入并重试，登录仍在等待。": "Falha ao enviar a credencial. Verifique o conteúdo e tente novamente; o login continua aguardando.",
+  "粘贴登录凭证（可能是授权码或整段 Cookie，以本页说明为准）": "Cole a credencial de login (pode ser um código de autorização ou um Cookie completo; siga as instruções desta página)",
+  "点上方按钮打开百度登录页并登录百度账号；登录成功后应用会自动读取登录态并添加账号，无需按 F12 复制 Cookie。若长时间仍显示等待，可在下方粘贴整段 Cookie（含 bce-sessionid）。": "Clique no botão acima para abrir a página de login do Baidu e entrar com sua conta. Após o login, o app lê a sessão automaticamente e adiciona a conta; não é preciso pressionar F12 para copiar cookies. Se continuar aguardando por muito tempo, cole abaixo a string completa de cookies (incluindo bce-sessionid).",
+  "内置窗口登录成功后会自动读取登录态并添加账号，通常无需手动操作。若长时间仍显示等待，可把整段 Cookie（含 bce-sessionid）粘贴到这里作为备用。输入会隐藏，不会当作 URL 或 API 凭证解析。": "Após entrar pela janela integrada, o app lê a sessão automaticamente e adiciona a conta, então normalmente não é preciso fazer nada manualmente. Se continuar aguardando por muito tempo, cole aqui a string completa de cookies (incluindo bce-sessionid) como alternativa. A entrada fica oculta e não é interpretada como URL nem como credencial de API."
 }
