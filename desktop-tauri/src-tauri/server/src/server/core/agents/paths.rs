@@ -269,7 +269,76 @@ pub struct Detection {
 /// 「已接入」这类会当场变的事实完全不受影响。
 const DETECT_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
-type DetectCache = std::sync::Mutex<std::collections::HashMap<&'static str, (std::time::Instant, Detection)>>;
+/// 探测结论依赖的环境变量。
+///
+/// 这张表是「缓存认不认自己过期」的依据：其中任何一个的值变了，缓存里的
+/// 结论立刻作废。少列一个 = 那个客户端的路径变更读不到（测试里表现为
+/// 「明明改了 HERMES_HOME，探测还指着上一个目录」）。
+///
+/// 来源：`candidates()` 逐客户端读的目录变量，加上 `home()` 依赖的
+/// HOME / USERPROFILE、APPDATA / LOCALAPPDATA / XDG_*，以及
+/// `dsh_paths` / `hermes_paths` / `claude_desktop_paths` 自己读的那几个。
+///
+/// PATH / PATHEXT **不在表里**：可执行文件索引（`binary_index`）自己按
+/// PATH 做过一层缓存，PATH 中途变了由那层负责；这里要管的是「路径结论」。
+const DETECT_ENV_KEYS: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CLINE_DIR",
+    "CLINE_DATA_DIR",
+    "CLINE_MCP_SETTINGS_PATH",
+    "CODEBUDDY_CONFIG_DIR",
+    "CODEX_HOME",
+    "CRUSH_GLOBAL_CONFIG",
+    "CRUSH_GLOBAL_DATA",
+    "CRUSH_SKILLS_DIR",
+    "CURSOR_CLI_DIR",
+    "DSH_AGENTS_HOME",
+    "DSH_DESKTOP_NEXT_HOME",
+    "DSH_HOME",
+    "GEMINI_CLI_HOME",
+    "HERMES_DATA_DIR_SUFFIX",
+    "HERMES_HOME",
+    "KIMI_CODE_HOME",
+    "KIMI_SHARE_DIR",
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "QODERCN_CONFIG_DIR",
+    "QODER_CONFIG_DIR",
+    "WORKBUDDY_CONFIG_DIR",
+    "ZCODE_HOME",
+];
+
+/// 探测输入的指纹：上面那批环境变量当前值的摘要。
+///
+/// ── 为什么缓存要比这个 ────────────────────────────────────────
+/// TTL 只挡「同一次请求里连发几次 detect」这种**时间上的重复**；真正让
+/// 缓存过期的不是时间，是**输入变了**。路径偏好改了有 `forget_detection()`
+/// 这条通路，环境变量没有 —— 改完 `HERMES_HOME` 缓存照样把旧结论返回。
+///
+/// 上游 v3.7.3 的 hermes 测试就是这么撞上的：测试在进程中途
+/// `set_var("HERMES_HOME", ...)`，5 秒内缓存里的旧探测结论把隔离目录顶掉，
+/// skills 根落在真实 HOME 下面，windows + ubuntu 双双红。指纹让
+/// 「输入变了」等价于「缓存没命中」，语义与上游（无缓存，每次现探测）一致。
+fn env_fingerprint() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for key in DETECT_ENV_KEYS {
+        key.hash(&mut hasher);
+        match std::env::var_os(key) {
+            Some(value) => value.as_os_str().hash(&mut hasher),
+            None => 0u8.hash(&mut hasher),
+        }
+    }
+    hasher.finish()
+}
+
+type DetectCache = std::sync::Mutex<std::collections::HashMap<&'static str, (std::time::Instant, u64, Detection)>>;
 
 fn detect_cache() -> &'static DetectCache {
     static CACHE: std::sync::OnceLock<DetectCache> = std::sync::OnceLock::new();
@@ -290,8 +359,12 @@ pub fn forget_detection() {
 }
 
 pub fn detect(def: &ClientDef) -> Detection {
+    let fingerprint = env_fingerprint();
     if let Ok(cache) = detect_cache().lock() {
-        if let Some((_, hit)) = cache.get(def.id).filter(|(at, _)| at.elapsed() < DETECT_TTL) {
+        if let Some((_, _, hit)) = cache
+            .get(def.id)
+            .filter(|(at, cached, _)| at.elapsed() < DETECT_TTL && *cached == fingerprint)
+        {
             return hit.clone();
         }
     }
@@ -309,7 +382,7 @@ pub fn detect(def: &ClientDef) -> Detection {
         if cache.len() > 64 {
             cache.clear();
         }
-        cache.insert(def.id, (std::time::Instant::now(), fresh.clone()));
+        cache.insert(def.id, (std::time::Instant::now(), fingerprint, fresh.clone()));
     }
     fresh
 }
@@ -334,8 +407,12 @@ pub fn config_path(def: &ClientDef) -> PathBuf {
     //
     // 缓存键是客户端 id。`save_override` 会显式 `forget_detection()`（同时清
     // 这张表），所以「改完路径 5 秒内还是旧值」只可能发生在用户手编 json 时。
+    let fingerprint = env_fingerprint();
     if let Ok(cache) = shallow_cache().lock() {
-        if let Some((_, path)) = cache.get(def.id).filter(|(at, _)| at.elapsed() < DETECT_TTL) {
+        if let Some((_, _, path)) = cache
+            .get(def.id)
+            .filter(|(at, cached, _)| at.elapsed() < DETECT_TTL && *cached == fingerprint)
+        {
             return path.clone();
         }
     }
@@ -344,7 +421,7 @@ pub fn config_path(def: &ClientDef) -> PathBuf {
         if cache.len() > 64 {
             cache.clear();
         }
-        cache.insert(def.id, (std::time::Instant::now(), path.clone()));
+        cache.insert(def.id, (std::time::Instant::now(), fingerprint, path.clone()));
     }
     path
 }
@@ -354,7 +431,7 @@ pub fn config_path(def: &ClientDef) -> PathBuf {
 /// 合成一个 `Detection` 塞进探测缓存看起来能省一张表，但那会让 `detect()`
 /// 拿到的是一条「没有 evidence、没有 version」的假记录 —— 接入页卡片会因此
 /// 显示空版本号。两张表各管各的，语义干净。
-type ShallowCache = std::sync::Mutex<std::collections::HashMap<&'static str, (std::time::Instant, PathBuf)>>;
+type ShallowCache = std::sync::Mutex<std::collections::HashMap<&'static str, (std::time::Instant, u64, PathBuf)>>;
 
 fn shallow_cache() -> &'static ShallowCache {
     static CACHE: std::sync::OnceLock<ShallowCache> = std::sync::OnceLock::new();
@@ -819,4 +896,44 @@ pub fn kimi_legacy(path: &Path) -> bool {
     path.parent()
         .and_then(Path::file_name)
         .is_some_and(|name| name == ".kimi")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support;
+
+    /// 探测缓存必须认得出「输入变了」。
+    ///
+    /// ── 反例来自上游 v3.7.3 的 hermes 测试 ─────────────────────
+    /// 那个测试在进程中途 `set_var("HERMES_HOME", ...)`，而本 fork 的
+    /// 探测缓存只有 5 秒 TTL、**不认环境变量**：5 秒内的旧结论把隔离目录
+    /// 顶掉，skills 根落在真实 HOME 下面，CI 上 windows + ubuntu 双红。
+    ///
+    /// 这条断言就是那道回归闸：改了 `HERMES_HOME` 之后必须重新探测。
+    #[test]
+    fn detection_cache_follows_environment_change() {
+        test_support::isolated(
+            concat!(module_path!(), "::detection_cache_follows_environment_change"),
+            || {
+                let def = crate::server::core::agents::registry::find("hermes").expect("hermes def");
+                let home = crate::paths::config_dir().join("hermes-home-cache");
+                std::fs::create_dir_all(&home).unwrap();
+
+                std::env::remove_var("HERMES_HOME");
+                let before = detect(def).path.clone();
+
+                std::env::set_var("HERMES_HOME", &home);
+                let after = detect(def).path.clone();
+
+                assert_eq!(
+                    after,
+                    home.join("config.yaml"),
+                    "改了 HERMES_HOME 必须重新探测，不能拿缓存里的旧结论"
+                );
+                assert_ne!(before, after, "两次探测的路径不应相同");
+                std::env::remove_var("HERMES_HOME");
+            },
+        );
+    }
 }
