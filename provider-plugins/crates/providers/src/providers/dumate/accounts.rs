@@ -45,6 +45,16 @@ pub const BONUS_CLAIM_PATH: &str = "/api/dumate/points/loginBonus";
 pub const UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DuMate/1.0.82 Chrome/130.0.0.0 Electron/33.0.0 Safari/537.36";
 
+/// 控制面「客户端版本」头 `dumate-version`。
+///
+/// 2026-12-20 起上游给 `POST /api/dumate/points/loginBonus` 加了版本闸门：
+/// 不带这个头（或值不在白名单区间内）一律回业务码 410105
+/// 「您当前版本无法参加此活动，请更新成最新版本」。
+/// 实测白名单区间为 **[1.0.98, 1.0.103]**（1.0.95 / 1.0.104 均 410105）。
+/// 同时 `X-Dumate-Client-Type` 不能是 `web`（desktop 或省略均可通过）。
+/// 取区间内稳定值 1.0.103，避免贴边失效。
+pub const CLIENT_VERSION: &str = "1.0.103";
+
 /// gateway token 的本地缓存时长。
 ///
 /// 服务端给约 14 小时，参考实现每小时主动换一次 —— 这里沿用 1 小时：
@@ -233,6 +243,10 @@ fn headers(cookie: &str) -> Vec<(String, String)> {
         ("User-Agent".to_string(), UA.to_string()),
         ("Accept".to_string(), "application/json".to_string()),
         ("Referer".to_string(), format!("{CONSOLE_BASE}/")),
+        // 签到接口的版本闸门（见 `CLIENT_VERSION` 注释）：不带即 410105。
+        // `desktop` 而非 `web`：web 恒 410105，desktop/省略均可通过。
+        ("dumate-version".to_string(), CLIENT_VERSION.to_string()),
+        ("X-Dumate-Client-Type".to_string(), "desktop".to_string()),
     ]
 }
 
