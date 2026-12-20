@@ -1745,7 +1745,7 @@ mod tests {
             cursor: None,
             provider_cursors: None,
             sticky_account: None,
-            credit_expires_at: &empty_numbers,
+            credit_expires_at: no_credit(),
             sticky_beats_order: true,
             rpm_used: None,
         };
