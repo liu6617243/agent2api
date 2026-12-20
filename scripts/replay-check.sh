@@ -106,6 +106,9 @@ hit "$P/raccoon/mod.rs"       "session_id_for"
 hit "$P/trae/checkin.rs"      "checkin_device_id"
 hit "$P/trae/checkin.rs"      "claims_already_checked_in"
 hit "$P/autoclaw/balance.rs"  "ledger_batches"
+# 百度搭子签到版本闸门（2026-12-20，修改清单 §210）：缺版本头或 client-type=web → 410105
+hit "$P/dumate/accounts.rs"   "CLIENT_VERSION"
+hit "$P/dumate/accounts.rs"   "X-Dumate-Client-Type"
 # officeace：本地旧版把「HTTP 200/403 但业务拒绝」写在 subscription.rs 的 business_error()；
 # 上游 v3.5.0-beta.1 抽出 upstream.rs 的 response_error() 统一处理（含 APIG.* 过期判定），
 # 已覆盖本地语义 → 判据改指上游实现，不再要求 business_error 存在。
