@@ -174,108 +174,86 @@ fn order_member_accounts(member: &config::RoutingMember, sorting: &super::accoun
     ordered
 }
 
-/// 该提供商下「可用账号」的 id，保持传入顺序：启用 + 已配置凭证。
+/// 成员实际生效的账号范围。
 ///
-/// 与 `RoutingSnapshot::available_providers` 同一口径（那里也是这两条），
-/// 两处若分叉会出现「提供商算可用、账号算不可用」的自相矛盾。
-fn usable_account_ids<'a>(provider: &str, accounts: impl Iterator<Item = &'a Value>) -> Vec<String> {
-    accounts
-        .filter(|account| {
-            routing::provider_of(account) == provider
-                && account.get("enabled") != Some(&Value::Bool(false))
-                && account.get("hasCredentials") != Some(&Value::Bool(false))
-        })
-        .filter_map(routing::account_id)
-        .map(str::to_string)
-        .collect()
+/// 上游 3.7.4 引入显式 `account_scope`（All / Selected，缺省 Selected）；
+/// fork 侧 2026-12-09 的约定是「`accounts: []` = 还没挑过账号 → 自动用该家全部可用账号」。
+/// 两者并集：显式声明优先；未声明且 `accounts` 为空 → All（历史配置兼容，避免零候选）；
+/// 未声明且勾了账号 → Selected。
+fn member_account_scope(member: &config::RoutingMember) -> config::MemberAccountScope {
+    match member.account_scope {
+        Some(scope) => scope,
+        None if member.accounts.is_empty() => config::MemberAccountScope::All,
+        None => config::MemberAccountScope::Selected,
+    }
 }
 
-/// 「自动账号」：`accounts` 为空时，成员自动使用该提供商下**全部可用账号**。
+/// 成员**实际参与**的账号 id（已排好序）。
 ///
-/// ── 为什么空数组必须是「自动」而不是「没有」────────────────────
-/// 2026-12-09 修。原来 `project_with_vision` 拿 `member.accounts.is_empty()`
-/// 直接判 `excluded`，`order_member_accounts` 又只是 `member.accounts.clone()`
-/// —— 空进空出，零候选。可界面上这个成员照常显示、开关照常是打开的、
-/// 账号库里也真有 `enabled=1` 的账号。于是「明明有可用账号，却永远不进候选池」：
-/// 用户看到的是 autoclaw（3.6 天到期）排不过小浣熊（6 天到账），
-/// 请求日志里全是后者，而任何界面都没有一个字提到「它被排除了」。
-///
-/// 语义上 `accounts: []` 只表示**还没挑过账号**，不表示「一个都不要」。
-/// 真要禁用成员请关 `included`；要精确挑账号请在界面上勾选。
-///
-/// 排序直接沿用账号页排好的消耗顺序（`sorting.account_order`）——那张表里
-/// Credit 规则已经生效，所以「最先到期的积分优先」在账号级自动成立，
-/// 不必在这里再写一遍到期比较。
-fn auto_member_accounts<'a>(
-    provider: &str,
+/// 参数取迭代器而不是 `&[Value]`：`project_with_vision` 手里是 `&[Value]`，
+/// `append_public` 是 `Vec<Arc<Value>>`，两处共用同一份语义，不在热路径上克隆账号表。
+fn resolve_member_account_ids<'a>(
+    member: &config::RoutingMember,
     accounts: impl Iterator<Item = &'a Value>,
     sorting: &super::account_order::AccountSorting,
 ) -> Vec<String> {
-    let usable = usable_account_ids(provider, accounts);
-    let mut ordered: Vec<String> = sorting
+    if member_account_scope(member) == config::MemberAccountScope::Selected {
+        return order_member_accounts(member, sorting);
+    }
+    let excluded: HashSet<&str> = member.excluded_accounts.iter().map(String::as_str).collect();
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for account in accounts {
+        if routing::provider_of(account) != member.provider {
+            continue;
+        }
+        // 自动集合只收「启用 + 已配置凭证」的可用账号（与 `available_providers` 同口径）。
+        if account.get("enabled") == Some(&Value::Bool(false))
+            || account.get("hasCredentials") == Some(&Value::Bool(false))
+        {
+            continue;
+        }
+        let Some(id) = routing::account_id(account) else {
+            continue;
+        };
+        if excluded.contains(id) || !seen.insert(id) {
+            continue;
+        }
+        ids.push(id.to_string());
+    }
+    let group_positions: HashMap<&str, usize> = sorting
         .account_order
-        .get(provider)
-        .into_iter()
-        .flatten()
-        .filter(|id| usable.iter().any(|known| known == id.as_str()))
-        .cloned()
+        .get(&member.provider)
+        .map(|order| order.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect())
+        .unwrap_or_default();
+    let original: HashMap<String, usize> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (id.clone(), index))
         .collect();
-    // 排序表里没有的（刚添加、尚未进快照的账号）按原序补在后面，不丢号。
-    // 先算出增量再拼：不能写 `ordered.extend(usable.filter(|id| !ordered.contains(id)))`
-    // —— `extend` 要可变借用 `ordered`，闭包里又只读借用它，借用检查器直接拒绝。
-    let missing: Vec<String> = usable.into_iter().filter(|id| !ordered.contains(id)).collect();
-    ordered.extend(missing);
-    ordered
-}
-
-/// 一个成员**实际参与**的账号列表（已排好序）。
-///
-/// 参数取迭代器而不是 `&[Value]`：两条调用方手里的账号容器不同 ——
-/// `project_with_vision` 是 `&[Value]`，`append_public` 是 `Vec<Arc<Value>>`。
-/// 为了共用同一份语义就地展开，比在热路径上克隆整张账号表更划算。
-fn member_accounts<'a>(
-    member: &config::RoutingMember,
-    accounts: impl Iterator<Item = &'a Value>,
-    sorting: &super::account_order::AccountSorting,
-) -> Vec<String> {
-    if member.accounts.is_empty() {
-        auto_member_accounts(&member.provider, accounts, sorting)
-    } else {
-        order_member_accounts(member, sorting)
-    }
-}
-
-/// 这个成员在给定 scope 下**有没有任何一个可见账号**。
-///
-/// 与 `project_with_vision` 同口径：`accounts` 为空 → 该家全部可用账号
-/// （「自动」语义）；非空 → 只认配置里那几个。
-///
-/// 这里只需回答「有/没有」，所以直接短路，不排序、不克隆 —— `append_public`
-/// 是模型列表的热路径，为一次存在性判断铺整张账号表不划算。
-fn member_has_visible_account<'a>(
-    member: &config::RoutingMember,
-    accounts: impl Iterator<Item = &'a Value>,
-    scope: Option<&KeyScope>,
-) -> bool {
-    if member.accounts.is_empty() {
-        // 「自动」：该家任意一个可用账号可见即算有。
-        accounts
-            .filter(|account| routing::provider_of(account) == member.provider
-                && account.get("enabled") != Some(&Value::Bool(false))
-                && account.get("hasCredentials") != Some(&Value::Bool(false)))
-            .any(|account| routing::account_id(account).is_some_and(|id| key_scope::allows_account(scope, id)))
-    } else {
-        // 显式名单：只认配置里那几个。先把该家已启用的 id 收一遍，
-        // 再逐个比对 —— 直接在内层 `any` 里反复遍历账号表是 O(n·m)。
-        let known: Vec<&str> = accounts
-            .filter(|account| routing::provider_of(account) == member.provider
-                && account.get("enabled") != Some(&Value::Bool(false)))
-            .filter_map(routing::account_id)
+    if member.order_mode() == config::AccountOrderMode::Manual {
+        let manual_positions: HashMap<&str, usize> = member
+            .accounts
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
             .collect();
-        member.accounts.iter().any(|id| {
-            key_scope::allows_account(scope, id) && known.iter().any(|known| *known == id.as_str())
-        })
+        ids.sort_by_key(|id| {
+            (
+                manual_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                group_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                original.get(id.as_str()).copied().unwrap_or(usize::MAX),
+            )
+        });
+    } else {
+        ids.sort_by_key(|id| {
+            (
+                group_positions.get(id.as_str()).copied().unwrap_or(usize::MAX),
+                original.get(id.as_str()).copied().unwrap_or(usize::MAX),
+            )
+        });
     }
+    ids
 }
 
 fn custom_model_enabled(owner: &Value, model: &str) -> bool {
@@ -368,10 +346,10 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
                 "providerLabel": providers::label_of(&member.provider), "model": actual, "name": actual, "state": "unavailable", "reason": reason }));
             continue;
         }
-        // `accounts` 为空 = 还没挑过账号 → 回退到该提供商全部可用账号（见
-        // `auto_member_accounts`）。只有**回退之后仍然一个可用账号都没有**才
-        // 登记 excluded —— 那才是真的没账号可用，而不是「没勾过」。
-        let ordered_ids = member_accounts(member, accounts.iter(), &sorting);
+        // `accounts` 为空（且未显式声明 account_scope）= 还没挑过账号 → 回退到该提供商
+        // 全部可用账号（见 `resolve_member_account_ids`）。只有**回退之后仍然一个可用账号
+        // 都没有**才登记 excluded —— 那才是真的没账号可用，而不是「没勾过」。
+        let ordered_ids = resolve_member_account_ids(member, accounts.iter(), &sorting);
         if ordered_ids.is_empty() {
             result.blocked.push(json!({ "id": member.id, "memberId": member.id, "provider": member.provider, "model": actual,
                 "name": actual, "state": "excluded", "reason": "该提供商下没有可用账号" }));
@@ -419,6 +397,11 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
                 if routing::provider_of(account) != member.provider { return Err("参与账号不属于所选提供商".into()); }
             } else if !previous.is_some_and(|item| item.accounts.contains(id)) { return Err("参与账号不存在，请刷新后重试".into()); }
         }
+        for id in &member.excluded_accounts {
+            if let Some(account) = accounts.iter().find(|account| routing::account_id(account) == Some(id)) {
+                if routing::provider_of(account) != member.provider { return Err("排除账号不属于所选提供商".into()); }
+            } else if !previous.is_some_and(|item| item.excluded_accounts.contains(id)) { return Err("排除账号不存在，请刷新后重试".into()); }
+        }
     }
     Ok(())
 }
@@ -433,8 +416,7 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
             && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
-            && accounts.available_providers.contains(&member.provider)
-            && member_has_visible_account(member, accounts.accounts.iter().map(|account| account.as_ref()), scope))
+            && accounts.available_providers.contains(&member.provider) && member_has_enabled_account(member, &accounts.accounts, scope))
             .filter_map(|member| catalog_model(&member.provider, &member.model))
             .filter(is_chat_model)
             .collect();
@@ -499,6 +481,33 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
     }
 }
 
+fn member_has_enabled_account<A: std::borrow::Borrow<Value>>(
+    member: &config::RoutingMember,
+    accounts: &[A],
+    scope: Option<&KeyScope>,
+) -> bool {
+    if member_account_scope(member) == config::MemberAccountScope::All {
+        return accounts.iter().any(|entry| {
+            let account = entry.borrow();
+            routing::provider_of(account) == member.provider
+                && account.get("enabled") != Some(&Value::Bool(false))
+                && routing::account_id(account).is_some_and(|id| {
+                    !member.excluded_accounts.iter().any(|excluded| excluded == id)
+                        && key_scope::allows_account(scope, id)
+                })
+        });
+    }
+    member.accounts.iter().any(|id| {
+        key_scope::allows_account(scope, id)
+            && accounts.iter().any(|entry| {
+                let account = entry.borrow();
+                routing::account_id(account) == Some(id)
+                    && routing::provider_of(account) == member.provider
+                    && account.get("enabled") != Some(&Value::Bool(false))
+            })
+    })
+}
+
 fn is_chat_model(item: &Value) -> bool {
     !providers::images::model_is_image(item)
         && !providers::embeddings::model_is_embedding(item)
@@ -528,14 +537,14 @@ mod tests {
         let sorting = super::super::account_order::sorting(&accounts, 1_700_000_000_000);
         let member = config::RoutingMember {
             id: "m-auto".into(), provider: "autoclaw".into(), model: "glm-5.3-flashx-legal".into(),
-            included: true, accounts: vec![], account_order_mode: None,
+            included: true, accounts: vec![], account_scope: None, excluded_accounts: Vec::new(), account_order_mode: None,
         };
         // 只有 ac-ok 合格：禁用与无凭证都不算，别家的账号更不能串进来。
-        assert_eq!(member_accounts(&member, accounts.iter(), &sorting), vec!["ac-ok"]);
+        assert_eq!(resolve_member_account_ids(&member, accounts.iter(), &sorting), vec!["ac-ok"]);
 
         // 显式勾了账号就严格照配置来，不被自动集合顶掉。
         let pinned = config::RoutingMember { accounts: vec!["ac-off".into()], ..member.clone() };
-        assert_eq!(member_accounts(&pinned, accounts.iter(), &sorting), vec!["ac-off"]);
+        assert_eq!(resolve_member_account_ids(&pinned, accounts.iter(), &sorting), vec!["ac-off"]);
     }
 
     /// 该家确实一个可用账号都没有时，自动回退仍然为空 —— 那时才该报 excluded。
@@ -547,9 +556,9 @@ mod tests {
         let sorting = super::super::account_order::sorting(&accounts, 1_700_000_000_000);
         let member = config::RoutingMember {
             id: "m-empty".into(), provider: "workbuddy-plugin".into(), model: "deepseek-v4.1-flash".into(),
-            included: true, accounts: vec![], account_order_mode: None,
+            included: true, accounts: vec![], account_scope: None, excluded_accounts: Vec::new(), account_order_mode: None,
         };
-        assert!(member_accounts(&member, accounts.iter(), &sorting).is_empty());
+        assert!(resolve_member_account_ids(&member, accounts.iter(), &sorting).is_empty());
     }
 
     #[test]
@@ -566,6 +575,8 @@ mod tests {
             model: "demo-model".into(),
             included: true,
             accounts: vec!["a1".into(), "a2".into(), "missing".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
         assert_eq!(order_member_accounts(&follow, &sorting), vec!["a2", "a1", "missing"]);
@@ -608,6 +619,8 @@ mod tests {
             model: "m-off".into(),
             included: true,
             accounts: vec!["a1".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
         let item = json!({ "id": "m-off" });
@@ -644,5 +657,75 @@ mod tests {
         assert!(!scope_acct.allows_account("acct-2"));
         assert!(!scope_acct.allows_account(""));
         assert!(scope_acct.allows_model("gpt-4o"));
+    }
+
+    #[test]
+    fn member_all_scope_auto_includes_new_accounts_and_respects_exclusions_and_order() {
+        let accounts = vec![
+            json!({ "id": "a2", "provider": "demo", "priority": 100, "enabled": true }),
+            json!({ "id": "a3", "provider": "demo", "priority": 200, "enabled": true }),
+            json!({ "id": "a1", "provider": "demo", "priority": 300, "enabled": true }),
+            json!({ "id": "a4", "provider": "demo", "priority": 400, "enabled": true }),
+            json!({ "id": "other-1", "provider": "other", "priority": 50, "enabled": true }),
+        ];
+        let sorting = super::super::account_order::sorting(&accounts, 1_700_000_000_000);
+        let all_follow = config::RoutingMember {
+            id: "m-all".into(),
+            provider: "demo".into(),
+            model: "demo-model".into(),
+            included: true,
+            accounts: Vec::new(),
+            account_scope: Some(config::MemberAccountScope::All),
+            excluded_accounts: vec!["a3".into()],
+            account_order_mode: None,
+        };
+        assert_eq!(
+            resolve_member_account_ids(&all_follow, accounts.iter(), &sorting),
+            vec!["a2", "a1", "a4"]
+        );
+
+        let all_manual = config::RoutingMember {
+            accounts: vec!["a1".into(), "a2".into()],
+            account_order_mode: Some(config::AccountOrderMode::Manual),
+            ..all_follow.clone()
+        };
+        assert_eq!(
+            resolve_member_account_ids(&all_manual, accounts.iter(), &sorting),
+            vec!["a1", "a2", "a4"]
+        );
+
+        // Enabled check for public catalog respects excluded_accounts and enabled flag
+        let disabled_only = vec![
+            json!({ "id": "a1", "provider": "demo", "enabled": false }),
+            json!({ "id": "a3", "provider": "demo", "enabled": true }),
+        ];
+        assert!(!member_has_enabled_account(&all_follow, &disabled_only, None));
+        let with_new_enabled = vec![
+            json!({ "id": "a1", "provider": "demo", "enabled": false }),
+            json!({ "id": "a3", "provider": "demo", "enabled": true }),
+            json!({ "id": "a5", "provider": "demo", "enabled": true }),
+        ];
+        assert!(member_has_enabled_account(&all_follow, &with_new_enabled, None));
+    }
+
+    #[test]
+    fn member_legacy_none_scope_defaults_to_selected_list() {
+        let accounts = vec![
+            json!({ "id": "a1", "provider": "demo", "priority": 100, "enabled": true }),
+            json!({ "id": "a2", "provider": "demo", "priority": 200, "enabled": true }),
+        ];
+        let sorting = super::super::account_order::sorting(&accounts, 1_700_000_000_000);
+        let legacy = config::RoutingMember {
+            id: "m-legacy".into(),
+            provider: "demo".into(),
+            model: "demo-model".into(),
+            included: true,
+            accounts: vec!["a1".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
+            account_order_mode: None,
+        };
+        assert_eq!(legacy.account_scope(), config::MemberAccountScope::Selected);
+        assert_eq!(resolve_member_account_ids(&legacy, accounts.iter(), &sorting), vec!["a1"]);
     }
 }

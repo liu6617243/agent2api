@@ -6,6 +6,7 @@ import type { AccountRecord, AccountSorting } from './accounts-shared'
 import { RoutingConsumptionOrder } from './routing-account-order'
 import type { RoutingCanvasActivity } from './routing-canvas-activity'
 import type { RouteAccountOrderMode, RouteMember } from './routing-types'
+import { effectiveMemberAccountIds, memberAccountScope } from './routing-group-form'
 import type { useRoutingDrag } from './routing-drag'
 import { RoutingAccountRow, RoutingActions, RoutingProviderMark, routingOrderKey } from './routing-canvas-controls'
 import { RouteIcon } from './routing-ui'
@@ -38,30 +39,16 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     () => new Map(available.map(account => [account.id, account])),
     [available],
   )
-  /* ── 「没勾过账号」= 自动使用该家全部可用账号（2026-12-09 修）──────────
-     选路侧（`routing_groups.rs::auto_member_accounts`）早就这么做了：
-     `accounts` 为空时回退到该提供商下全部启用且有凭证的账号。界面必须同口径，
-     否则又会出现「后端明明在用它、界面却说它没账号」的自相矛盾 —— 上一版
-     就是在这里标了个「未绑定账号」徽标，把「0 参与」当成事实展示出来。
-     空数组只表示「还没挑过」，不表示「一个都不要」。 */
-  const autoAccounts = React.useMemo(
-    () => member.accounts.length ? [] : available.filter(account => account.enabled !== false && account.hasCredentials !== false).map(account => account.id),
-    [member.accounts.length, available],
-  )
-  const effectiveAccounts = React.useMemo(
-    () => member.accounts.length ? member.accounts : autoAccounts,
-    [member.accounts, autoAccounts],
-  )
-  const memberAccountSet = React.useMemo(() => new Set(effectiveAccounts), [effectiveAccounts])
+  const isAllScope = memberAccountScope(member) === 'all'
   const runningAccounts = activity.members[member.id] || {}
   const orderMode: RouteAccountOrderMode = member.accountOrderMode === 'manual' ? 'manual' : 'followGroup'
   const followGroup = orderMode === 'followGroup'
   const liveOrder = followGroup ? sorting?.accountOrder?.[member.provider] : undefined
-  const joinedOrder = React.useMemo(() => {
-    if (!liveOrder?.length) return effectiveAccounts
-    const rank = new Map(liveOrder.map((id, i) => [id, i]))
-    return [...effectiveAccounts].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
-  }, [liveOrder, effectiveAccounts])
+  const joinedOrder = React.useMemo(
+    () => effectiveMemberAccountIds(member, available, liveOrder),
+    [member, available, liveOrder],
+  )
+  const memberAccountSet = React.useMemo(() => new Set(joinedOrder), [joinedOrder])
   const joinedRank = React.useMemo(() => new Map(joinedOrder.map((id, idx) => [id, idx])), [joinedOrder])
   const order = React.useMemo(
     () => [...new Set([...joinedOrder, ...(liveOrder || []), ...available.map(account => account.id), ...Object.keys(runningAccounts)])],
@@ -109,11 +96,11 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     <RoutingConsumptionOrder provider={member.provider} sorting={sorting} independent disabled={locked}
       orderMode={orderMode} onOrderModeChange={onOrderMode} onSettings={onSort} />
     <CollapsibleContent className='routing-config-accounts'>
-      {/* 摘要要与选路侧同源：`member.accounts` 为空时实际参与的是全部可用账号，
-          报 0 会让用户以为这个成员被排除了（2026-12-09 修）。 */}
-      <div className='routing-member-summary'><span>{member.accounts.length
-        ? t('{selected} / {total} 个账号参与', { selected: effectiveAccounts.length, total: available.length })
-        : t('自动使用 {total} 个可用账号（未单独挑选）', { total: effectiveAccounts.length })}</span>
+      {/* 摘要要与选路侧同源：all 范围（含历史 `accounts: []` 自动模式）实际参与的是全部可用账号，
+          报 0 会让用户以为这个成员被排除了（2026-12-09 修 / 2026-12-20 合并上游 accountScope 后保留）。 */}
+      <div className='routing-member-summary'><span>{isAllScope
+        ? t('自动使用 {total} 个可用账号（未单独挑选）', { total: joinedOrder.length })
+        : t('{selected} / {total} 个账号参与', { selected: joinedOrder.length, total: available.length })}</span>
         <Button variant='link' size='sm' disabled={locked} onClick={onAccounts}>{t('选择账号')}</Button></div>
       {open ? [true, false].map(joined => {
         const bucket = joined ? 'joined' : 'excluded'

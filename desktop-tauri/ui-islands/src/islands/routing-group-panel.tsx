@@ -6,7 +6,7 @@ import { displayNameOf } from './accounts-domain'
 import { RoutingDragOverlay, reorderRoute, useRoutingDrag, type RoutingDrop } from './routing-drag'
 import { RoutingGroupDialog, RoutingMemberAccounts, RoutingMemberDialog } from './routing-group-dialogs'
 import { groupDirty, type RouteGroupEditor } from './routing-group-state'
-import { matcherLabel } from './routing-group-form'
+import { effectiveMemberAccountIds, matcherLabel, memberAccountScope } from './routing-group-form'
 import { RoutingSelect } from './routing-select'
 import { RoutingActions } from './routing-canvas-controls'
 import { RoutingCanvasLayout, RoutingDraftFooter, RoutingRefreshError } from './routing-canvas-layout'
@@ -46,10 +46,19 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
   if (live.workspace && (!sorting || live.workspace.sorting.updatedAt >= sorting.updatedAt)) sorting = live.workspace.sorting
   const locked = editor.busy || editor.loading
   const update = (mutate: (group: RouteGroup) => void) => editor.update(mutate)
+  const memberLiveOrder = (member: RouteMember) => member.accountOrderMode === 'manual' ? undefined : sorting?.accountOrder?.[member.provider]
   const drop = ({ kind, provider, id, target, after }: RoutingDrop) => update(next => {
     if (kind === 'account') {
       const member = next.members.find(member => member.id === provider)
-      if (member) reorderRoute(member.accounts, id, target, after)
+      if (member) {
+        if (memberAccountScope(member) === 'all') {
+          const order = effectiveMemberAccountIds(member, accounts, memberLiveOrder(member))
+          reorderRoute(order, id, target, after)
+          member.accounts = order
+        } else {
+          reorderRoute(member.accounts, id, target, after)
+        }
+      }
       return
     }
     const ids = next.members.filter(member => member.included).map(member => member.id)
@@ -70,17 +79,23 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     if (target) drop({ kind: 'member', provider: '', id, target: target.id, after: direction > 0 })
   }
   const moveAccount = (member: RouteMember, id: string, direction: number) => {
-    const target = member.accounts[member.accounts.indexOf(id) + direction]
-    if (target) editMember(member.id, next => reorderRoute(next.accounts, id, target, direction > 0))
+    const joined = effectiveMemberAccountIds(member, accounts, memberLiveOrder(member))
+    const target = joined[joined.indexOf(id) + direction]
+    if (target) {
+      editMember(member.id, next => {
+        const order = effectiveMemberAccountIds(next, accounts, memberLiveOrder(next))
+        reorderRoute(order, id, target, direction > 0)
+        next.accounts = order
+      })
+    }
   }
   const setMemberOrderMode = (member: RouteMember, mode: RouteAccountOrderMode) => {
     const liveOrder = sorting?.accountOrder?.[member.provider]
     editMember(member.id, next => {
-      next.accountOrderMode = mode
-      if (mode === 'manual' && liveOrder?.length) {
-        const rank = new Map(liveOrder.map((id, i) => [id, i]))
-        next.accounts = [...next.accounts].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER))
+      if (mode === 'manual') {
+        next.accounts = effectiveMemberAccountIds({ ...next, accountOrderMode: 'followGroup' }, accounts, liveOrder)
       }
+      next.accountOrderMode = mode
     })
   }
   const removeAll = async () => {
@@ -140,12 +155,18 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     })}
     onMove={direction => move(member.id, direction)} onAccounts={() => setAccountMember(member.id)} onMoveAccount={(id, direction) => moveAccount(member, id, direction)}
     onToggleAccount={id => editMember(member.id, next => {
-      /* 第 1 次勾选时不能从空数组起算 —— 空 = 自动使用全部可用账号，
-         直接 `[...[], id]` 会把「全部」悄悄收窄成「只有这一个」。
-         先按同口径铺满自动账号，再执行这次勾选/取消。 */
-      if (!next.accounts.length) {
-        next.accounts = accounts.filter(account => account.provider === member.provider
-          && account.enabled !== false && account.hasCredentials !== false).map(account => account.id)
+      /* 上游 3.7.4 引入显式 accountScope：all 范围勾选 = 维护 excludedAccounts（排除集合），
+         selected 范围勾选 = 维护 accounts（名单）。fork 侧「空 accounts = 自动」的语义
+         在 `memberAccountScope` 里已兼容（见 routing-group-form.tsx），两条路径合一。 */
+      if (memberAccountScope(next) === 'all') {
+        const excluded = next.excludedAccounts || []
+        if (excluded.includes(id)) {
+          next.excludedAccounts = excluded.filter(key => key !== id)
+        } else {
+          next.excludedAccounts = [...excluded, id]
+          next.accounts = next.accounts.filter(key => key !== id)
+        }
+        return
       }
       next.accounts = next.accounts.includes(id) ? next.accounts.filter(key => key !== id) : [...next.accounts, id]
     })}
@@ -193,7 +214,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     </div>
   </section>
   return <>
-    <RoutingCanvasLayout title={t('自定义路由组')} groups={members} note={t('只影响这个路由成员，不改变账号启用状态，也不影响其他模型。新增账号需要手动加入。')}>
+    <RoutingCanvasLayout title={t('自定义路由组')} groups={members} note={t('只影响这个路由成员，不改变账号启用状态，也不影响其他模型。可在「参与账号」中切换自动跟随或手动指定。')}>
       <div className='routing-config-card' data-route-source data-route-running={activity.running > 0 ? '' : undefined}>
         <div className='routing-config-card-scroll'>
           <header className='routing-config-head'><div><span className='routing-config-eyebrow'>{t('跨模型组合')}</span><h2>{group.name}</h2></div>
@@ -253,8 +274,8 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
       const targetId = groupTargetId(group.id)
       const providerCount = new Set(active.map(member => member.provider)).size
       const accountCount = active.reduce((sum, member) => {
-        const providerAccounts = accounts.filter(account => account.provider === member.provider && account.enabled !== false)
-        return sum + (member.accounts.length ? providerAccounts.filter(account => member.accounts.includes(account.id)).length : providerAccounts.length)
+        const joinedSet = new Set(effectiveMemberAccountIds(member, accounts, memberLiveOrder(member)))
+        return sum + accounts.filter(account => account.provider === member.provider && account.enabled !== false && joinedSet.has(account.id)).length
       }, 0)
       return <RoutingParallelTargetDialog
         target={{ id: targetId, kind: 'group', label: group.name, providerCount, accountCount }}
@@ -289,7 +310,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
       && !Object.values(editor.drafts).some(draft => draft.group.model.toLowerCase() === choice.model.toLowerCase()))} accounts={accounts} lastUsed={lastUsed} reserved={reserved} onSave={group => update(next => Object.assign(next, group))} onClose={() => setDialog(null)} /> : null}
     {dialog === 'add' ? <RoutingMemberDialog choices={(editor.data?.catalog || []).filter(choice => choice.model.toLowerCase() !== group.model.toLowerCase()
       && !Object.values(editor.drafts).some(draft => draft.group.model.toLowerCase() === choice.model.toLowerCase()))} members={group.members} accounts={accounts} lastUsed={lastUsed} onAdd={members => update(next => { next.members.push(...members) })} onClose={() => setDialog(null)} /> : null}
-    {selectedAccountMember ? <RoutingMemberAccounts member={selectedAccountMember} accounts={accounts} sorting={sorting} onSave={ids => editMember(selectedAccountMember.id, member => { member.accounts = ids })} onClose={() => setAccountMember(null)} /> : null}
+    {selectedAccountMember ? <RoutingMemberAccounts member={selectedAccountMember} accounts={accounts} sorting={sorting} onSave={({ accountScope, accounts: nextAccounts, excludedAccounts }) => editMember(selectedAccountMember.id, member => { member.accountScope = accountScope; member.accounts = nextAccounts; member.excludedAccounts = excludedAccounts })} onClose={() => setAccountMember(null)} /> : null}
     {dialog === 'example' ? <Dialog open onOpenChange={open => { if (!open) setDialog(null) }}><DialogContent>
       <DialogHeader><DialogTitle>{t('调用示例')}</DialogTitle></DialogHeader><DialogBody><p className='text-sm text-muted-foreground'>{t('保存路由后，在客户端填写此模型 ID。密钥使用你自己的网关 Key。')}</p><pre className='routing-group-code'>{snippet}</pre></DialogBody>
       <DialogFooter><Button variant='outline' onClick={() => setDialog(null)}>{t('关闭')}</Button><Button onClick={() => void copy(snippet)}>{t('复制')}</Button></DialogFooter>

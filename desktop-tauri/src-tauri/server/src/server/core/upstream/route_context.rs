@@ -16,6 +16,8 @@ pub(crate) struct RequestRouting {
     require_account: bool,
     pub strict_vision: bool,
     vision_model: Option<String>,
+    pub api_key_id: Option<String>,
+    pub api_key_name: Option<String>,
 }
 
 impl RequestRouting {
@@ -47,6 +49,7 @@ impl RequestRouting {
         Self { settings: profiles.settings_without_group(model, base), profile: profiles.effective(model).cloned(),
             scope: profiles.scope(model).to_string(), captured_at: now, group: None,
             account_id: None, allowed_accounts: None, require_account: false, strict_vision: false, vision_model: None,
+            api_key_id: None, api_key_name: None,
             group_projection: Default::default(), positions }
     }
 
@@ -70,6 +73,8 @@ impl RequestRouting {
             .filter(|ids| !ids.is_empty())
             .map(|ids| ids.into_iter().collect());
         routing.require_account = scope.is_some_and(|scope| scope.requires_account());
+        routing.api_key_id = scope.and_then(|scope| scope.key_id()).map(str::to_string);
+        routing.api_key_name = scope.and_then(|scope| scope.key_name()).map(str::to_string);
         if let Some(id) = &routing.account_id {
             routing.positions.retain(|account, _| account == id);
         }
@@ -223,8 +228,11 @@ impl RequestRouting {
             // 空 `accounts` 表示「自动使用该家全部可用账号」，直接报
             // `member.accounts.len()` 会报 0 —— 请求日志里看上去这个成员一个账号
             // 都没参与，而它其实正在被路由使用（2026-12-09 修）。
+            // 上游 3.7.4 新增 `accountScope`（All / Selected）；无论哪种 scope，
+            // 这里都报实际进入候选池的账号数（`group_projection` 已按 scope/excluded 过滤）。
             "members": self.group.as_ref().map(|group| group.members.iter().map(|member| json!({
                 "id": member.id, "provider": member.provider, "model": member.model, "included": member.included,
+                "accountScope": member.account_scope(),
                 "accountCount": self.group_projection.accounts.iter()
                     .filter(|account| account.get("routingMemberId").and_then(Value::as_str) == Some(member.id.as_str()))
                     .count(),
