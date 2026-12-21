@@ -275,6 +275,14 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
   // 列表里，两边对不上；§69 全部重建修完也压不掉这个数字，就是这个原因。
   const brokenList = data.mountHealth.filter(item => !item.valid && !item.external)
   const brokenMounts = brokenList.length
+  // ── 失效挂载里「中央真身丢了」的那部分（2026-12-21 补入口）──────
+  // `mount::repair` 开头就是 `if !central.is_dir() { continue; }` —— 中央真身
+  // 不存在的条目「一键修复」直接跳过、点了零变化（toast 还报「已重建 0 处」）。
+  // 这类挂载真正的出路是在「收纳」页重新收纳（`plan` 会产出 import +
+  // 原位转挂载）。所以它们单独数出来：有真能修的才露「一键修复」，有丢真身的
+  // 就露「去收纳 →」，否则用户在这张卡上没有任何能办掉它的入口。
+  const lostCentral = brokenList.filter(item => item.centralExists === false).length
+  const repairableMounts = brokenMounts - lostCentral
   // 另外两类先算好：外链只作「登记说明」展示，孤儿是待办。
   const externals = data.mountHealth.filter(item => item.external)
   const extras = data.hubExtra ?? []
@@ -553,6 +561,14 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
               ? t('来自 {n} 份原始副本 · {m} 个未收纳', { n: num(data.sourceCount), m: num(uncollected) })
               : t('来自 {n} 份原始副本', { n: num(data.sourceCount) })}</div>
             <div className='sk-stat-foot'>
+              {/* 有未收纳时给一个直接去「收纳」页的入口：副标题那句「{m} 个未收纳」
+                  是纯文本，之前整张卡只有「去浏览」，用户要办掉它只能靠页头那颗
+                  「去收纳中心」自己找（2026-12-21 报障「仪表盘页没有跳转收纳的接口」）。 */}
+              {uncollected > 0 ? (
+                <button type='button' className='sk-stat-link' onClick={() => onGo('sync')}>
+                  {t('去收纳')} <span aria-hidden='true'>→</span>
+                </button>
+              ) : null}
               <button type='button' className='sk-stat-link' onClick={() => onGo('library')}>
                 {t('去浏览')} <span aria-hidden='true'>→</span>
               </button>
@@ -608,14 +624,24 @@ function Dashboard({ onGo, onOpenSkill, onChanged, enterKey }: Props): React.Rea
             </div>
             {brokenMounts > 0 ? (
               <div className='sk-stat-foot'>
-                <button
-                  type='button'
-                  className='sk-stat-link'
-                  disabled={busy === 'repair'}
-                  onClick={() => void repairMounts()}
-                >
-                  {busy === 'repair' ? t('修复中…') : t('一键修复')}
-                </button>
+                {/* 只给「真能修」的那部分露「一键修复」：中央真身丢了的条目
+                    `mount::repair` 会直接跳过（见上方 `lostCentral`），修了也
+                    不会好；它们的入口是「去收纳」页重新收纳。 */}
+                {repairableMounts > 0 ? (
+                  <button
+                    type='button'
+                    className='sk-stat-link'
+                    disabled={busy === 'repair'}
+                    onClick={() => void repairMounts()}
+                  >
+                    {busy === 'repair' ? t('修复中…') : t('一键修复')}
+                  </button>
+                ) : null}
+                {lostCentral > 0 ? (
+                  <button type='button' className='sk-stat-link' onClick={() => onGo('sync')}>
+                    {t('去收纳')} <span aria-hidden='true'>→</span>
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>

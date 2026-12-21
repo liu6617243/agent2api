@@ -411,7 +411,9 @@ button.sk-dash-pill:focus-visible {
   font-variant-numeric: tabular-nums;
   color: var(--ok);
 }
-.sk-stat-foot { display: flex; justify-content: flex-end; margin-top: auto; }
+/* 脚注右侧可以放两个入口（「去收纳」+「去浏览」/「一键修复」+「去收纳」），
+   没有间距会粘在一起；放不下时换行而不是把卡片撑破。 */
+.sk-stat-foot { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: auto; }
 .sk-stat-link {
   border: 0;
   background: transparent;
