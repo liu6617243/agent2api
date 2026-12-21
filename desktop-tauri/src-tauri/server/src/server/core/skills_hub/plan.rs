@@ -611,6 +611,18 @@ struct Planned {
     scanned: Vec<Value>,
 }
 
+/// 一个技能是否需要走 A 段「收纳进中央」。
+///
+/// 判据是「台账没记录 **或** 中央真身不存在」，不是只看台账键：台账里可能
+/// 留着旧记录而真身已丢（被删 / 被别的中枢清掉），只按台账跳过的话渠道里
+/// 重新装回来的真实目录永远收不进中央（2026-12-21 报障「新增技能无法归纳
+/// 到中央」：wmpf-miniapp-workbench 台账有旧记录、中央目录没了、渠道里是
+/// 重装回来的真实目录 → A 段跳过、B 段只报「中央真身丢失」、`adopt()` 也
+/// 因中央没这个目录报错，三条路全走不通）。
+fn needs_import(recorded: bool, central_exists: bool) -> bool {
+    !recorded || !central_exists
+}
+
 /// 规划：**不改任何文件**（除了台账对账这一件幂等的自愈）。
 fn plan_actions(config: &Value) -> Planned {
     let mut found = survey(config);
@@ -619,6 +631,9 @@ fn plan_actions(config: &Value) -> Planned {
     }
     let manifest = &found.manifest;
     let targets = &found.targets;
+    // 中央真身目录只取一次：`store::skills_dir()` 每次都会读配置（走 kv 查询），
+    // 放进逐技能循环里等于为每个技能查一次数据库。
+    let central_root = store::skills_dir();
     let mut actions: Vec<Action> = Vec::new();
     let mut conflicts: Vec<Value> = Vec::new();
     let mut simulated: Vec<String> = Vec::new();
@@ -626,15 +641,25 @@ fn plan_actions(config: &Value) -> Planned {
     let mut taken: Vec<String> = Vec::new();
 
     // ── A 段：中央没有的 → 收纳 + 来源原位转挂载 ─────────────
+    //
+    // 「中央没有的」不能只看台账有没有键（2026-12-21 报障：新增技能无法归纳到
+    // 中央）。台账里留着旧记录、中央真身却已丢失（被删 / 被别的中枢清掉）时，
+    // 只看键会把它当成「已收纳」跳过 A 段；B 段又因为 `central.is_dir()` 为假
+    // 只产出 `error` 动作「中央真身丢失」，没有任何可执行路径。结果渠道里重新
+    // 装回来的真实目录永远收不进中央（`adopt()` 也因中央没这个目录直接报错）。
+    // 判据改成「台账没记录 **或** 中央真身不存在」：重新收纳走 import，中央
+    // 目录会被重建、台账记录按实算哈希覆盖，来源目录原位转挂载。
     for item in &found.dedupe.unique {
         let recorded = manifest
             .get("skills")
             .and_then(Value::as_object)
             .map(|map| map.contains_key(&item.name))
             .unwrap_or(false);
-        if recorded {
+        let central_exists = central_root.join(&item.name).is_dir();
+        if !needs_import(recorded, central_exists) {
             continue;
         }
+        let reimport = recorded;
         // 同名只能有一个进中央：L2 命中后归一相同的后来者在这里被判收纳冲突
         let can_import = !simulated.iter().any(|name| name == &item.name);
         if can_import {
@@ -647,7 +672,11 @@ fn plan_actions(config: &Value) -> Planned {
             dir: item.dir.clone(),
             mount_name: String::new(),
             replace_real: false,
-            note: source_label(&item.sources),
+            note: if reimport {
+                format!("中央真身丢失，从 {} 重新收纳", source_label(&item.sources))
+            } else {
+                source_label(&item.sources)
+            },
             sources: item.sources.clone(),
             entry: Some(item.to_json()),
         });
@@ -686,7 +715,10 @@ fn plan_actions(config: &Value) -> Planned {
         .dedupe
         .unique
         .iter()
-        .filter(|item| !recorded_names.iter().any(|name| name == &item.name))
+        .filter(|item| {
+            let recorded = recorded_names.iter().any(|name| name == &item.name);
+            needs_import(recorded, central_root.join(&item.name).is_dir())
+        })
         .map(|item| item.name.clone())
         .collect();
     let mut all_names = recorded_names.clone();
@@ -695,7 +727,7 @@ fn plan_actions(config: &Value) -> Planned {
     all_names.dedup();
 
     for name in &all_names {
-        let central = store::skills_dir().join(name);
+        let central = central_root.join(name);
         let is_new = new_names.iter().any(|item| item == name);
         if !is_new && !central.is_dir() {
             actions.push(Action {
@@ -2302,6 +2334,20 @@ mod sig_tests {
         );
         let _ = fs::remove_dir_all(&root_a);
         let _ = fs::remove_dir_all(&root_b);
+    }
+
+    /// 台账有旧记录、中央真身丢了、渠道里是重装回来的真实目录 → 必须重新走
+    /// A 段收纳（2026-12-21 报障「新增技能无法归纳到中央」）。
+    #[test]
+    fn needs_import_covers_lost_central() {
+        // 台账没记录 → 新技能，收纳
+        assert!(needs_import(false, false));
+        // 台账没记录但中央有同名目录 → 仍要收纳（走 import 补台账 / 合并）
+        assert!(needs_import(false, true));
+        // 台账有记录且中央真身在 → 已收纳，跳过
+        assert!(!needs_import(true, true));
+        // 台账有记录但中央真身丢了 → 重新收纳（本次修的分支）
+        assert!(needs_import(true, false));
     }
 
     /// 目录名不变但内容被改写 → 指纹必须变（靠目录 mtime 传递）。
