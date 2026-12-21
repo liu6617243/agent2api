@@ -857,6 +857,39 @@ fn write_ports(state: &mut Value, targets: &[NodeTarget]) {
     state_insert(state, "ports", Value::Object(port_map));
 }
 
+/// 杀旧内核并**等它真正退出、控制端口与测试口释放**后再返回（重建 / 重启前调用）。
+///
+/// 与 [`kill_child`] 的区别：`kill_child` 只 `start_kill()` 后把 `wait()` 丢到
+/// 后台就返回，调用方立刻往下走 —— 若紧接着 spawn 新内核，旧进程可能还攥着
+/// 控制端口 / 测试口没放，新进程 bind 失败（Windows `Only one usage of each
+/// socket address`）。2026-12-21 冷启动第 ⑤ 步二次重建整轮失败即因此：
+/// 两次重启间隔太近，第二个 mihomo 撞上第一个尚未释放的端口，10s 后判
+/// 「控制器未就绪」，自动拉起整体报错。
+///
+/// 这里同步等到：① 本进程持有的旧子进程退出（最多 3s）；② 控制端口与测试口
+/// 探测为空闲（最多 5s）。两段都带超时兜底，异常情况下最多多等 8s，不会无限
+/// 卡住；超时后仍继续 spawn，由后续控制器等待给最终判定。
+async fn wait_child_gone(controller_port: u16, test_port: u16) {
+    // ① 杀掉持有的子进程并等它退出
+    //
+    // 注意：先把 take() 结果绑定到局部变量，让 lock_child() 返回的 MutexGuard
+    // 在**语句结束**就 drop —— 若写成 `if let Some(x) = lock_child().take()`，
+    // 临时 guard 会存活到整个 if 块末尾，跨过下面的 `.await`，导致 future 非
+    // Send（spawn_task 要求 Send）。
+    let taken = lock_child().take();
+    if let Some(mut child) = taken {
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_millis(3_000), child.wait()).await;
+    }
+    // ② 等端口真正释放（进程退出与端口回收之间 Windows 有延迟）
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(5_000);
+    while !(port_free(controller_port) && port_free(test_port))
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// 杀旧 + 写配置 + spawn + 等控制器就绪。
 async fn restart_with_config(
     providers: &[ProviderInput],
@@ -872,8 +905,10 @@ async fn restart_with_config(
     std::fs::write(dir.join("config.yaml"), &config)
         .map_err(|error| format!("写入内核配置失败: {error}"))?;
 
-    // 杀旧进程（重启语义；首次启动时是 no-op）
-    kill_child();
+    // 杀旧进程（重启语义；首次启动时是 no-op）—— **等它真正退出、端口释放**
+    // 再往下 spawn，避免紧接着的新进程与旧进程抢控制端口 / 测试口
+    // （2026-12-21 冷启动二次重建 bind 失败即因此，详见 wait_child_gone）
+    wait_child_gone(controller_port, test_port).await;
 
     let binary = crate::server::core::sub_kernel::layout::binary_path()
         .ok_or_else(|| "代理内核未安装（先在「订阅管理」下载内核）".to_string())?;
