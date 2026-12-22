@@ -28,6 +28,8 @@ pub mod codes {
     pub const EXTRA38: &str = "TCACA_code_038_OhvqZtiPKr";
     pub const PRO_TRIAL_MON: &str = "TCACA_code_039_KRcQj7wUat";
     pub const PRO_TRIAL_YEAR: &str = "TCACA_code_040_mi9rCYg46x";
+    /// 国际版每日签到奖励包（2026-12-19 上游 5.12.5 适配新增）
+    pub const CHECKIN_BONUS_INTL: &str = "TCACA_code_053_E7ena9i4Ov";
 }
 
 /// 商品码 → 展示名。**只在上游没给 `PackageName` 时兜底**（名单见
@@ -57,6 +59,7 @@ pub fn label_of(code: &str) -> Option<&'static str> {
         EXTRA38 => "积分加油包（38）",
         PRO_TRIAL_MON => "专业版试用（月）",
         PRO_TRIAL_YEAR => "专业版试用（年）",
+        CHECKIN_BONUS_INTL => "国际版签到积分",
         _ => return None,
     })
 }
@@ -93,7 +96,7 @@ pub fn plan_priority(code: Option<&str>) -> i32 {
     if [EXTRA, EXTRA_INTL, EXTRA38].contains(&code) {
         return 3;
     }
-    if [ACTIVITY, BONUS29, BONUS30, GIFT].contains(&code) {
+    if [ACTIVITY, BONUS29, BONUS30, GIFT, CHECKIN_BONUS_INTL].contains(&code) {
         return 4;
     }
     if code == FREE {
@@ -121,5 +124,29 @@ pub fn is_bonus(code: Option<&str>) -> bool {
     let Some(code) = code else {
         return false;
     };
-    [ACTIVITY, BONUS28, BONUS29, BONUS30, BONUS_INTL].contains(&code)
+    [
+        ACTIVITY,
+        BONUS28,
+        BONUS29,
+        BONUS30,
+        BONUS_INTL,
+        CHECKIN_BONUS_INTL,
+    ]
+    .contains(&code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkin_bonus_intl_package_is_classified_as_bonus() {
+        let code = codes::CHECKIN_BONUS_INTL;
+        assert_eq!(code, "TCACA_code_053_E7ena9i4Ov");
+        assert_eq!(label_of(code), Some("国际版签到积分"));
+        assert!(!is_daily_credit(code));
+        assert!(!is_plan_base(Some(code)));
+        assert!(is_bonus(Some(code)));
+        assert_eq!(plan_priority(Some(code)), 4);
+    }
 }

@@ -38,7 +38,7 @@ use super::super::Region;
 const CHECKIN_STATUS_PATH: &str = "/v2/billing/meter/checkin-activity-status";
 /// 国内版每日签到领取端点。
 const DAILY_CHECKIN_PATH: &str = "/v2/billing/meter/daily-checkin";
-/// 国际版的活跃探测端点：**不带 `/v2`**（官方客户端就是这么调的）。
+/// 国际版的旧活跃探测端点（不带 `/v2`）：5.12.5 起优先 `/v2`，404 才回退到它。
 const ACTIVITY_STATUS_PATH: &str = "/billing/meter/checkin-activity-status";
 /// 运营 banner（需要客户端白名单头，否则被拦截）。
 const ACTIVITY_BANNER_PATH: &str = "/v2/activity/workbuddy/banner";
@@ -58,9 +58,10 @@ pub(crate) async fn checkin_status(
     proxy: Option<&agent2api_provider_protocol::WireProxy>,
 ) -> Result<Value, GatewayError> {
     if region == Region::Intl {
-        let result = call::call(
+        // 5.12.5 起国际版活跃探测优先 `/v2`，404 才回退旧路径（不带 `/v2`）。
+        let mut result = call::call(
             "POST",
-            ACTIVITY_STATUS_PATH,
+            CHECKIN_STATUS_PATH,
             None,
             session,
             proxy,
@@ -70,8 +71,23 @@ pub(crate) async fn checkin_status(
                 ..Default::default()
             },
         )
-        .await?;
-        return Ok(normalize_activity_status(&result));
+        .await;
+        if matches!(&result, Err(error) if error.status_code == 404) {
+            result = call::call(
+                "POST",
+                ACTIVITY_STATUS_PATH,
+                None,
+                session,
+                proxy,
+                None,
+                Options {
+                    expect_code_ok: false,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
+        return Ok(normalize_activity_status(&result?));
     }
     let result = call::call(
         "POST",

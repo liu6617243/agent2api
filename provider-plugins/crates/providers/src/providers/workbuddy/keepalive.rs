@@ -33,6 +33,12 @@ use crate::workbuddy_shared::endpoints::RESPONSE_CODE_OK;
 
 use super::{chat_completions_url, chat_headers, session_of_record, Region};
 
+/// 国际版活跃探测端点：2026-12-19 上游 5.12.5 起优先 `/v2`，404 回退旧路径。
+const INTL_STATUS_PATH: &str = "/v2/billing/meter/checkin-activity-status";
+const INTL_LEGACY_STATUS_PATH: &str = "/billing/meter/checkin-activity-status";
+/// 国际版每日活跃奖励领取端点（带 `/v2`）。
+const INTL_CLAIM_PATH: &str = "/v2/billing/meter/daily-checkin";
+
 /// 国际版每日活跃任务默认使用的免费模型，按可用性优先级尝试。
 ///
 /// 这些模型在参考客户端中实测为 x0.00，不会消耗账号积分；它是**缺省值**
@@ -158,29 +164,42 @@ pub async fn run(
         }));
     }
 
-    // ── ① 活动探测 ──
-    let status = billing_call(&session, "POST", "/billing/meter/checkin-activity-status", None, false)
-        .await;
-    let (status_available, active, today_checked_in, status_value) = match status {
+    // ── ① 活动探测（`/v2` 优先，404 回退旧路径）──
+    let mut status_call = billing_call(&session, "POST", INTL_STATUS_PATH, None, false).await;
+    if matches!(&status_call, Ok(call) if call.status == 404) {
+        status_call = billing_call(&session, "POST", INTL_LEGACY_STATUS_PATH, None, false).await;
+    }
+    let (status_available, active, today_checked_in, inactive_known, status_value) = match status_call {
         Ok(call) => {
-            let status_available = call.code == Some(RESPONSE_CODE_OK);
-            let active = call
-                .data
-                .get("active")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let today_checked_in = call
-                .data
-                .get("today_checked_in")
-                .or_else(|| call.data.get("todayCheckedIn"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let ok_status = (200..300).contains(&call.status);
+            let unavailable = ok_status && matches!(call.code, Some(1003 | 12302));
+            let status_available =
+                ok_status && call.code == Some(RESPONSE_CODE_OK) && call.data.is_object();
+            let active = if unavailable {
+                false
+            } else {
+                status_available
+                    && call
+                        .data
+                        .get("active")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+            };
+            let today_checked_in = status_available
+                && call
+                    .data
+                    .get("today_checked_in")
+                    .or_else(|| call.data.get("todayCheckedIn"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+            let inactive_known = unavailable || (status_available && !active);
             if !status_available {
                 logging::verbose(
                     "[Checkin]",
                     &format!(
-                        "WorkBuddy 国际版活跃探测未开启（code={}）",
-                        call.code.unwrap_or(-1)
+                        "WorkBuddy 国际版活跃探测未开启（code={}，HTTP {}）",
+                        call.code.unwrap_or(-1),
+                        call.status
                     ),
                 );
             }
@@ -188,6 +207,7 @@ pub async fn run(
                 status_available,
                 active,
                 today_checked_in,
+                inactive_known,
                 normalize_activity_status(&call),
             )
         }
@@ -198,6 +218,7 @@ pub async fn run(
                 &format!("WorkBuddy 国际版活跃探测失败: {}", error.message),
             );
             (
+                false,
                 false,
                 false,
                 false,
@@ -224,8 +245,17 @@ pub async fn run(
             "msg": "今日已领取",
             "alreadyCompleted": true,
         })
-    } else if active {
-        match billing_call(&session, "POST", "/v2/billing/meter/daily-checkin", None, false).await {
+    } else if inactive_known {
+        json!({ "success": false, "code": 0, "msg": "活动未开启" })
+    } else if !status_available {
+        // 探测没答上 ≠ 活动没开：状态未知时不盲领，避免把「没查清」当成「没领到」
+        json!({
+            "success": false,
+            "code": Value::Null,
+            "msg": "国际活动状态未知，未领取；请查看探测结果",
+        })
+    } else {
+        match billing_call(&session, "POST", INTL_CLAIM_PATH, None, false).await {
             Ok(call) => normalize_daily_claim(&call),
             Err(error) if error.status_code == 401 => return Err(error),
             Err(error) => {
@@ -236,8 +266,6 @@ pub async fn run(
                 json!({ "success": false, "code": -1, "msg": error.message })
             }
         }
-    } else {
-        json!({ "success": false, "code": 0, "msg": "活动未开启" })
     };
     let claim_succeeded = claim
         .get("success")
@@ -272,7 +300,7 @@ pub async fn run(
     // 领取没有明确的成功/已领读数时，msg 给出这一轮**实际发生**的事。
     // 能走到这里的分支必然 !active：只写「已完成活跃上报」会让人以为积分
     // 该加没加 —— 两个事实都要交代。
-    if mode == Mode::Full && !claim_succeeded && !today_checked_in && !active {
+    if mode == Mode::Full && !claim_succeeded && !today_checked_in && inactive_known {
         let report_ok = report.get("succeeded").and_then(Value::as_bool) == Some(true);
         let poke = poke_succeeded.as_bool().unwrap_or(false);
         claim["msg"] = Value::String(if report_ok && (poke || web_ok) {
@@ -304,6 +332,8 @@ pub async fn run(
 
 /// 一位账号的记录 → 计费调用（`{code, msg, data}`）。
 struct BillingResult {
+    /// HTTP 状态码（非 2xx 且 `expect_code_ok=false` 时也如实带回）
+    status: u16,
     code: Option<i64>,
     msg: Option<String>,
     data: Value,
@@ -369,7 +399,22 @@ async fn billing_call(
             "登录态已过期或被拒绝，无法调用计费接口",
         ));
     }
+    let data = payload
+        .as_ref()
+        .and_then(|value| value.get("data"))
+        .cloned()
+        .unwrap_or(Value::Null);
     if !response.ok {
+        // `expect_code_ok=false` 的调用方（状态探测 / 领奖）要看到原始状态码与业务码：
+        // 探测按 404 回退旧路径，领奖按 400/409 + code 1001 识别「今日已领」。
+        if !expect_code_ok {
+            return Ok(BillingResult {
+                status: response.status,
+                code,
+                msg,
+                data,
+            });
+        }
         let detail = payload
             .as_ref()
             .and_then(|value| {
@@ -401,12 +446,12 @@ async fn billing_call(
             ));
         }
     }
-    let data = payload
-        .as_ref()
-        .and_then(|value| value.get("data"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    Ok(BillingResult { code, msg, data })
+    Ok(BillingResult {
+        status: response.status,
+        code,
+        msg,
+        data,
+    })
 }
 
 /// 活跃探测响应归一化为网关能直接消费的形态。
@@ -416,39 +461,164 @@ async fn billing_call(
 /// 没答上」—— 前者是正常状态，后者要留给排查。原始 data 原样带出（`raw`）。
 fn normalize_activity_status(call: &BillingResult) -> Value {
     let data = &call.data;
-    json!({
-        "active": data.get("active").and_then(Value::as_bool).unwrap_or(false),
-        "todayCheckedIn": data
+    let ok_status = (200..300).contains(&call.status);
+    let unavailable = ok_status && matches!(call.code, Some(1003 | 12302));
+    let available = ok_status && call.code == Some(RESPONSE_CODE_OK) && data.is_object();
+    let active = if unavailable {
+        false
+    } else {
+        available
+            && data
+                .get("active")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+    };
+    let today_checked_in = available
+        && data
             .get("today_checked_in")
             .or_else(|| data.get("todayCheckedIn"))
             .and_then(Value::as_bool)
-            .unwrap_or(false),
-        "dailyCredit": data
-            .get("daily_credit")
+            .unwrap_or(false);
+    let daily_credit = if available {
+        data.get("daily_credit")
             .or_else(|| data.get("dailyCredit"))
             .cloned()
-            .unwrap_or(Value::Null),
-        "statusAvailable": call.code == Some(RESPONSE_CODE_OK) && !data.is_null(),
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    json!({
+        "active": active,
+        "todayCheckedIn": today_checked_in,
+        "dailyCredit": daily_credit,
+        "statusAvailable": available,
         "code": call.code,
+        "status": call.status,
         "msg": call.msg,
         "raw": data,
     })
 }
 
+/// 上游文案判「今天已领过」：必须明确命中「已签到 / 已领取」且不含否定词。
+fn duplicate_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    !["失败", "未能", "可能", "未签到", "failed", "unable"]
+        .iter()
+        .any(|part| lower.contains(part))
+        && [
+            "已领取",
+            "已签到",
+            "already claimed",
+            "already checked in",
+            "already checked-in",
+        ]
+        .iter()
+        .any(|part| lower.contains(part))
+}
+
+/// 5.12.5 起国际版重复签到回业务码 1001（可能配 HTTP 200/400/409）。
+fn is_already_checked_in(status: u16, code: Option<i64>, message: &str) -> bool {
+    matches!(status, 200 | 400 | 409) && (code == Some(1001) || duplicate_message(message))
+}
+
+fn number_of(value: &Value) -> Option<f64> {
+    value
+        .as_f64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<f64>().ok()))
+        .filter(|number| number.is_finite())
+}
+
+fn integer_of(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|number| i64::try_from(number).ok()))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|number| number.is_finite() && number.fract() == 0.0)
+                .map(|number| number as i64)
+        })
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))
+}
+
+fn pick_number(data: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|key| data.get(*key).and_then(number_of))
+}
+
+fn pick_integer(data: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter().find_map(|key| data.get(*key).and_then(integer_of))
+}
+
+/// 5.12.5 领奖返回 `daily_credit` + `bonus_credit`；优先用正数直给金额，否则求和。
+fn claimed_credit(data: &Value) -> Option<f64> {
+    let direct = pick_number(data, &["credit", "points"]).filter(|amount| *amount >= 0.0);
+    if direct.is_some_and(|amount| amount > 0.0) {
+        return direct;
+    }
+    let daily = pick_number(data, &["daily_credit", "dailyCredit"]).filter(|amount| *amount >= 0.0);
+    let bonus = pick_number(data, &["bonus_credit", "bonusCredit"]).filter(|amount| *amount >= 0.0);
+    if daily.is_some() || bonus.is_some() {
+        return Some(daily.unwrap_or(0.0) + bonus.unwrap_or(0.0));
+    }
+    direct
+}
+
+fn claimed_days(data: &Value) -> Option<i64> {
+    pick_integer(
+        data,
+        &[
+            "continuous_days",
+            "continuousDays",
+            "cumulative_days",
+            "cumulativeDays",
+            "streak_days",
+            "streakDays",
+        ],
+    )
+}
+
 /// 领取结果归一化为统一 claim 形状（成功带 `data` / `raw`，失败带 `code` / `msg`）。
 fn normalize_daily_claim(call: &BillingResult) -> Value {
-    if call.code == Some(RESPONSE_CODE_OK) && !call.data.is_null() {
+    let message = call.msg.clone().unwrap_or_default();
+    let already = is_already_checked_in(call.status, call.code, &message);
+    let ok_status = (200..300).contains(&call.status);
+    let success =
+        ok_status && call.code == Some(RESPONSE_CODE_OK) && call.data.is_object() && !already;
+    if success {
+        let amount = claimed_credit(&call.data);
+        let daily = pick_number(&call.data, &["daily_credit", "dailyCredit"])
+            .filter(|value| *value >= 0.0);
+        let bonus = pick_number(&call.data, &["bonus_credit", "bonusCredit"])
+            .filter(|value| *value >= 0.0);
+        let points = pick_number(&call.data, &["points"]).filter(|value| *value >= 0.0);
+        let data = json!({
+            "credit": amount,
+            "points": points,
+            "dailyCredit": daily,
+            "bonusCredit": bonus,
+            "continuousDays": claimed_days(&call.data),
+        });
         return json!({
             "success": true,
             "code": 0,
-            "data": call.data,
+            "credit": amount,
+            "data": data,
             "raw": call.data,
+            "msg": "国际活跃奖励已领取",
+        });
+    }
+    if already {
+        return json!({
+            "success": false,
+            "code": call.code.unwrap_or(-1),
+            "msg": if message.is_empty() { "今日已领取".to_string() } else { message },
+            "alreadyCompleted": true,
         });
     }
     json!({
         "success": false,
         "code": call.code.unwrap_or(-1),
-        "msg": call.msg.clone().unwrap_or_else(|| "签到失败".to_string()),
+        "msg": if message.is_empty() { "签到失败".to_string() } else { message },
     })
 }
 
@@ -753,4 +923,84 @@ async fn drain_response(response: reqwest::Response, max_bytes: usize) -> Result
 #[allow(dead_code)]
 pub fn supports_checkin(account: &Value) -> bool {
     account.get("provider").and_then(Value::as_str) == Some(Region::Intl.provider_id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn billing(status: u16, code: Option<i64>, msg: Option<&str>, data: Value) -> BillingResult {
+        BillingResult {
+            status,
+            code,
+            msg: msg.map(str::to_string),
+            data,
+        }
+    }
+
+    #[test]
+    fn duplicate_checkin_code_1001_and_safe_messages_are_already_completed() {
+        assert!(is_already_checked_in(200, Some(1001), "claimed"));
+        assert!(is_already_checked_in(400, Some(1001), ""));
+        assert!(is_already_checked_in(400, Some(10001), "今天已签到，请明天再来"));
+        assert!(is_already_checked_in(200, Some(14001), "Already checked in today"));
+        assert!(!is_already_checked_in(400, Some(10001), "已签到失败"));
+        assert!(!is_already_checked_in(400, Some(10001), "未签到，已签到人数为 0"));
+        assert!(!is_already_checked_in(500, Some(1001), "server error"));
+    }
+
+    #[test]
+    fn claimed_credit_supports_direct_and_daily_bonus_fallback() {
+        assert_eq!(claimed_credit(&json!({ "credit": 25 })), Some(25.0));
+        assert_eq!(claimed_credit(&json!({ "points": 30 })), Some(30.0));
+        assert_eq!(
+            claimed_credit(&json!({ "daily_credit": 25, "bonus_credit": 50 })),
+            Some(75.0)
+        );
+        assert_eq!(
+            claimed_credit(&json!({ "credit": 0, "dailyCredit": 25, "bonusCredit": 0 })),
+            Some(25.0)
+        );
+        assert_eq!(claimed_credit(&json!({ "credit": 0 })), Some(0.0));
+        assert_eq!(claimed_credit(&json!({})), None);
+    }
+
+    #[test]
+    fn claimed_days_reads_continuous_and_cumulative_fields() {
+        assert_eq!(claimed_days(&json!({ "continuous_days": 5 })), Some(5));
+        assert_eq!(claimed_days(&json!({ "cumulative_days": 3 })), Some(3));
+        assert_eq!(claimed_days(&json!({ "streak_days": 7 })), Some(7));
+        assert_eq!(claimed_days(&json!({})), None);
+    }
+
+    #[test]
+    fn normalize_daily_claim_marks_code_1001_as_already_and_sums_credit() {
+        let duplicate = normalize_daily_claim(&billing(
+            400,
+            Some(1001),
+            Some("already claimed"),
+            Value::Null,
+        ));
+        assert_eq!(duplicate["alreadyCompleted"], true);
+        assert_eq!(duplicate["success"], false);
+
+        let claimed = normalize_daily_claim(&billing(
+            200,
+            Some(0),
+            Some("ok"),
+            json!({ "daily_credit": 25, "bonus_credit": 50, "continuous_days": 4 }),
+        ));
+        assert_eq!(claimed["success"], true);
+        assert_eq!(claimed["credit"], json!(75.0));
+        assert_eq!(claimed["data"]["continuousDays"], 4);
+    }
+
+    #[test]
+    fn activity_status_marks_1003_and_12302_as_unavailable() {
+        let value =
+            normalize_activity_status(&billing(200, Some(1003), Some("offline"), Value::Null));
+        assert_eq!(value["active"], false);
+        assert_eq!(value["statusAvailable"], false);
+        assert_eq!(value["status"], 200);
+    }
 }

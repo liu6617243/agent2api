@@ -35,6 +35,7 @@ const FREE: &[&str] = &[
     codes::BONUS_INTL,
     codes::BONUS29,
     codes::BONUS30,
+    codes::CHECKIN_BONUS_INTL,
 ];
 
 pub(super) struct Resources {
