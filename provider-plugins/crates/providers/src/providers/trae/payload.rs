@@ -24,6 +24,12 @@
 //! * 客户端自己传的 `tools` 上游**不采纳**（顶层与 `user_message_context`
 //!   两个位置都试过，模型照旧用自己的内置工具集），所以带 tools 的请求
 //!   剔除声明并留痕，不装作支持（报 400 会让 agentic 客户端全灭）。
+//!   模型仍会在**正文里按 DSML 方言**写出工具调用（标记见 `dsml.rs` 的
+//!   `CALLS_OPEN`），
+//!   由 `stream.rs` / `dsml.rs` 拆回 OpenAI `tool_calls`；客户端执行后回传的
+//!   `assistant.tool_calls` 与 `role:"tool"` 消息在下面历史转换里要保住 ——
+//!   否则下一轮模型看不到自己调过什么（`tool_calls` 用上游 protojson 的
+//!   `function_call` 形，实测 2026-12-22）。
 //!
 //! ── 为什么 `conversation_id` 稳定、`session_id` 每轮换 ──────────
 //! 与官方客户端同形：`conversation_id` 是「一次对话」，`session_id` 是
@@ -153,15 +159,74 @@ fn derive_model_name(config_name: &str) -> String {
 }
 
 /// 一条上游历史消息（`raw_messages` 的元素）。
-fn raw_message(role: &str, content: Vec<Value>, tool_call_id: Option<&str>) -> Value {
+///
+/// `tool_calls` 只在 assistant 消息上非空（见 [`upstream_tool_calls`]）；
+/// 其它消息沿用 `[]`（与抓包里官方客户端的形状一致）。
+fn raw_message(
+    role: &str,
+    content: Vec<Value>,
+    tool_call_id: Option<&str>,
+    tool_calls: Vec<Value>,
+) -> Value {
     json!({
         "role": role,
         "content": content,
         "name": Value::Null,
         "tool_call_id": tool_call_id.map(|id| json!(id)).unwrap_or(Value::Null),
-        "tool_calls": [],
+        "tool_calls": tool_calls,
         "extra_info": Value::Null,
     })
+}
+
+/// OpenAI `assistant.tool_calls` → 上游 `LLMRawMessage.tool_calls` 的 protojson 形态。
+///
+/// ── 为什么是 `function_call` 而不是 OpenAI 的 `function` ─────────
+/// 上游是 protobuf（`idecopilot.LLMRawMessage` 字段 5 `ToolCalls`），元素
+/// `ToolCall` 的字段 4 是 `FunctionCall{name, arguments}`。2026-12-22 实测：
+/// 原样传 OpenAI 的 `"function":{...}` 会被当未知字段忽略 → 上游报
+/// `3003 ... required field Name is not set`；换成
+/// `{"id": …, "function_call":{"name": …, "arguments": "<JSON 串>"}}`
+/// 后 200，且模型正确引用了工具结果（探针 p17 变体 E）。
+/// `arguments` 必须是字符串：OpenAI 本来就是字符串，非字符串时兜底序列化。
+fn upstream_tool_calls(value: Option<&Value>) -> Vec<Value> {
+    let Some(Value::Array(calls)) = value else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for call in calls {
+        let function = call.get("function");
+        let Some(name) = function
+            .and_then(|function| function.get("name"))
+            .or_else(|| call.get("name"))
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let arguments = function
+            .and_then(|function| function.get("arguments"))
+            .or_else(|| call.get("arguments"))
+            .cloned()
+            .unwrap_or_else(|| json!("{}"));
+        let arguments = match arguments {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        let mut entry = serde_json::Map::new();
+        if let Some(id) = call
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            entry.insert("id".to_string(), json!(id));
+        }
+        entry.insert(
+            "function_call".to_string(),
+            json!({"name": name, "arguments": arguments}),
+        );
+        out.push(Value::Object(entry));
+    }
+    out
 }
 
 /// 一个文本内容块（上游 raw 消息里的形状）。
@@ -298,8 +363,16 @@ pub fn prepare_body(
             .get("role")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        let upstream = upstream_role(role);
         let blocks = content_blocks(message.get("content"));
-        if blocks.is_empty() {
+        let tool_calls = if upstream == "assistant" {
+            upstream_tool_calls(message.get("tool_calls"))
+        } else {
+            Vec::new()
+        };
+        // assistant 的 tool_calls 消息常把 `content` 置空（OpenAI 流式收尾即如此）：
+        // 不能因为 blocks 为空就把整条消息丢掉，否则下一轮模型看不到自己调过什么。
+        if blocks.is_empty() && tool_calls.is_empty() {
             continue;
         }
         let joined = blocks
@@ -310,7 +383,6 @@ pub fn prepare_body(
         if !joined.is_empty() {
             last_text = joined.clone();
         }
-        let upstream = upstream_role(role);
         if upstream == "user" && !joined.is_empty() {
             last_user_text = joined.clone();
         }
@@ -318,7 +390,7 @@ pub fn prepare_body(
             .get("tool_call_id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty());
-        raw_messages.push(raw_message(upstream, blocks, tool_call_id));
+        raw_messages.push(raw_message(upstream, blocks, tool_call_id, tool_calls));
     }
     if raw_messages.is_empty() {
         return Err(GatewayError::with_status(
@@ -645,5 +717,50 @@ mod agent_task_tests {
         );
         assert_eq!(derive_model_name("X__max"), "X__max");
         assert_eq!(derive_model_name("  "), "");
+    }
+
+    /// 多轮工具循环：assistant 的 tool_calls（content 为 null）与 `role:"tool"`
+    /// 结果必须保住，且 tool_calls 用上游 protojson 认的 `function_call` 形态
+    /// （实测 2026-12-22，p17 变体 E）。
+    #[test]
+    fn assistant_tool_calls_and_tool_result_stay_in_history() {
+        let source = json!({"messages": [
+            {"role": "system", "content": "You are a CLI assistant."},
+            {"role": "user", "content": "列出目录"},
+            {"role": "assistant", "content": null, "tool_calls": [{
+                "id": "call_dsml_1",
+                "type": "function",
+                "function": {"name": "Bash", "arguments": "{\"command\":\"ls -la\"}"}
+            }]},
+            {"role": "tool", "tool_call_id": "call_dsml_1", "content": "total 4\n修改清单.md"},
+        ]});
+        let body = prepare(&source, "session-tools", "42");
+        let messages = history_of(&body);
+        let raw = messages["raw_messages"]
+            .as_array()
+            .expect("raw_messages 应为数组");
+        // 4 条都要在：assistant 的空 content 消息不能因为 blocks 为空被丢掉。
+        assert_eq!(raw.len(), 4, "{raw:?}");
+        let assistant = &raw[2];
+        assert_eq!(assistant["role"], json!("assistant"));
+        let calls = assistant["tool_calls"]
+            .as_array()
+            .expect("assistant 应带 tool_calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["id"], json!("call_dsml_1"));
+        // 上游 protojson 的键是 `function_call`（`function` 会被当未知字段忽略 → 3003）。
+        assert!(calls[0].get("function").is_none());
+        assert_eq!(calls[0]["function_call"]["name"], json!("Bash"));
+        let arguments = calls[0]["function_call"]["arguments"]
+            .as_str()
+            .expect("arguments 应为字符串");
+        let parsed: Value = serde_json::from_str(arguments).expect("arguments 应是 JSON 串");
+        assert_eq!(parsed["command"], json!("ls -la"));
+        let tool = &raw[3];
+        assert_eq!(tool["role"], json!("tool"));
+        assert_eq!(tool["tool_call_id"], json!("call_dsml_1"));
+        assert_eq!(tool["content"][0]["text"], json!("total 4\n修改清单.md"));
+        // tool 消息不算 user：最后一轮 user 仍是原始问题。
+        assert_eq!(messages["raw_user_input"], json!("列出目录"));
     }
 }

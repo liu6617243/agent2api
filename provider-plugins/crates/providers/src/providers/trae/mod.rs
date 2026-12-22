@@ -64,6 +64,7 @@ pub(crate) mod catalog;
 pub(crate) mod checkin;
 pub(crate) mod credentials;
 pub(crate) mod device;
+pub(crate) mod dsml;
 pub(crate) mod errors;
 pub(crate) mod forward;
 pub(crate) mod headers;

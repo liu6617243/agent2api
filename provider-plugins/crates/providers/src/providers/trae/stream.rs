@@ -28,6 +28,7 @@
 
 use serde_json::{json, Value};
 
+use super::dsml::{DsmlCall, DsmlSplitter, Piece};
 use super::errors::{error_event_fields, stream_error_kind, ErrorKind};
 
 /// 一条已解析的上游事件。`metadata` / `timing_cost` / `extra_info` / 未知名
@@ -340,6 +341,10 @@ pub struct SoloStream {
     tool_calls_seen: bool,
     /// 正在累积的上游工具调用（攒到结束才发，见 [`SoloStream::flush_tool`]）。
     pending_tool: Option<ToolSlot>,
+    /// 正文里的 DSML 工具调用文本（`<｜｜DSML｜｜ calls>`）的跨帧拆分器。
+    /// 见 `dsml.rs`：新通道的模型会把工具调用写进 `thought` 正文，这里拆出来
+    /// 转成 OpenAI `delta.tool_calls`。
+    dsml: DsmlSplitter,
     /// 已分配出去的工具调用序号。
     tool_index: usize,
     saw_done: bool,
@@ -359,6 +364,7 @@ impl SoloStream {
             saw_output: false,
             tool_calls_seen: false,
             pending_tool: None,
+            dsml: DsmlSplitter::new(),
             tool_index: 0,
             saw_done: false,
             completed: false,
@@ -409,22 +415,75 @@ impl SoloStream {
             }
             // 新通道的正文 / 思考增量。**不去重**：上游给的就是增量片段，
             // 连续两帧内容相同是正常的（"Alice" 之后再来一个 "Alice"）。
+            //
+            // 正文里可能夹着 DSML 工具调用块（`dsml.rs`）：块内文本要从
+            // `delta.content` 里拿掉、转成 OpenAI `delta.tool_calls`，其余正文
+            // 照旧原样出。块没闭合时正文片段会留在拆分器缓冲里等下一帧。
             SoloEvent::Thought { text, reasoning } => {
                 if self.had_error {
                     return Vec::new();
                 }
-                let mut delta = serde_json::Map::new();
-                if !text.is_empty() {
-                    delta.insert("content".to_string(), json!(text));
+                let reasoning_delta = if reasoning.is_empty() {
+                    String::new()
+                } else {
+                    self.reasoning_delta(reasoning)
+                };
+                if text.is_empty() {
+                    if reasoning_delta.is_empty() {
+                        return Vec::new();
+                    }
+                    self.saw_output = true;
+                    return vec![self.chunk(json!({"reasoning_content": reasoning_delta}), None)];
                 }
-                if !reasoning.is_empty() {
-                    delta.insert("reasoning_content".to_string(), json!(reasoning));
+                let pieces = self.dsml.feed(&text);
+                let mut frames = Vec::new();
+                let mut reasoning_pending = Some(reasoning_delta);
+                for piece in pieces {
+                    match piece {
+                        Piece::Text(segment) => {
+                            let mut delta = serde_json::Map::new();
+                            if let Some(r) = reasoning_pending.take() {
+                                if !r.is_empty() {
+                                    delta.insert("reasoning_content".to_string(), json!(r));
+                                }
+                            }
+                            if !segment.is_empty() {
+                                delta.insert("content".to_string(), json!(segment));
+                            }
+                            if delta.is_empty() {
+                                continue;
+                            }
+                            self.saw_output = true;
+                            frames.push(self.chunk(Value::Object(delta), None));
+                        }
+                        Piece::Calls(calls) => {
+                            if let Some(r) = reasoning_pending.take() {
+                                if !r.is_empty() {
+                                    self.saw_output = true;
+                                    frames.push(self.chunk(
+                                        json!({"reasoning_content": r}),
+                                        None,
+                                    ));
+                                }
+                            }
+                            // 上游结构化 `tool_call` 事件若还挂着，先收尾再发 DSML 调用。
+                            if let Some(frame) = self.flush_tool() {
+                                frames.push(frame);
+                            }
+                            for call in calls {
+                                frames.push(self.dsml_call_chunk(call));
+                            }
+                        }
+                    }
                 }
-                if delta.is_empty() {
-                    return Vec::new();
+                // 拆片后全留在缓冲里（标记跨帧）：思考先发，不等正文。
+                if let Some(r) = reasoning_pending.take() {
+                    if !r.is_empty() {
+                        self.saw_output = true;
+                        frames.push(self.chunk(json!({"reasoning_content": r}), None));
+                    }
                 }
-                self.saw_output = true;
-                vec![self.chunk(Value::Object(delta), None)]
+                frames
             }
             SoloEvent::ToolCall {
                 id,
@@ -476,7 +535,10 @@ impl SoloStream {
                 self.saw_done = true;
                 // 正在累积的工具调用先收尾 —— 它属于本轮内容的一部分，
                 // 得在收尾帧之前发出去。
-                let mut frames = Vec::new();
+                // 收尾前先把正文拆分器里残留的文本冲出来（未闭合的 DSML 块会
+                // 原样当正文发出，不吞内容）；`tool_calls_seen` 因此也在这里定下。
+                let pending = self.dsml.flush();
+                let mut frames = self.emit_dsml_pieces(pending);
                 if let Some(frame) = self.flush_tool() {
                     frames.push(frame);
                 }
@@ -549,6 +611,55 @@ impl SoloStream {
         Some(self.chunk(Value::Object(delta), None))
     }
 
+    /// 把 DSML 拆分器吐出的片段落成帧。
+    ///
+    /// `Piece::Text` → 正文 chunk；`Piece::Calls` → 每个调用一帧
+    /// `delta.tool_calls`（arguments 一次给完整 JSON，客户端拼一次就合法）。
+    fn emit_dsml_pieces(&mut self, pieces: Vec<Piece>) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    self.saw_output = true;
+                    frames.push(self.chunk(json!({"content": text}), None));
+                }
+                Piece::Calls(calls) => {
+                    for call in calls {
+                        // 上游结构化 `tool_call` 若还挂着，先收尾再发 DSML 调用。
+                        if let Some(frame) = self.flush_tool() {
+                            frames.push(frame);
+                        }
+                        frames.push(self.dsml_call_chunk(call));
+                    }
+                }
+            }
+        }
+        frames
+    }
+
+    /// 一个 DSML 工具调用 → OpenAI `delta.tool_calls` 帧。
+    ///
+    /// `id` 上游没给（DSML 文本里没有调用 id），按 `call_dsml_<时刻>_<序号>`
+    /// 现造一个：客户端要拿它和下一轮 `role:"tool"` 的 `tool_call_id` 对上，
+    /// 序号与上游 `tool_call` 事件共用 `tool_index`，两类调用不撞号。
+    fn dsml_call_chunk(&mut self, call: DsmlCall) -> Frame {
+        self.tool_calls_seen = true;
+        self.saw_output = true;
+        let index = self.tool_index;
+        self.tool_index += 1;
+        let id = format!("call_dsml_{:x}_{index}", crate::logging::now_ms());
+        let call = json!({
+            "index": index,
+            "id": id,
+            "type": "function",
+            "function": { "name": call.name, "arguments": call.arguments },
+        });
+        self.chunk(json!({ "tool_calls": [call] }), None)
+    }
+
     fn reasoning_delta(&mut self, incoming: String) -> String {
         let duplicate = (incoming == self.last_reasoning && incoming.chars().count() >= 8)
             || (self.reasoning.chars().count() >= 16
@@ -584,6 +695,9 @@ impl SoloStream {
             Some(event) => self.apply(event),
             None => Vec::new(),
         };
+        // 无终止帧的 EOF：DSML 块若没闭合，把原文当正文吐出（不吞内容）。
+        let pending = self.dsml.flush();
+        frames.extend(self.emit_dsml_pieces(pending));
         // 上游的工具调用可能在 EOF 前没收尾：收掉它，别把上游的动作丢掉。
         if let Some(frame) = self.flush_tool() {
             frames.push(frame);
@@ -913,5 +1027,152 @@ mod agent_task_stream_tests {
         merge_tool_arguments(&mut slot, "not-json");
         merge_tool_arguments(&mut slot, "-tail");
         assert_eq!(slot.raw, "not-json-tail");
+    }
+
+    /// 喂一整条 SSE 事件（`event:` + `data:` + 空行）。
+    fn feed_solo(stream: &mut SoloStream, event: &str, data: &Value) -> Vec<Frame> {
+        let mut frames = stream.feed_line(&format!("event:{event}"));
+        frames.extend(stream.feed_line(&format!(
+            "data:{}",
+            serde_json::to_string(data).expect("data 必须可序列化")
+        )));
+        frames.extend(stream.feed_line(""));
+        frames
+    }
+
+    fn chunk_strings(chunks: &[Value], key: &str) -> String {
+        chunks
+            .iter()
+            .map(|chunk| {
+                chunk["choices"][0]["delta"][key]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// `thought` 正文里的 DSML 块 → `delta.tool_calls`，块外的正文照常进
+    /// `delta.content`；`turn_completion` 的 `finish_reason` 变 `tool_calls`。
+    #[test]
+    fn dsml_thought_stream_becomes_tool_calls() {
+        let o = "<\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}";
+        let c = "</\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}";
+        let block = format!(
+            "前面\n{o} calls>\n{o} invoke name=\"Bash\">\n{o} parameter name=\"command\" string=\"true\">ls -la \"D:/x\"{c} parameter>\n{o} parameter name=\"description\" string=\"true\">列目录{c} parameter>\n{c} invoke>\n{c} calls>\n后面"
+        );
+        // 把开标记从中间切开喂（跨帧缓冲的关键路径）
+        let cut = block.find('<').map(|idx| idx + 1).unwrap_or(block.len());
+        let mut stream = SoloStream::new("id-test".to_string(), 1);
+        let mut frames = feed_solo(
+            &mut stream,
+            "thought",
+            &json!({"thought": &block[..cut], "reasoning_content": ""}),
+        );
+        frames.extend(feed_solo(
+            &mut stream,
+            "thought",
+            &json!({"thought": &block[cut..], "reasoning_content": ""}),
+        ));
+        frames.extend(feed_solo(
+            &mut stream,
+            "turn_completion",
+            &json!({"task_completion": true}),
+        ));
+        frames.extend(stream.finish());
+
+        let chunks: Vec<Value> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::Chunk(chunk) => Some(chunk.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunk_strings(&chunks, "content"), "前面\n\n后面");
+        let calls: Vec<Value> = chunks
+            .iter()
+            .filter_map(|chunk| {
+                chunk["choices"][0]["delta"]["tool_calls"]
+                    .as_array()
+                    .cloned()
+            })
+            .flatten()
+            .collect();
+        assert_eq!(calls.len(), 1, "应恰好一个 tool_call：{calls:?}");
+        assert_eq!(calls[0]["index"], 0);
+        assert_eq!(calls[0]["type"], "function");
+        assert_eq!(calls[0]["function"]["name"], "Bash");
+        let id = calls[0]["id"].as_str().unwrap_or_default();
+        assert!(id.starts_with("call_dsml_"), "id 应现造且可辨识：{id}");
+        let args: Value = serde_json::from_str(
+            calls[0]["function"]["arguments"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .expect("arguments 必须是合法 JSON 串");
+        assert_eq!(args["command"], "ls -la \"D:/x\"");
+        assert_eq!(args["description"], "列目录");
+        let finishes: Vec<&str> = chunks
+            .iter()
+            .filter_map(|chunk| chunk["choices"][0]["finish_reason"].as_str())
+            .collect();
+        assert_eq!(finishes.last().copied(), Some("tool_calls"));
+        assert!(stream.completed());
+    }
+
+    /// 块没闭合就收到终止帧：残留原文当正文吐出，不产 tool_calls、不吞内容。
+    #[test]
+    fn unclosed_dsml_at_done_is_flushed_as_content() {
+        let o = "<\u{ff5c}\u{ff5c}DSML\u{ff5c}\u{ff5c}";
+        let partial = format!(
+            "{o} calls>\n{o} invoke name=\"Bash\">\n{o} parameter name=\"command\" string=\"true\">pw"
+        );
+        let mut stream = SoloStream::new("id-test".to_string(), 1);
+        let mut frames = feed_solo(
+            &mut stream,
+            "thought",
+            &json!({"thought": partial, "reasoning_content": ""}),
+        );
+        frames.extend(feed_solo(
+            &mut stream,
+            "turn_completion",
+            &json!({"task_completion": true}),
+        ));
+        frames.extend(stream.finish());
+        let chunks: Vec<Value> = frames
+            .iter()
+            .filter_map(|frame| match frame {
+                Frame::Chunk(chunk) => Some(chunk.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(chunk_strings(&chunks, "content"), partial);
+        assert!(chunks.iter().all(|chunk| {
+            chunk["choices"][0]["delta"]
+                .get("tool_calls")
+                .is_none()
+        }));
+        let finishes: Vec<&str> = chunks
+            .iter()
+            .filter_map(|chunk| chunk["choices"][0]["finish_reason"].as_str())
+            .collect();
+        assert_eq!(finishes.last().copied(), Some("stop"));
+    }
+
+    /// 普通 `thought`（无 DSML）的形态保持原样：同帧的正文与思考仍是一个 chunk。
+    #[test]
+    fn plain_thought_still_emits_one_merged_chunk() {
+        let mut stream = SoloStream::new("id-test".to_string(), 1);
+        let frames = feed_solo(
+            &mut stream,
+            "thought",
+            &json!({"thought": "Alice", "reasoning_content": "Think"}),
+        );
+        assert_eq!(frames.len(), 1);
+        let Frame::Chunk(chunk) = &frames[0] else {
+            panic!("应为一个 chunk");
+        };
+        assert_eq!(chunk["choices"][0]["delta"]["content"], "Alice");
+        assert_eq!(chunk["choices"][0]["delta"]["reasoning_content"], "Think");
     }
 }
