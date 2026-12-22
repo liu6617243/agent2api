@@ -23,7 +23,7 @@ pub struct HeaderIdentity<'a> {
     pub device_id: &'a str,
 }
 
-/// `llm_utils_chat` / `get_detail_param` 要的头集合。
+/// `create_agent_task` / `get_detail_param` 要的头集合。
 ///
 /// 三条容易漏的：
 /// * 同一个 accessToken 要出现在**三个头**里（`Authorization` 带
@@ -102,6 +102,11 @@ pub fn solo_headers(identity: &HeaderIdentity<'_>, stream: bool) -> BTreeMap<Str
 /// 16 位随机号 8 次里 5 次 4011，空值同样 4011。
 /// 目录接口（`batch_get_detail_param`）对两种号都能用，所以是聊天接口
 /// 单独按设备号判的。
+///
+/// ── 新通道也认这个号 ────────────────────────────────────────
+/// 2026-12-22 换到 `create_agent_task` 时用的就是这个派生号（与旧通道
+/// 桌面抓包的 14 位号同形），实测 200 出流、`token_usage` 正常，所以
+/// 派生逻辑原样留着。
 ///
 /// 所以这里只认桌面形态的号（纯数字、6~15 位）原样透传；其余（16 位登录号、
 /// 空值、非数字）按 `uid` + `machineId` 派生一个**稳定**的 14 位号 —— 同一账号

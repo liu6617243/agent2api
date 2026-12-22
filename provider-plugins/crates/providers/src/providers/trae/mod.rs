@@ -2,7 +2,7 @@
 //!
 //! ── 这一家在网关眼里长什么样 ──────────────────────────────
 //! 上游不是 OpenAI 兼容端点，而是 `trae-api-cn.mchost.guru` 上的
-//! `POST /api/agent/v3/llm_utils_chat`：请求体是「白名单重建」的自定义信封
+//! `POST /api/agent/v3/create_agent_task`：请求体是「SOLO agent 任务信封」
 //! （见 `payload.rs`），响应恒是 SSE 且**业务错误塞在 200 的流里**
 //! （见 `stream.rs` 与 `errors.rs`）。所以本家与 accio / codearts 一样走
 //! stateful 路径，由自己掌控出站与流解析。
@@ -12,8 +12,8 @@
 //! 登录时的 PKCE(S256)。省掉的正是 codearts 那边最贵的一块。
 //!
 //! ── 聊天通道按模型目录选择 ───────────────────────────────────
-//! Agent、IDE 与旧 SOLO 的 config 共用 `llm_utils_chat`，但每条读数的
-//! `function` / `model_name` 不同。批量目录归并后记录候选路由；首包前遇到
+//! 各家 config 共用同一条聊天端点，但每条读数的 `config_name` /
+//! `model_name` 不同。批量目录归并后记录候选路由；首包前遇到
 //! 4001 / 4023 / 1005 时，才尝试目录里同一模型的下一条通道。
 //! 对外基础模型用上游 `config_name`；上游存在 `__max` 档位时另广告一个
 //! `<id>-max`，只有显式选它才走 Max 路由。历史 `<id>-solo` / `<id>-solo-max`
@@ -44,8 +44,8 @@
 //!   credentials   凭据形态与 JWT 读数
 //!   profile       GetUserInfo 与身份合并
 //!   models        目录（get_detail_param）与模型表
-//!   payload       出站信封（白名单重建）
-//!   stream        SSE 方言解析（无 [DONE]、usage 欠一帧）
+//!   payload       出站信封（SOLO agent 任务信封）
+//!   stream        SSE 方言解析（两套方言、无 [DONE]、usage 欠一帧）
 //!   errors        状态码 + 业务码 → ErrorKind
 //!   headers       身份头与客户端画像
 //!   http          本家的出站薄封装
@@ -81,7 +81,18 @@ pub(crate) mod usage;
 /// 上游主机。CN 与 SOLO 共用；`api.trae.cn` / `api.trae.com.cn` 是
 /// OAuth 与积分那条链的 host（见 `credentials.rs`）。
 pub const AGENT_BASE_URL: &str = "https://trae-api-cn.mchost.guru";
-pub const CHAT_PATH: &str = "/api/agent/v3/llm_utils_chat";
+/// 聊天通道：**新通道** `create_agent_task`（SOLO agent 直调）。
+///
+/// ── 为什么不是旧的 `llm_utils_chat` ──────────────────────────
+/// 旧通道自 2026-12 起恒回 `event: error` + `code:4011`（文案写「请求超出限流」，
+/// 实际是通道级拒绝：换 token / 换 function / 换模型名 / 换 host 都不变，
+/// 2026-12-22 复测仍然如此）。官方客户端 3.4.42 的抓包里也已经**没有**这个
+/// 端点 —— 聊天改走 `workflow/start` + `chat_sessions/{id}/messages` +
+/// `solo_hub` 轮询。
+///
+/// 新通道实测可用：同一账号同一配方 200 出流，`token_usage` 正常，多轮与
+/// system prompt 都生效。见 `payload.rs` 的实测记录。
+pub const TASK_PATH: &str = "/api/agent/v3/create_agent_task";
 pub const MODELS_PATH: &str = "/api/ide/v1/get_detail_param";
 /// 一次获取各聊天 function 的目录，模型读数与请求路由一起归并。
 pub const BATCH_MODELS_PATH: &str = "/api/ide/v1/batch_get_detail_param";

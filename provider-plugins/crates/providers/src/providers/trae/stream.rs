@@ -1,8 +1,23 @@
 //! 上游 SOLO SSE → OpenAI 形状的转换，以及非流式聚合。
 //!
+//! ── 两套方言，一套代码 ──────────────────────────────────────
+//! 旧通道（`llm_utils_chat`，2026-12 起恒 4011）与新通道（`create_agent_task`）
+//! 的事件名不同，这里用同一个解析器把两者都收进 `SoloEvent`：
+//!
+//! | 事件 | 旧通道 | 新通道 |
+//! |---|---|---|
+//! | 正文 / 思考 | `output`（`response` + **累积式** `reasoning_content`） | `thought`（**增量** `thought` + **增量** `reasoning_content`） |
+//! | 工具调用 | `tool_calls`（随正文一帧） | `tool_call`（独立事件，参数是**值级分片**） |
+//! | 结束 | `event: done` | `event: turn_completion` |
+//!
+//! 新通道的两种增量语义**不能混用**：旧通道的 `reasoning_content` 是累积式，
+//! 要走去重；新通道的是增量式，走同一套去重会把连续两帧相同的正文吃掉。
+//! 所以 `Thought` 与 `Output` 是两个变体，不是一个。
+//!
 //! ── 这条流上有三件事必须先想清楚再写代码 ──────────────────
-//! 1. **上游不发 `[DONE]`**。结束帧是 `event: done`，`[DONE]` 是这里补的；
-//!    上游中途断掉（没有 done）也要补，否则客户端永远等在最后一片上。
+//! 1. **上游不发 `[DONE]`**（两套方言都不发）。结束帧旧通道是 `event: done`、
+//!    新通道是 `event: turn_completion`，`[DONE]` 都是这里补的；
+//!    上游中途断掉（没有终止帧）也要补，否则客户端永远等在最后一片上。
 //! 2. **业务错误藏在 200 的流里**（`event: error`）。它不是 chunk，
 //!    而是一条 `event: error` + `[DONE]`；分类见 `errors.rs`。
 //! 3. `token_usage` 随下一帧发送；EOF 或传输失败时仍须冲刷已收到的用量。
@@ -26,6 +41,30 @@ pub enum SoloEvent {
         tool_calls: Option<Value>,
     },
     TokenUsage(Value),
+    /// 新通道（`create_agent_task`）的 `event: thought`：**两个字段都是增量的**。
+    ///
+    /// `text` 是本轮正文片段，`reasoning` 是思考片段 —— 实测同一帧里两者
+    /// 只会有一边非空（`{"first_data":false,"reasoning_content":"The","thought":""}`
+    /// 接着 `{"first_data":false,"reasoning_content":"","thought":"Alice"}`）。
+    ///
+    /// 刻意与 `Output` 分开：旧通道的 `reasoning_content` 是**累积式**的，
+    /// 要走去重；这里是**增量式**的，走同一套去重会把连续两帧相同的正文吃掉。
+    Thought {
+        text: String,
+        reasoning: String,
+    },
+    /// 新通道（`create_agent_task`）的 `event: tool_call`：上游**自己**的
+    /// 内置工具调用 —— 客户端自己传的 `tools` 上游不采纳（见 `payload.rs`）。
+    ///
+    /// `arguments` 是**值级分片**：每一帧都带一个完整的 JSON，但里面的字符串
+    /// 值只到一半（实测 `{"file_path":"c:\\Users\\y"}` 接着
+    /// `{"file_path":"iyiyoyo\\.trae-cn\\att"}`）。整段直接拼会得到坏 JSON，
+    /// 得按字段把值接起来（见 `SoloStream::merge_tool_arguments`）。
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: String,
+    },
     Done {
         finish_reason: String,
     },
@@ -110,6 +149,51 @@ pub fn parse_solo_event(event: &str, data: &str) -> Option<SoloEvent> {
             }
         }
         "token_usage" => SoloEvent::TokenUsage(parsed.get("usage").cloned().unwrap_or(parsed)),
+        // 新通道（`create_agent_task`）的正文与思考。**两个字段都是增量**，
+        // 一帧里通常只有一边非空。
+        "thought" => SoloEvent::Thought {
+            text: parsed
+                .get("thought")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            reasoning: parsed
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        },
+        "tool_call" => SoloEvent::ToolCall {
+            id: parsed
+                .get("toolcall_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            name: parsed
+                .get("tool_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            arguments: parsed
+                .get("arguments")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        },
+        // 新通道的终止帧：既没有 `event: done` 也没有 `[DONE]`。
+        // `task_completion:false` 表示上游还在等本地工具执行的结果 —— 对客户端
+        // 来说那一轮不是「答完了」而是「该你动手了」，所以落 `tool_calls`。
+        "turn_completion" => SoloEvent::Done {
+            finish_reason: if parsed
+                .get("task_completion")
+                .and_then(Value::as_bool)
+                .is_some_and(|done| !done)
+            {
+                "tool_calls".to_string()
+            } else {
+                "stop".to_string()
+            },
+        },
         "done" | "response_done" | "stream_done" => SoloEvent::Done {
             finish_reason: finish_reason(&parsed),
         },
@@ -224,6 +308,24 @@ impl Frame {
     }
 }
 
+/// 一条上游工具调用的累积槽。
+///
+/// 上游的 `arguments` 是**值级分片**：每帧都带一个完整 JSON，但里面的字符串
+/// 值只到一半。所以这里按字段累积，而不是把整段字符串拼起来。
+#[derive(Clone, Debug, Default)]
+struct ToolSlot {
+    /// 上游的 `toolcall_id`。
+    id: String,
+    /// 工具名。
+    name: String,
+    /// 累积后的参数（按字段拼接上游的分片）。
+    arguments: serde_json::Map<String, Value>,
+    /// 不是 JSON 时的原样兜底（上游偶尔这么发）。
+    raw: String,
+    /// 客户端侧看到的 `index`。
+    index: usize,
+}
+
 /// 流式转换器。
 pub struct SoloStream {
     id: String,
@@ -236,6 +338,10 @@ pub struct SoloStream {
     had_error: bool,
     saw_output: bool,
     tool_calls_seen: bool,
+    /// 正在累积的上游工具调用（攒到结束才发，见 [`SoloStream::flush_tool`]）。
+    pending_tool: Option<ToolSlot>,
+    /// 已分配出去的工具调用序号。
+    tool_index: usize,
     saw_done: bool,
     completed: bool,
 }
@@ -252,6 +358,8 @@ impl SoloStream {
             had_error: false,
             saw_output: false,
             tool_calls_seen: false,
+            pending_tool: None,
+            tool_index: 0,
             saw_done: false,
             completed: false,
         }
@@ -299,6 +407,65 @@ impl SoloStream {
                 self.saw_output = true;
                 vec![self.chunk(Value::Object(delta), None)]
             }
+            // 新通道的正文 / 思考增量。**不去重**：上游给的就是增量片段，
+            // 连续两帧内容相同是正常的（"Alice" 之后再来一个 "Alice"）。
+            SoloEvent::Thought { text, reasoning } => {
+                if self.had_error {
+                    return Vec::new();
+                }
+                let mut delta = serde_json::Map::new();
+                if !text.is_empty() {
+                    delta.insert("content".to_string(), json!(text));
+                }
+                if !reasoning.is_empty() {
+                    delta.insert("reasoning_content".to_string(), json!(reasoning));
+                }
+                if delta.is_empty() {
+                    return Vec::new();
+                }
+                self.saw_output = true;
+                vec![self.chunk(Value::Object(delta), None)]
+            }
+            SoloEvent::ToolCall {
+                id,
+                name,
+                arguments,
+            } => {
+                if self.had_error {
+                    return Vec::new();
+                }
+                let mut frames = Vec::new();
+                // 换了 `toolcall_id` ⇒ 上一个调用已经结束，先把它发出去。
+                // 先把判断结果算成 bool 再去拿可变借用（避免与下面的
+                // `self.pending_tool.as_mut()` 撞车）。
+                let switched = self
+                    .pending_tool
+                    .as_ref()
+                    .is_some_and(|slot| slot.id != id);
+                if switched {
+                    if let Some(frame) = self.flush_tool() {
+                        frames.push(frame);
+                    }
+                }
+                if self.pending_tool.is_none() {
+                    let index = self.tool_index;
+                    self.tool_index += 1;
+                    self.pending_tool = Some(ToolSlot {
+                        id: id.clone(),
+                        name: name.clone(),
+                        arguments: serde_json::Map::new(),
+                        raw: String::new(),
+                        index,
+                    });
+                }
+                if let Some(slot) = self.pending_tool.as_mut() {
+                    if slot.name.is_empty() && !name.is_empty() {
+                        slot.name = name.clone();
+                    }
+                    merge_tool_arguments(slot, &arguments);
+                }
+                frames
+            }
             SoloEvent::TokenUsage(usage) => {
                 self.pending_usage = Some(usage);
                 Vec::new()
@@ -307,12 +474,22 @@ impl SoloStream {
                 self.completed = true;
                 let sent = self.saw_done;
                 self.saw_done = true;
+                // 正在累积的工具调用先收尾 —— 它属于本轮内容的一部分，
+                // 得在收尾帧之前发出去。
+                let mut frames = Vec::new();
+                if let Some(frame) = self.flush_tool() {
+                    frames.push(frame);
+                }
                 let finish = if finish_reason == "stop" && self.tool_calls_seen {
                     "tool_calls".to_string()
+                } else if finish_reason == "tool_calls" && !self.tool_calls_seen {
+                    // 上游说"还没完"但实际没发过工具调用：按答完了收，
+                    // 别给客户端一个它无法处理的 finish_reason。
+                    "stop".to_string()
                 } else {
                     finish_reason
                 };
-                let mut frames = if self.had_error {
+                let tail = if self.had_error {
                     if self.pending_usage.is_some() {
                         vec![self.chunk(json!({}), None)]
                     } else {
@@ -321,6 +498,7 @@ impl SoloStream {
                 } else {
                     vec![self.chunk(json!({}), Some(finish))]
                 };
+                frames.extend(tail);
                 if !sent {
                     frames.push(Frame::Done);
                 }
@@ -338,6 +516,37 @@ impl SoloStream {
             }
             SoloEvent::Other => Vec::new(),
         }
+    }
+
+    /// 上一个工具调用结束 → 把它作为 OpenAI 的 `tool_calls` 增量发出去。
+    ///
+    /// ── 为什么攒到结束才发，而不是每帧发一截 ─────────────────
+    /// 上游的 `arguments` 是**值级分片**（每帧一个完整 JSON，字符串值只到一半），
+    /// 整段拼起来才是合法 JSON。拆开发给客户端，客户端按 OpenAI「字符串拼接」
+    /// 的约定会拼出坏 JSON。发**一整段**是合法的：客户端拼一次就得到完整 JSON。
+    fn flush_tool(&mut self) -> Option<Frame> {
+        let slot = self.pending_tool.take()?;
+        if slot.id.is_empty() && slot.name.is_empty() {
+            return None;
+        }
+        self.tool_calls_seen = true;
+        self.saw_output = true;
+        let fallback = slot.raw.clone();
+        let arguments = if slot.arguments.is_empty() {
+            fallback
+        } else {
+            let merged = Value::Object(slot.arguments);
+            serde_json::to_string(&merged).unwrap_or(fallback)
+        };
+        let call = json!({
+            "index": slot.index,
+            "id": slot.id,
+            "type": "function",
+            "function": {"name": slot.name, "arguments": arguments},
+        });
+        let mut delta = serde_json::Map::new();
+        delta.insert("tool_calls".to_string(), json!([call]));
+        Some(self.chunk(Value::Object(delta), None))
     }
 
     fn reasoning_delta(&mut self, incoming: String) -> String {
@@ -375,6 +584,10 @@ impl SoloStream {
             Some(event) => self.apply(event),
             None => Vec::new(),
         };
+        // 上游的工具调用可能在 EOF 前没收尾：收掉它，别把上游的动作丢掉。
+        if let Some(frame) = self.flush_tool() {
+            frames.push(frame);
+        }
         if self.pending_usage.is_some() {
             frames.push(self.chunk(json!({}), None));
         }
@@ -515,6 +728,36 @@ pub fn aggregate_chunks(chunks: &[Value], requested: &str) -> Value {
     response
 }
 
+/// 把上游一帧的 `arguments` 并进累积槽。
+///
+/// ── 上游的分片规则（2026-12-22 抓包实测）─────────────────────
+/// 每帧的 `arguments` 都是一个**完整**的 JSON 对象，但里面的**字符串值**只到
+/// 下一段：`{"file_path":"c:\\Users\\y"}` 接着 `{"file_path":"iyiyoyo\\.trae-cn\\att"}`
+/// 接着 `{"file_path":"achments\\c68dd13a-b4cb"}` … 接起来才是那个完整路径。
+///
+/// 所以规则是：**字符串值接在已有值后面；非字符串（数字 / 布尔 / 对象）直接覆盖**。
+/// 不是 JSON 的片段退回 `raw` 原样攒着（上游偶尔这么发）。
+fn merge_tool_arguments(slot: &mut ToolSlot, fragment: &str) {
+    let text = fragment.trim();
+    if text.is_empty() {
+        return;
+    }
+    let Ok(Value::Object(incoming)) = serde_json::from_str::<Value>(text) else {
+        slot.raw.push_str(text);
+        return;
+    };
+    for (key, value) in incoming {
+        // 两个分支都拿到**所有权**再匹配：避免在 match 里移动被借用方。
+        let merged = match (slot.arguments.get(&key).cloned(), value) {
+            (Some(Value::String(previous)), Value::String(incoming)) => {
+                Value::String(format!("{previous}{incoming}"))
+            }
+            (_, other) => other,
+        };
+        slot.arguments.insert(key, merged);
+    }
+}
+
 /// 按 `index` 合并流式 tool_call 片段：`id` / `type` / `function.name` 直覆盖，
 /// `function.arguments` **拼接**。
 fn merge_tool_calls(calls: &mut Vec<Value>, incoming: Value) {
@@ -592,5 +835,83 @@ fn merge_tool_calls(calls: &mut Vec<Value>, incoming: Value) {
                 json!(format!("{previous}{arguments}")),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_task_stream_tests {
+    use super::*;
+
+    /// 新通道（`create_agent_task`）的事件方言：正文 / 工具 / 终止帧。
+    ///
+    /// 这三条是 2026-12-22 抓包 + 实测钉下来的形状，改协议时先改这里。
+    #[test]
+    fn thought_event_carries_incremental_text() {
+        let event = parse_solo_event(
+            "thought",
+            r#"{"first_data":false,"reasoning_content":"","thought":"Alice"}"#,
+        );
+        assert_eq!(
+            event,
+            Some(SoloEvent::Thought {
+                text: "Alice".to_string(),
+                reasoning: String::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn tool_call_event_is_parsed() {
+        let event = parse_solo_event(
+            "tool_call",
+            r#"{"toolcall_id":"call_1","tool_name":"Read","arguments":"{}","require_local_execution":true}"#,
+        );
+        assert_eq!(
+            event,
+            Some(SoloEvent::ToolCall {
+                id: "call_1".to_string(),
+                name: "Read".to_string(),
+                arguments: "{}".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn turn_completion_reports_whether_the_agent_is_done() {
+        // `task_completion:false` = 上游还在等本地工具执行的结果。
+        let event = parse_solo_event("turn_completion", r#"{"task_completion":false}"#);
+        assert_eq!(
+            event,
+            Some(SoloEvent::Done {
+                finish_reason: "tool_calls".to_string()
+            })
+        );
+        let event = parse_solo_event("turn_completion", r#"{"task_completion":true}"#);
+        assert_eq!(
+            event,
+            Some(SoloEvent::Done {
+                finish_reason: "stop".to_string()
+            })
+        );
+    }
+
+    /// 上游的 `arguments` 是**值级分片**：每帧一个完整 JSON，字符串值只到一半。
+    #[test]
+    fn tool_arguments_merge_by_field() {
+        let mut slot = ToolSlot::default();
+        merge_tool_arguments(&mut slot, r#"{"file_path":"c://Users//y"}"#);
+        merge_tool_arguments(&mut slot, r#"{"file_path":"iyiyoyo\\.trae-cn"}"#);
+        let merged = Value::Object(slot.arguments);
+        let path = merged["file_path"].as_str().unwrap_or_default().to_string();
+        assert_eq!(path, r"c:/Users/yiyiyoyo/.trae-cn");
+    }
+
+    /// 不是 JSON 的片段退回原样攒着，不能整段丢掉。
+    #[test]
+    fn tool_arguments_fall_back_to_raw() {
+        let mut slot = ToolSlot::default();
+        merge_tool_arguments(&mut slot, "not-json");
+        merge_tool_arguments(&mut slot, "-tail");
+        assert_eq!(slot.raw, "not-json-tail");
     }
 }

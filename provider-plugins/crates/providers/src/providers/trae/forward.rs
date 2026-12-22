@@ -7,9 +7,10 @@
 //! 而它要的两把凭证（`InFlightGuard` / `ConnectionGuard`）不会交给适配器）。
 //! Trae 的出站方向两头都不合这个假设：
 //!
-//!   * 请求体是自定义白名单信封（`payload::prepare_body`，多带字段是被拒而不是
-//!     被忽略）；
-//!   * 响应是另一套 SSE 方言：**没有 `[DONE]`**（结束帧是 `event: done`）、
+//!   * 请求体是自定义信封（`payload::prepare_body`，SOLO agent 任务信封：
+//!     多带字段会被上游拒，而不是被忽略）；
+//!   * 响应是另一套 SSE 方言：**没有 `[DONE]`**（结束帧新通道是
+//!     `event: turn_completion`、旧通道是 `event: done`）、
 //!     `token_usage` 是欠到下一帧的、`event: error` 之后上游**还会继续发帧**。
 //!
 //! 所以本家与 Accio / Qoder 同一处置：实现 `forward_conversation`，自己发请求、
@@ -63,7 +64,7 @@ use super::errors::ErrorKind;
 use super::headers::solo_headers;
 use super::stream::{Frame, SoloStream};
 use super::{models, payload};
-use super::{AGENT_BASE_URL, CHAT_PATH, PROVIDER_ID};
+use super::{AGENT_BASE_URL, PROVIDER_ID, TASK_PATH};
 
 const MISSING_TERMINAL: &str = "Trae 上游未给出完成事件即结束，本轮回答可能被截断";
 
@@ -123,6 +124,15 @@ pub fn build_plan(
             "Trae 账号缺少 accessToken，无法转发（请重新登录）",
         ));
     }
+    // 新通道的 `user_id` / `device_id` 取自账号 uid（实测：空值会被上游拒，
+    // 混用 entitlement id 也会被拒）。这里早失败，别把一次请求丢给上游换
+    // 一句没头没尾的错误。
+    if credential.uid.trim().is_empty() {
+        return Err(GatewayError::with_status(
+            401,
+            "Trae 账号缺少 uid，无法转发（新通道的 user_id / device_id 取自它）",
+        ));
+    }
     // 谱系闸门（**转发侧也放一份**，不只是落账号时）：账号可能是从迁移导入或
     // 手工写库进来的，那条路不经过 `add_trae_account`。Intl 凭据打到 CN host
     // 只会收到一句没头没尾的 401，与其让人猜，不如在这里说清楚。
@@ -140,10 +150,17 @@ pub fn build_plan(
     };
     // 上游恒 `stream:true`（`prepare_body` 写死），Accept 因此恒 event-stream。
     let headers = solo_headers(&identity, true).into_iter().collect();
+    // 新通道的 `user_id` / `device_id` 用账号 uid（实测：混用 entitlement id
+    // 会被拒；用 uid 同一配方 200 出流）。
+    let prepared = payload::prepare_body(body, route, session, credential.uid.trim())?;
+    // 被剔除的能力要留痕（上游不采纳客户端自定义工具），不做静默降级。
+    if let Some(note) = prepared.downgrade {
+        logging::verbose("[Trae]", &note);
+    }
     Ok(Plan {
-        url: format!("{}{CHAT_PATH}", base.trim_end_matches('/')),
+        url: format!("{}{TASK_PATH}", base.trim_end_matches('/')),
         headers,
-        body: payload::prepare_body(body, route, session)?,
+        body: prepared.body,
     })
 }
 
