@@ -37,8 +37,23 @@ use super::catalog::Route;
 use super::models::legacy_target;
 use crate::errors::GatewayError;
 
-/// 上游 agent 类型（新通道固定跑 SOLO agent）。
-const AGENT_TYPE: &str = "solo_agent";
+/// 上游按 `(agent_type, config_name)` 组合查配置表（实测 2026-12-22）。
+///
+/// 每个 chat function（`chat_v3` / `solo_agent` / `solo_coder` …）各有自己的
+/// config 表：只在 `chat_v3` 下的模型（如 `deepseek-v4.1-flash-1214`）若传
+/// `agent_type: "solo_agent"`，上游直接回 `4001 config item is empty for
+/// config opt: {"Function":"solo_agent","ConfigName":...}`（回显的 `Function`
+/// 取自 `agent_type`，不是顶层 `function` 字段）。所以 `agent_type` / `agent_id`
+/// 必须跟路由真实所属的 function 一致；拿不准时回落 `PRIMARY_FUNCTION`。
+fn agent_type(route: &Route) -> &str {
+    let function = route.function.trim();
+    if function.is_empty() {
+        PRIMARY_FUNCTION
+    } else {
+        function
+    }
+}
+
 /// agent 版本（新通道是 v3 形态）。
 const AGENT_VERSION: &str = "v3";
 /// 插件渠道标记（与官方客户端一致）。
@@ -351,7 +366,7 @@ pub fn prepare_body(
         "created_at": now,
         "updated_at": now,
         "source": "user_input",
-        "agent_type": AGENT_TYPE,
+        "agent_type": agent_type(route),
         "item_summary": "",
         "item_token_usage": 0,
         "history_source": "server",
@@ -409,8 +424,8 @@ pub fn prepare_body(
             "user_id": uid,
             "device_id": uid,
             "ide_version": IDE_VERSION,
-            "agent_type": AGENT_TYPE,
-            "agent_id": AGENT_TYPE,
+            "agent_type": agent_type(route),
+            "agent_id": agent_type(route),
             "mode_type": MODE_TYPE,
             "model_name": model_name,
             "config_name": route.config_name,
@@ -474,7 +489,11 @@ mod agent_task_tests {
         assert_eq!(body["model_name"], json!("deepseek-v4.1-flash__dev"));
         assert_eq!(body["user_id"], json!("2825107465835248"));
         assert_eq!(body["function"], json!("chat_v3"));
-        assert_eq!(body["agent_type"], json!("solo_agent"));
+        // 夹具路由的 function 是 chat_v3：agent_type / agent_id 必须跟着它，
+        // 不能写死 solo_agent（上游按 (agent_type, config_name) 查表）。
+        assert_eq!(body["agent_type"], json!("chat_v3"));
+        assert_eq!(body["agent_id"], json!("chat_v3"));
+        assert_eq!(body["missing_history"][0]["agent_type"], json!("chat_v3"));
         assert_eq!(body["missing_history"][0]["source"], json!("user_input"));
         let messages = history_of(&body);
         assert_eq!(messages["mode"], json!("FunctionCall"));
@@ -484,6 +503,48 @@ mod agent_task_tests {
             json!("Say OK.")
         );
         assert_eq!(messages["raw_user_input"], json!("Say OK."));
+    }
+
+    #[test]
+    fn agent_type_follows_route_function() {
+        // 上游按 (agent_type, config_name) 组合查配置表：只在 chat_v3 下的
+        // 模型（如 deepseek-v4.1-flash-1214）传 solo_agent 会 4001。
+        let source = json!({"messages": [{"role": "user", "content": "hi"}]});
+        let mut chat = route();
+        chat.config_name = "deepseek-v4.1-flash-1214".to_string();
+        chat.function = "chat_v3".to_string();
+        let body = prepare_body(&source, &chat, "s", "42")
+            .expect("应能构造信封")
+            .body;
+        assert_eq!(body["agent_type"], json!("chat_v3"));
+        assert_eq!(body["agent_id"], json!("chat_v3"));
+        assert_eq!(body["missing_history"][0]["agent_type"], json!("chat_v3"));
+
+        // 其它通道（solo_agent / solo_coder / solo_agent_lite …）同样走
+        // 路由自己的 function，不再统一写死 solo_agent。
+        for function in ["solo_agent", "solo_coder", "solo_agent_lite", "chat_v3"] {
+            let mut routed = route();
+            routed.function = function.to_string();
+            let body = prepare_body(&source, &routed, "s", "42")
+                .expect("应能构造信封")
+                .body;
+            assert_eq!(body["agent_type"], json!(function), "function={function}");
+            assert_eq!(body["agent_id"], json!(function), "function={function}");
+            assert_eq!(
+                body["missing_history"][0]["agent_type"],
+                json!(function),
+                "function={function}"
+            );
+        }
+
+        // function 为空（手工构造的兜底路由）时回落 PRIMARY_FUNCTION，不发空串。
+        let mut empty = route();
+        empty.function = "  ".to_string();
+        let body = prepare_body(&source, &empty, "s", "42")
+            .expect("应能构造信封")
+            .body;
+        assert_eq!(body["agent_type"], json!(PRIMARY_FUNCTION));
+        assert_eq!(body["agent_id"], json!(PRIMARY_FUNCTION));
     }
 
     #[test]
