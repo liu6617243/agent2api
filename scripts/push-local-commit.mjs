@@ -204,11 +204,15 @@ export async function pushViaApi({ token, repo, branch, localSha, cwd = process.
 
   // ── 3. 逐个 blob 上传（只传变化的部分）────────────────────────
   // 未变动的 blob 远端已有，直接复用其 sha，不重复上传。
-  const changedSet = new Set(git('diff', '--name-only', `${parentSha}..${localSha}`).split('\n').filter(Boolean))
+  // 全程 `--no-renames`：默认的改名检测会把「删旧文件 + 加新文件」折叠成一条
+  // `R` 记录，于是 --name-only 只吐新路径、--name-status 也不出现 `D`，
+  // 旧路径既不在 changedSet 也不在 deleted → base_tree 把它带回来 → tree sha
+  // 必然对不上（2026-12-23 前端 chunk 改名 routing-page-*.js 首次踩到）。
+  const changedSet = new Set(git('diff', '--no-renames', '--name-only', `${parentSha}..${localSha}`).split('\n').filter(Boolean))
 
   // 删除的文件：diff 里是 D。GitHub 建 tree 时用 `sha: null` 表示「删除该条目」，
   // 若只传变化的 blob，被删的文件会残留在 base_tree 里（tree sha 就对不上了）。
-  const deleted = git('diff', '--name-status', `${parentSha}..${localSha}`)
+  const deleted = git('diff', '--no-renames', '--name-status', `${parentSha}..${localSha}`)
     .split('\n')
     .filter(Boolean)
     .map((l) => /^D\t(.+)$/.exec(l)?.[1])

@@ -89,8 +89,7 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
         /* 「移除」与「移出本路由」不是一回事：开关只把 `included` 置 false，
            成员仍留在 `group.members` 里 —— 供应商下线后它的模型会永远躺在
            「账号全部禁用 / 还没有账号」折叠区，删不掉也点不动（2026-12-12 报障）。
-           这一条才是把成员条目从组里真正摘掉。 */
-        { label: t('从此路由移除'), icon: 'x', destructive: true, disabled: locked || !canRemove, onClick: onRemove },
+           这一条才是把成员条目从组里真正摘掉（就是行首那个垃圾桶图标，这里不再放重复入口）。 */
       ]} />
     </header>
     <RoutingConsumptionOrder provider={member.provider} sorting={sorting} independent disabled={locked}
