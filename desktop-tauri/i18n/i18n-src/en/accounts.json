@@ -1533,5 +1533,14 @@
   "＋ 添加时段限制": "+ Add schedule limit",
   "＋ 添加时间段": "+ Add time range",
   "时间格式必须为 HH:MM（结束时间支持 24:00）": "Time must be in HH:MM format (end time supports 24:00)",
-  "{n} 个": "{n}"
+  "{n} 个": "{n}",
+  "全部提供商": "All providers",
+  "全部提供商（{n}）": "All providers ({n})",
+  "刷新账号列表": "Refresh account list",
+  "状态：全部（{n}）": "Status: All ({n})",
+  "状态：启用（{n}）": "Status: Enabled ({n})",
+  "状态：禁用（{n}）": "Status: Disabled ({n})",
+  "限额：全部（{n}）": "Limit: All ({n})",
+  "限额：正常（{n}）": "Limit: Normal ({n})",
+  "限额：已限流（{n}）": "Limit: Limited ({n})"
 }

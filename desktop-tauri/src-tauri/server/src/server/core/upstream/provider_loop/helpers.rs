@@ -303,11 +303,6 @@ pub(super) async fn send_or_cancel(
 ///
 /// `reset_at > 0` 才挂 `Retry-After`：算不出恢复时刻就不给头（见
 /// `GatewayError::with_retry_after_seconds` 的说明）。
-#[cfg(test)]
-pub(super) fn quota_refusal_error(client_text: String, reset_at: i64, is_quota: bool) -> GatewayError {
-    quota_refusal_error_at(client_text, reset_at, is_quota, logging::now_ms())
-}
-
 /// 配额拒答 → 429 +（已知时）`Retry-After`；内容拒答 → 502（永不带头）。
 ///
 /// `now_ms` 是显式入参而不是函数内部现取：等待秒数取决于「现在」，
