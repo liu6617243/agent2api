@@ -54,7 +54,6 @@ use serde_json::{json, Value};
 use crate::server::core::auto_checkin::{self};
 use crate::server::core::billing::checkin;
 use crate::server::core::checkin_history;
-use crate::server::core::providers::{kind_id, ProviderKind};
 use crate::server::http::ok_json;
 use crate::server::ServerState;
 
@@ -89,16 +88,14 @@ fn account_display_name(account: &Value) -> String {
 ///
 /// ── 插件申报优先 ────────────────────────────────────────────
 /// 「访客没有积分体系」这条由插件申报（`CheckinInfo::exclude_guest`）：
-/// 哪一家有访客概念、访客能不能签，是 provider 知识。下面按 `isGuest` /
-/// `edition` / Accio 家族的三条特判只服务**没申报的旧插件**。
+/// 哪一家有访客概念、访客能不能签，是 provider 知识。下面的 `isGuest`
+/// 与「已知家但插件未启用」两条特判只服务**没申报的旧插件**。
 fn out_of_scope_reason<'a>(
     account: &Value,
     provider: &str,
     declared: Option<&'a agent2api_provider_protocol::CheckinInfo>,
 ) -> &'a str {
     let guest = account.get("isGuest").and_then(Value::as_bool) == Some(true);
-    // 申报过的家：只有「访客排除」或「明确声明无每日签到」会让它的账号落到范围外
-    // （其余排除条件都是网关侧的内置特判，申报家不会走到）
     if let Some(declared) = declared {
         if declared.exclude_guest && guest {
             return "访客账号没有积分体系";
@@ -118,27 +115,13 @@ fn out_of_scope_reason<'a>(
         }
         return "没有签到链路";
     }
-    // 智谱清言的**访客账号**：与「没有签到链路」是两回事 —— 上游这一站有签到
-    // （登录账号就能签），只是访客没有积分体系（相关接口对访客一律 401）。
-    // 判在 provider / edition 之前：本家的 edition 恒 cn，不会与下面那条撞；
-    // 文案与 `resolve_checkin_targets` 单账号拒绝时那句同义。
     if guest {
         return "访客账号没有积分体系";
-    }
-    // WorkBuddy 国际版在 `supports_checkin` 里显式放行（走日活链）；
-    // 还落在范围外的 intl 只可能是 Accio。
-    // WorkBuddy 国际版在 `supports_checkin` 里显式放行（走日活链）；
-    // 还落在范围外的 intl 只可能是 Accio。
-    if account.get("edition").and_then(Value::as_str) == Some("intl") {
-        return "国际版账号没有签到活动";
-    }
-    if crate::server::core::account_store::is_accio_family(provider) {
-        return "未接入签到链路";
     }
     // 已知家但插件没接管（停用或未装）：目录里没有这家，统一签到也不会签它。
     // 文案要指向「装回插件 / 把开关打开」，而不是让人以为这家天生不能签 ——
     // Qoder 2026-11-22 的事故正是这个形状（库里残留账号 + 插件被关）。
-    if crate::server::core::providers::kind_from_id(&provider).is_some() {
+    if crate::server::core::providers::kind_from_id(provider).is_some() {
         return "本家签到由插件提供，插件当前未启用";
     }
     "没有签到链路"
@@ -155,9 +138,8 @@ pub async fn get_center(State(state): State<ServerState>, Query(params): Query<B
 
 fn build_center(state: &ServerState, summary_only: bool) -> Value {
     let booting = crate::server::core::plugin_host::startup::booting();
-    let chatglm_id = kind_id(ProviderKind::Chatglm);
     let snapshot = state.store().routing_snapshot();
-    // 界面视图：插件不在的家不出现（账号仍在库里，装上插件原样回来）
+    // 界面视图：插件不在的家不出现；声明了访客排除的插件其访客账号不进签到中心。
     let accounts: Vec<&Value> = snapshot
         .public_accounts
         .iter()
@@ -169,8 +151,9 @@ fn build_center(state: &ServerState, summary_only: bool) -> Value {
                 .filter(|provider| !provider.is_empty())
                 .unwrap_or(crate::server::core::providers::DEFAULT_PROVIDER_ID);
             crate::server::core::account_store::store_view::account_list_visible(provider, booting)
-                && (provider != chatglm_id
-                    || account.get("isGuest").and_then(Value::as_bool) != Some(true))
+                && !(account.get("isGuest").and_then(Value::as_bool) == Some(true)
+                    && crate::server::core::plugin_host::checkin_of(provider)
+                        .is_some_and(|declared| declared.exclude_guest))
         })
         .collect();
 

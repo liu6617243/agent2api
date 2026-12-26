@@ -116,11 +116,7 @@ pub fn supports_checkin(account: &Value) -> bool {
         return declared.daily;
     }
     // ── 插件家先分流 ────────────────────────────────────────────
-    // 下面那些判据（edition / isGuest / accio 家族）全是**按内置记录形态**
-    // 写的：插件家的凭证是不透明 JSON，网关不知道里面有没有 `edition`。
-    // 而「这个 id 由插件服务」意味着执行体在插件进程里、能力位来自握手 ——
-    // 所以先问插件，别让下面任何一条按记录字段的判定抢先给出结论
-    // （尤其 `edition == "intl"` 那一条：它对插件家是纯猜测）。
+    // 签到执行体全部由插件提供；未由插件接管的提供商不再靠内置厂商特判猜测。
     if crate::server::core::plugin_host::serves_provider(provider) {
         return crate::server::core::providers::adapter::adapter_by_id(provider)
             .and_then(|adapter| adapter.plugin_checkin_capability())
@@ -308,10 +304,25 @@ pub async fn checkin_for(
                         "cached": true, "dailyCheckin": daily });
                     return claim_result(id.clone(), name, &display, true, Ok(claim));
                 }
+                let checkin_before = store.credential_stamp(&id);
                 let claim = adapter
                     .checkin_claim_with_options(store, &id, manual)
                     .await
-                    .map_err(|error| error.message);
+                    .map_err(|error| {
+                        if crate::server::core::account_error_semantics::is_relogin_required(
+                            Some(provider_id),
+                            &error,
+                        ) {
+                            crate::server::core::credential_maintenance::note_refresh_failure_for(
+                                store,
+                                Some(provider_id),
+                                &id,
+                                checkin_before,
+                                &error,
+                            );
+                        }
+                        error.message
+                    });
                 // 插件报的连签天数落账号记录。签到中心（`api/checkin_center.rs`）
                 // 读的是 `account["streakDays"]`，只有 `mark_streak_days` 会写它
                 // —— 不在这里落，插件返回的 `streak` 到不了界面，永远显示 0。
@@ -341,7 +352,9 @@ pub async fn checkin_for(
                     }
                 }
                 let mut row = claim_result(id.clone(), name, &display, true, claim);
-                if provider_id == crate::server::core::providers::DEFAULT_PROVIDER_ID {
+                if provider_id == crate::server::core::providers::DEFAULT_PROVIDER_ID
+                    && !store.needs_relogin(&id)
+                {
                     if let Some(entry) = store.get_session_by_id(&id) {
                         workbuddy::attach_growth(store, &id, &entry.session, &display, &mut row).await;
                     }

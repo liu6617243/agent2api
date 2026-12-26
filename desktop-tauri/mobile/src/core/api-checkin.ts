@@ -24,8 +24,15 @@ import type {
 } from '../../../ui-shared/checkin'
 import type { BenefitRedemptionResult, CampaignClaimResult, CampaignEntry, CampaignPreview } from '../../../ui-shared/checkin-campaign-types'
 import type { PluginTaskRow } from '../../../ui-shared/plugin-task-types'
+import type {
+  ActiveVoucherPayload,
+  ClaimedRecord,
+  ClaimVoucherPayload,
+  VoucherCampaign,
+} from '../../../ui-shared/checkin-voucher'
 
 export type {
+  ActiveVoucherPayload,
   ActivityRunStatus,
   AutoState,
   BenefitKind,
@@ -38,6 +45,8 @@ export type {
   CheckinResult,
   CheckinResultRow,
   CheckinSection,
+  ClaimedRecord,
+  ClaimVoucherPayload,
   DailyCheckinState,
   GrowthEntry,
   HistoryRow,
@@ -51,6 +60,7 @@ export type {
   ScheduleEntry,
   TravelRunResult,
   TravelState,
+  VoucherCampaign,
 }
 
 export { CHECKIN_SECTION_OPTIONS, growthTaskCompleted, growthTaskRunnable, modesOf } from '../../../ui-shared/checkin'
@@ -332,5 +342,16 @@ export function runPluginTaskNow(provider: string, task: string): Promise<{ acce
   return apiCall<{ accepted?: boolean }>('/api/plugins/tasks/run', {
     method: 'POST',
     body: { provider, task, background: true },
+  })
+}
+
+export function getActiveVoucher(signal?: AbortSignal): Promise<ActiveVoucherPayload> {
+  return apiCall<ActiveVoucherPayload>('/api/vouchers/active', { signal, quiet: true })
+}
+
+export function claimVoucher(campaignId: string): Promise<ClaimVoucherPayload> {
+  return apiCall<ClaimVoucherPayload>('/api/vouchers/claim', {
+    method: 'POST',
+    body: { campaignId },
   })
 }

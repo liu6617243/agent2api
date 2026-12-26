@@ -62,6 +62,7 @@
 //! api/ 里的 handler 负责把 HTTP 输入转成 core 调用、再把结果转成响应。
 
 pub(crate) mod panel_events;
+pub(crate) mod account_error_semantics;
 pub mod account_order;
 pub mod account_warmup;
 pub mod advertisements;
@@ -103,6 +104,7 @@ pub mod sync_roots;
 // 记忆仍由 `memory::sync` 自己的引擎跑，见该模块头
 pub mod sync_modules;
 pub mod credential_maintenance;
+pub(crate) mod credit_expiry;
 pub mod credit_snapshots;
 pub mod daily_credit_burn;
 pub mod crypto;
