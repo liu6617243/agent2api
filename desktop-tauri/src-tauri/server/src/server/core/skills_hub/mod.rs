@@ -38,6 +38,7 @@
 mod mount;
 mod plan;
 mod scan;
+mod skillscan;
 mod schedule;
 mod store;
 mod tools;

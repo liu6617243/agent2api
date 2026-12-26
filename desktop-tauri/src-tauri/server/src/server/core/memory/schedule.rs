@@ -1733,6 +1733,10 @@ fn extract(project: Option<&str>, manual: bool) -> Outcome {
         if body.chars().count() < 20 {
             continue;
         }
+        // 否决黑名单：用户明确否掉 / 删掉的内容不再重新抽取出来。
+        if super::dismissed::is_dismissed(body) {
+            continue;
+        }
         let kind = item.get("type").and_then(Value::as_str).unwrap_or("knowledge");
         let title = item.get("title").and_then(Value::as_str).unwrap_or("").to_string();
         let importance = item.get("importance").and_then(Value::as_f64).unwrap_or(0.6);
@@ -1960,6 +1964,10 @@ fn consolidate(project: Option<&str>, manual: bool) -> Outcome {
             .unwrap_or_default();
         // 少于两条来源的「合并」没有意义，而且多半是模型把自己抄了一遍
         if body.chars().count() < 40 || sources.len() < 2 {
+            continue;
+        }
+        // 否决黑名单：合并出来的结论若被人否过，不再入队。
+        if super::dismissed::is_dismissed(body) {
             continue;
         }
         let target = format!("{slug}:{}", &super::model::content_hash(body)[..12]);

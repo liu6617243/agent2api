@@ -178,7 +178,7 @@ fn strip_quotes(value: &str) -> String {
 }
 
 /// 前 8K 有 0x00 视为二进制（与「文本统一 LF」共用同一份判定）
-fn is_binary(bytes: &[u8]) -> bool {
+pub(super) fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8192).any(|byte| *byte == 0)
 }
 
@@ -205,7 +205,7 @@ pub fn is_link_entry(_path: &Path, meta: &fs::Metadata) -> bool {
 }
 
 /// 收集目录下的普通文件（不跟随符号链接），按相对路径排序。
-fn collect_files(root: &Path) -> Vec<(String, PathBuf)> {
+pub(super) fn collect_files(root: &Path) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
@@ -414,7 +414,10 @@ fn compute_content(dir: &Path) -> (TreeSig, ContentFacts) {
         Ok(value) => (value.name.clone(), value.description.clone(), value.version.clone()),
         Err(_) => (String::new(), String::new(), String::new()),
     };
-    let health = health_of(dir, parsed.as_ref().map_err(|_| ()));
+    let mut health = health_of(dir, parsed.as_ref().map_err(|_| ()));
+    // 本地静态安全扫描（只读字节、不执行、不联网）：结果并入体检列表，与
+    // 「缺 description」走同一个展示通道。
+    health.extend(super::skillscan::scan_files(&files));
     (
         sig,
         ContentFacts { skill_name, description, version, hash, file_count, health, mtime_ms },

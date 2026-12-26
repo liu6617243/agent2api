@@ -1143,7 +1143,27 @@ fn rule_candidate(entry: &MemoryEntry) -> bool {
     if entry.kind == MemoryKind::Profile {
         return entry.pinned;
     }
+    // ── 程序自动产出的「偏好」也不算命令 ──────────────────────────
+    // `gateway`（请求后留存）/ `review`（派生落盘）/ `auto-extract`（抽取候选）
+    // 写下的 preference 是流水归纳出来的，不是用户亲口定的规矩。让它们无条件进
+    // 「必须遵守」，等于把模型的一次抽取升格成每轮注入的硬指令 —— 与画像同一条
+    // 教训（见上面那段）。用户亲手写的（agent 为 `manual` 或空）不受影响。
+    if entry.kind == MemoryKind::Preference && automated_agent(entry.agent.as_deref()) {
+        return entry.pinned;
+    }
     entry.pinned || entry.kind == MemoryKind::Preference
+}
+
+/// 这条记忆是不是后台自动流水写的（不是人亲手写的）。
+///
+/// 只认这三个来源：`auto-extract`（抽取候选）、`gateway`（请求后留存）、
+/// `review`（蒸馏 / 合并落盘）。`manual` / `import` / 外部客户端名都不算 ——
+/// 收窄得太宽会把用户自己让模型写的偏好也挡在门外。
+fn automated_agent(agent: Option<&str>) -> bool {
+    matches!(
+        agent,
+        Some(super::model::AUTO_EXTRACT_AGENT) | Some("gateway") | Some("review")
+    )
 }
 
 /// 渲染一行。
@@ -3394,6 +3414,25 @@ mod tests {
     fn preference_is_still_a_rule_without_pinning() {
         // 收窄画像时不能顺手把 preference 一起收掉：它本来就该无条件进硬约束块。
         assert!(rule_candidate(&rule_probe(MemoryKind::Preference)));
+    }
+
+    #[test]
+    fn automated_preference_needs_pinning_to_become_a_rule() {
+        // 后台流水（抽取 / 留存 / 派生）写下的 preference 是模型归纳的，不是
+        // 用户亲口定的规矩：没钉住就不能进「必须遵守」，否则一次抽取就升格成
+        // 每轮注入的硬指令。
+        for agent in [super::super::model::AUTO_EXTRACT_AGENT, "gateway", "review"] {
+            let mut auto = rule_probe(MemoryKind::Preference);
+            auto.agent = Some(agent.to_string());
+            assert!(!rule_candidate(&auto), "{agent} 写的偏好不该自动成为命令");
+            let mut pinned = auto.clone();
+            pinned.pinned = true;
+            assert!(rule_candidate(&pinned), "用户钉住等于认了，那时才配进");
+        }
+        // 人亲手写的（`manual`）与外部客户端写的不能被这条误伤
+        let mut manual = rule_probe(MemoryKind::Preference);
+        manual.agent = Some("manual".to_string());
+        assert!(rule_candidate(&manual), "用户自己写的偏好仍然无条件进");
     }
 
     #[test]

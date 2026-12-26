@@ -454,6 +454,10 @@ fn distill_one(project: Option<&str>, limit: usize) -> Outcome {
         if body.chars().count() < 12 {
             continue;
         }
+        // 否决黑名单：被否掉 / 删掉的结论不再蒸馏出来。
+        if super::dismissed::is_dismissed(body) {
+            continue;
+        }
         let title = item.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
         let kind = MemoryKind::parse(item.get("type").and_then(Value::as_str).unwrap_or("insight"));
         // ── 候选之间也判一次重 ─────────────────────────────────

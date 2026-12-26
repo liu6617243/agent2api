@@ -43,6 +43,7 @@
 pub mod agents;
 pub mod config;
 pub mod dedup;
+pub mod dismissed;
 pub mod enrich;
 pub mod governance;
 pub mod import;
@@ -1466,6 +1467,9 @@ pub fn status_with(with_tables: bool) -> Value {
         "trusted": trusted,
         "deleted": deleted,
         "superseded": superseded,
+        // 否决黑名单条数：用户否掉 / 删掉的内容被记在这里，后台流水落盘前
+        // 会比对它，防止刚删掉的东西换个说法又长回来。
+        "dismissed": dismissed::count(),
         "today": today,
         "yesterday": yesterday,
         // 「已连通 Agent」：`called / injected`。放在 status 里而不是让前端再打
@@ -2589,6 +2593,8 @@ pub fn remove(id: &str) -> Result<Value, String> {
     entry.path = relative_path(&entry);
     store::retire(&previous, &entry)?;
     index::global().upsert(&entry)?;
+    // 用户删掉的内容记进否决黑名单：后台流水不该把它重新抽回来。
+    dismissed::remember(&entry.body, entry.project.as_deref(), "removed", &entry.id);
     bump_revision();
     Ok(json!({ "id": id, "trashed": true }))
 }
@@ -2620,6 +2626,8 @@ pub fn restore(id: &str) -> Result<Value, String> {
     // purge 会把刚写出来的活文件一起删掉（见 `store::revive`）。
     store::revive(&previous, &entry)?;
     index::global().upsert(&entry)?;
+    // 从回收站救回来 = 用户改主意了，摘掉对应的否决记录。
+    dismissed::revoke(&entry.id, &entry.body);
     bump_revision();
     Ok(json!({ "id": id, "restored": true }))
 }
@@ -2667,6 +2675,32 @@ pub fn purge_trash() -> Value {
 ///
 /// 排序与截断都在后端做：回收站可能有上千个文件，前端 `slice` 得先把全部
 /// 传过去，一个删过几百条的用户每次打开回收站都要多传几百 KB。
+/// 否决黑名单清单（`GET /api/memory/dismissed`）：用户否掉 / 删掉的内容。
+///
+/// 这些内容后台流水落盘前会比对，命中就不再重新抽出来。界面上按句柄移除，
+/// 移除后允许它再次被提出。
+pub fn dismissed_list() -> Value {
+    dismissed::list()
+}
+
+/// 按句柄移除一条否决记录（`POST /api/memory/dismissed/forget`）。
+pub fn dismissed_forget(handle: &str) -> Value {
+    let removed = dismissed::forget(handle);
+    if removed {
+        bump_revision();
+    }
+    json!({ "removed": removed, "total": dismissed::count() })
+}
+
+/// 清空整份否决清单（`POST /api/memory/dismissed/clear`）。
+pub fn dismissed_clear() -> Value {
+    let cleared = dismissed::clear();
+    if cleared > 0 {
+        bump_revision();
+    }
+    json!({ "cleared": cleared })
+}
+
 pub fn trash_list() -> Value {
     let days = config::usize_of("storage.trashKeepDays").max(1);
     let now = crate::server::logging::now_ms();
@@ -2985,6 +3019,10 @@ pub fn review_resolve(id: i64, approve: bool) -> Result<Value, String> {
         bump_revision();
         return Ok(json!({ "id": id, "approved": false, "type": row.kind, "reason": reason }));
     }
+    if !approve && matches!(row.kind.as_str(), "distill" | "consolidate") {
+        // 人拒绝的派生结论记进否决黑名单：只改队列状态挡不住下一轮重新入队。
+        dismissed::remember_derived(&row.payload, "review-reject");
+    }
     index::global().review_resolve(
         &[id],
         if approve { "approved" } else { "rejected" },
@@ -3227,7 +3265,16 @@ fn decide(row: &index::ReviewRow, all: &[MemoryEntry], projects: &[store::Projec
             }
         }
         // 蒸馏 / 合并结论只新增 l2，靠内容哈希幂等，删掉即回原样 —— 直接落。
-        "distill" | "consolidate" => Decision::Apply,
+        // 但被用户明确否决过的内容（否决黑名单命中）不再自动落盘：作废这一
+        // 行，而不是 Hold —— 否则它会永远占着「待确认」。
+        "distill" | "consolidate" => {
+            let body = row.payload.get("body").and_then(Value::as_str).unwrap_or("");
+            if dismissed::is_dismissed(body) {
+                Decision::Retire("auto-dismissed")
+            } else {
+                Decision::Apply
+            }
+        }
         _ => Decision::Hold,
     }
 }
@@ -4040,6 +4087,26 @@ pub fn auto_resolve_ids(ids: &[i64]) -> Resolved {
 /// 够格的自动落地（留 `auto-*` 痕迹、可反悔）。判据对每一行都有答案，所以
 /// 正常情况下不存在「不够格」这一档 —— 只剩「这一类开关被关掉了」。
 pub fn review_reject_all(kind: Option<&str>) -> Value {
+    // 批量拒绝前先把待处理的派生建议记进否决黑名单：拒绝的意思是「这类
+    // 结论不要再提」，只改队列状态挡不住下一轮抽取重新入队。
+    // 一次批量写入（不是逐行写盘）：几百行各 fsync 一次会拖出秒级停顿。
+    let mut batch: Vec<(String, Option<String>)> = Vec::new();
+    for row in index::global().review_list(Some("pending"), kind, 500) {
+        if !matches!(row.kind.as_str(), "distill" | "consolidate") {
+            continue;
+        }
+        let body = row.payload.get("body").and_then(Value::as_str).unwrap_or("").trim();
+        if body.is_empty() {
+            continue;
+        }
+        let project = row
+            .payload
+            .get("project")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        batch.push((body.to_string(), project));
+    }
+    dismissed::remember_batch(&batch, "review-reject");
     let changed = index::global().review_reject_all(kind);
     bump_revision();
     json!({ "rejected": changed })
@@ -4586,6 +4653,8 @@ pub fn refute_entry(id: &str, reason: &str, replacement: Option<&str>) -> Result
     // 反驳自己的时间在 `refuted_at` 里，界面要显示「多久前被判错」读那个。
     store::save(&entry)?;
     index::global().upsert(&entry)?;
+    // 记进否决黑名单：被判定为错的内容，后台流水不该换个说法再抽出来。
+    dismissed::remember(&entry.body, entry.project.as_deref(), "refuted", &entry.id);
     // 演化链补一条边：接替者 → 被反驳者。kind 用 `refute` 与 `relates` /
     // `derived` 区分开 —— 图上要能看出这条边是「纠错」还是「演进」。
     if let Some(next) = &entry.refuted_by {
@@ -4637,6 +4706,8 @@ pub fn unrefute_entry(id: &str) -> Result<Value, String> {
     entry.refuted_by = None;
     store::save(&entry)?;
     index::global().upsert(&entry)?;
+    // 撤销否决：对称摘掉黑名单里的记录，否则后台仍把它当「已否决」拦着。
+    dismissed::revoke(&entry.id, &entry.body);
     bump_revision();
     crate::server::logging::log("[Memory]", &format!("撤销「判定为错」{id}"));
     Ok(json!({
@@ -4706,6 +4777,10 @@ fn apply_derived(payload: &Value) -> Result<(), String> {
     let body = payload.get("body").and_then(Value::as_str).unwrap_or("").trim();
     if body.chars().count() < 20 {
         return Err("建议内容太短，无法落成记忆".into());
+    }
+    // 否决黑名单兜底：命中说明这条结论被人明确否过，不落盘。
+    if dismissed::is_dismissed(body) {
+        return Err("这条内容在否决黑名单里（先在记忆页「已否决」里移出再落盘）".into());
     }
     let sources: Vec<String> = payload
         .get("sources")

@@ -437,6 +437,11 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/memory/trash/purge", post(api::memory::post_trash_purge))
         .route("/api/memory/trash", get(api::memory::get_trash))
         .route("/api/memory/rebuild", post(api::memory::post_rebuild))
+        // 否决黑名单：用户否掉 / 删掉的内容记在这里，后台流水落盘前比对，
+        // 防止刚删掉的东西换个说法又长回来。按句柄移除后允许再次被提出。
+        .route("/api/memory/dismissed", get(api::memory::get_dismissed))
+        .route("/api/memory/dismissed/forget", post(api::memory::post_dismissed_forget))
+        .route("/api/memory/dismissed/clear", post(api::memory::post_dismissed_clear))
         // 自动化：状态 + 立即执行（同步等结果 —— 点了就要看到跑成什么样）
         .route("/api/memory/auto", get(api::memory::get_auto))
         // 改单个任务的开关 / 节奏。语义在调度器里（三种节奏的字段互斥），

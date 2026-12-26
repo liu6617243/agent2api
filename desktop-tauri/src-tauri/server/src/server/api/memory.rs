@@ -700,6 +700,28 @@ pub async fn get_trash(State(_state): State<ServerState>) -> Response {
     ok_json(memory::trash_list())
 }
 
+/// `GET /api/memory/dismissed` —— 否决黑名单清单（用户否掉 / 删掉的内容）。
+pub async fn get_dismissed(State(_state): State<ServerState>) -> Response {
+    ok_json(memory::dismissed_list())
+}
+
+/// `POST /api/memory/dismissed/forget` —— 按句柄移除一条否决记录（{handle}）。
+pub async fn post_dismissed_forget(State(_state): State<ServerState>, body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(value) => value,
+        Err(error) => return errors::management_error(400, error.message),
+    };
+    let Some(handle) = payload.get("handle").and_then(Value::as_str) else {
+        return errors::management_error(400, "缺少 handle");
+    };
+    ok_json(memory::dismissed_forget(handle))
+}
+
+/// `POST /api/memory/dismissed/clear` —— 清空整份否决清单。
+pub async fn post_dismissed_clear(State(_state): State<ServerState>) -> Response {
+    ok_json(memory::dismissed_clear())
+}
+
 pub async fn post_rebuild(State(_state): State<ServerState>) -> Response {
     match memory::rebuild() {
         Ok(count) => ok_json(json!({ "rebuilt": count, "status": memory::status() })),
