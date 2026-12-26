@@ -3080,5 +3080,18 @@
   "未读取到有效的本机客户端登录态": "No valid local desktop client sign-in state was found",
   "读取当前电脑上已登录的客户端账号快照，并导入到远端网关保存。请先在这台电脑的客户端完成登录。": "Reads a one-time sign-in snapshot from the signed-in client on this computer and imports it to the remote gateway. Sign in to the client on this computer first.",
   "将读取当前电脑的客户端登录态": "Reads client sign-in state from this computer",
-  "当前处于远端模式，将直接从这台电脑读取已登录客户端的一次性登录快照，并上传到远端网关保存。": "In remote mode, a one-time sign-in snapshot is read directly from the signed-in client on this computer and uploaded to the remote gateway."
+  "当前处于远端模式，将直接从这台电脑读取已登录客户端的一次性登录快照，并上传到远端网关保存。": "In remote mode, a one-time sign-in snapshot is read directly from the signed-in client on this computer and uploaded to the remote gateway.",
+  "已否决": "Dismissed",
+  "移出黑名单": "Remove from blocklist",
+  "没有否决记录": "No dismissed items",
+  "否决时间": "Dismissed at",
+  "来源": "Source",
+  "内容": "Content",
+  "清空清单": "Clear list",
+  "被反驳": "Refuted",
+  "被删除": "Removed",
+  "拒绝建议": "Suggestion rejected",
+  "已移出黑名单：同类内容可以被重新提起": "Removed from blocklist: similar content can be suggested again",
+  "已清空否决清单（{n} 条）": "Dismissed list cleared ({n} items)",
+  "{n} 条 · 这些内容不会再被自动提起": "{n} items · these will not be suggested automatically again"
 }

@@ -777,6 +777,30 @@
   background: var(--surface-2);
 }
 
+/* ── 否决黑名单表（「已否决」视图）────────────────────────────────
+   复用 `.mm-trash-*` 那套卡片 / 表格骨架，只补两列：来源徽章与正文。
+   正文用 `white-space: nowrap` + 省略号：一条被否决的话可能很长，这里
+   只需要用户一眼认得出「是不是我否掉的那条」，全文看 title 提示即可。 */
+.mm-dv-source { width: 92px; white-space: nowrap; }
+.mm-dv-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--text-2);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+}
+.mm-dv-body { width: auto; }
+.mm-dv-body-text {
+  display: block;
+  max-width: 100%;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── 详情抽屉 ─────────────────────────────────────────────────
    从右侧滑出、占 460px。为什么不做成「点行就地展开」：记忆正文是 Markdown，
    高度随内容剧烈变化，就地展开会把下面所有行顶走；抽屉有固定的边界，

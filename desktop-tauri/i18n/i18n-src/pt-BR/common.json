@@ -3080,5 +3080,18 @@
   "未读取到有效的本机客户端登录态": "Nenhum estado de login válido do cliente local foi encontrado",
   "读取当前电脑上已登录的客户端账号快照，并导入到远端网关保存。请先在这台电脑的客户端完成登录。": "Lê um snapshot único da conta conectada no cliente deste computador e importa para o gateway remoto. Faça login primeiro no cliente deste computador.",
   "将读取当前电脑的客户端登录态": "Lerá o estado de login do cliente deste computador",
-  "当前处于远端模式，将直接从这台电脑读取已登录客户端的一次性登录快照，并上传到远端网关保存。": "No modo remoto, um snapshot único de login é lido diretamente do cliente conectado neste computador e enviado para ser salvo no gateway remoto."
+  "当前处于远端模式，将直接从这台电脑读取已登录客户端的一次性登录快照，并上传到远端网关保存。": "No modo remoto, um snapshot único de login é lido diretamente do cliente conectado neste computador e enviado para ser salvo no gateway remoto.",
+  "已否决": "Rejeitado",
+  "移出黑名单": "Remover da lista de bloqueio",
+  "没有否决记录": "Nenhum item rejeitado",
+  "否决时间": "Rejeitado em",
+  "来源": "Origem",
+  "内容": "Conteúdo",
+  "清空清单": "Limpar lista",
+  "被反驳": "Refutado",
+  "被删除": "Removido",
+  "拒绝建议": "Sugestão rejeitada",
+  "已移出黑名单：同类内容可以被重新提起": "Removido da lista de bloqueio: conteúdo semelhante pode ser sugerido novamente",
+  "已清空否决清单（{n} 条）": "Lista de rejeições limpa ({n} itens)",
+  "{n} 条 · 这些内容不会再被自动提起": "{n} itens · estes conteúdos não serão sugeridos automaticamente de novo"
 }

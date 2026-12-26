@@ -1232,6 +1232,48 @@ export function purgeTrash(days?: number): Promise<{ removed: number; keepDays: 
   return api('POST', `/api/memory/trash/purge${query({ days })}`)
 }
 
+/* ─── 否决黑名单（memory::dismissed_list）─────────────────────── */
+
+/**
+ * 否决黑名单里的**一条内容**。
+ *
+ * 与 `TrashItem` 不是同一口径：回收站按「文件」组织（已落盘、可恢复），
+ * 黑名单按「内容」组织 —— 它拦的是「换措辞再提」，`review-reject` 那条
+ * 根本没落过盘（`sourceId` 为空），所以不进回收站，只能从这里移出。
+ */
+export type DismissedItem = {
+  /** 稳定句柄：界面按它移出这条。 */
+  handle: string
+  /** 被否决的正文（后端已截断到 1200 字）。 */
+  body: string
+  /** 所属项目 slug；`null` = 全局。 */
+  project: string | null
+  /** 否决来源：`refuted` / `removed` / `review-reject`。 */
+  reason: string
+  /** 原记忆 id（`review-reject` 的派生结论尚未落盘，为空串）。 */
+  sourceId: string
+  /** 记录时间（毫秒）。 */
+  at: number
+}
+
+export type DismissedPayload = {
+  total: number
+  items: DismissedItem[]
+}
+
+export function loadDismissed(): Promise<DismissedPayload> {
+  return api('GET', '/api/memory/dismissed')
+}
+
+/** 按句柄移出一条否决记录（用户改变主意，允许它再被提出来）。 */
+export function forgetDismissed(handle: string): Promise<{ removed: boolean; total: number }> {
+  return api('POST', '/api/memory/dismissed/forget', { handle })
+}
+
+export function clearDismissed(): Promise<{ cleared: number }> {
+  return api('POST', '/api/memory/dismissed/clear')
+}
+
 /* ─── 回收站文件清单（memory::trash_list）─────────────────────── */
 
 /**

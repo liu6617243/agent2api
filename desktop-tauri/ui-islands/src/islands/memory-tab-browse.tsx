@@ -35,13 +35,14 @@ const TRASH_ROWS = 200
 /** 热力图跨度（天）。一年是这类图的标准窗口（GitHub 同款）。 */
 const HEAT_DAYS = 365
 
-type View = 'list' | 'heatmap' | 'review' | 'trash'
+type View = 'list' | 'heatmap' | 'review' | 'trash' | 'dismissed'
 
 const VIEWS: { key: View; label: string }[] = [
   { key: 'list', label: '列表' },
   { key: 'heatmap', label: '热力图' },
   { key: 'review', label: '待确认' },
   { key: 'trash', label: '回收站' },
+  { key: 'dismissed', label: '已否决' },
 ]
 
 const LEVELS: { key: '' | 'l1' | 'l2'; label: string; hint: string }[] = [
@@ -834,6 +835,16 @@ function Browse({
           onOpen={id => void openEntry(id)}
           onChanged={() => {
             list.reload()
+            onChanged()
+          }}
+        />
+      ) : null}
+
+      {/* ── 已否决：否决黑名单（内容级）─────────────────────── */}
+      {view === 'dismissed' ? (
+        <DismissedView
+          onChanged={() => {
+            review.reload()
             onChanged()
           }}
         />
@@ -1793,6 +1804,169 @@ function TrashView({
                 })}
               </div>
             ) : null}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/** 否决来源 → 给用户看的标签（返回值即 i18n 键，外面套 `t()`）。 */
+function dismissedSource(reason: string): string {
+  switch (reason) {
+    case 'refuted':
+      return '被反驳'
+    case 'removed':
+      return '被删除'
+    case 'review-reject':
+      return '拒绝建议'
+    default:
+      return '已否决'
+  }
+}
+
+/**
+ * 否决黑名单视图。
+ *
+ * ── 为什么需要这一页（而不是只靠回收站）─────────────────────────
+ * 黑名单拦的是「换措辞再提」：同一条内容被否掉后，后台的提取 / 蒸馏流水
+ * 换一种说法又冒出来。它有两类来源，后悔成本完全不对称：
+ *   · 被反驳 / 被删除的条目 —— 本体还在回收站，`restore` 时后端会自动
+ *     `revoke` 撤销黑名单，闭合；
+ *   · **被拒绝的派生建议（`review-reject`）** —— 这条建议根本没落过盘，
+ *     不进回收站、行也从「待确认」列表里消失（前端只看 `pending`）。
+ *     没有这一页，它就成了一条「否了再也救不回」的单向阀门。
+ * 所以这一页存在的唯一理由，是给第二类一个「移出黑名单」的出口：移出后
+ * 下一轮 extract / consolidate 会重新提起它 → 重新进「待确认」→ 再裁决。
+ *
+ * ── 为什么行尾动作是「移出黑名单」而不是「恢复」──────────────────
+ * 这里没有文件可恢复（`review-reject` 没有本体），只有一个比对面具要删。
+ * 说「恢复」会让人以为记忆条目回来了 —— 实际回来的只是「允许它再被提起」。
+ */
+function DismissedView({
+  onChanged,
+}: {
+  onChanged: () => void
+}): React.ReactElement {
+  const dismissed = useLoad(() => m.loadDismissed(), [])
+  const [busy, setBusy] = React.useState('')
+  const [note, setNote] = React.useState('')
+  const [error, setError] = React.useState('')
+
+  React.useEffect(() => {
+    if (!note) return
+    const timer = window.setTimeout(() => setNote(''), 6000)
+    return () => window.clearTimeout(timer)
+  }, [note])
+
+  const forget = async (item: m.DismissedItem): Promise<void> => {
+    setBusy(item.handle)
+    setError('')
+    try {
+      await m.forgetDismissed(item.handle)
+      setNote(t('已移出黑名单：同类内容可以被重新提起'))
+      dismissed.reload()
+      onChanged()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const clearAll = async (): Promise<void> => {
+    setBusy('__clear__')
+    setError('')
+    try {
+      const reply = await m.clearDismissed()
+      setNote(t('已清空否决清单（{n} 条）', { n: num(reply.cleared ?? 0) }))
+      dismissed.reload()
+      onChanged()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  const count = dismissed.data?.total ?? 0
+  const rows = dismissed.data?.items ?? []
+
+  return (
+    <div className='mm-trash'>
+      {error ? <div className='mm-error'>{error}</div> : null}
+
+      {/* ── 黑名单表 ─────────────────────────────────────── */}
+      <div className='mm-trash-card mm-trash-list'>
+        <div className='mm-trash-card-head'>
+          <strong className='mm-trash-card-title'>{t('已否决')}</strong>
+          <span className='mm-trash-summary'>
+            {t('{n} 条 · 这些内容不会再被自动提起', { n: num(count) })}
+          </span>
+          <span className='mm-browse-spacer' />
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            className='mm-trash-purge'
+            disabled={busy === '__clear__' || count === 0}
+            onClick={() => void clearAll()}
+          >
+            {t('清空清单')}
+          </Button>
+        </div>
+
+        {note ? <div className='mm-trash-note'>{note}</div> : null}
+
+        {dismissed.error ? (
+          <Panel loading={false} error={dismissed.error} onRetry={dismissed.reload}>{null}</Panel>
+        ) : dismissed.loading && !dismissed.data ? (
+          <Panel loading error=''>{null}</Panel>
+        ) : rows.length === 0 ? (
+          <div className='mm-trash-empty'>{t('没有否决记录')}</div>
+        ) : (
+          <div className='mm-trash-scroll'>
+            <table className='mm-trash-table'>
+              <thead>
+                <tr>
+                  <th className='mm-tt-time'>{t('否决时间')}</th>
+                  <th className='mm-dv-source'>{t('来源')}</th>
+                  <th className='mm-dv-body'>{t('内容')}</th>
+                  <th className='mm-tt-actions'>{t('操作')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(item => {
+                  const sourceLabel = dismissedSource(item.reason)
+                  return (
+                    <tr key={item.handle}>
+                      <td className='mm-tt-time'>
+                        <span className='mm-mono'>{trashTime(item.at)}</span>
+                      </td>
+                      <td className='mm-dv-source'>
+                        <span className='mm-dv-badge'>{t(sourceLabel)}</span>
+                      </td>
+                      <td className='mm-dv-body'>
+                        <span className='mm-dv-body-text' title={item.body}>
+                          {item.body}
+                        </span>
+                      </td>
+                      <td className='mm-tt-actions'>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='ghost'
+                          disabled={busy === item.handle}
+                          onClick={() => void forget(item)}
+                        >
+                          {t('移出黑名单')}
+                        </Button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
