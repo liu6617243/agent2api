@@ -1925,7 +1925,9 @@ pub async fn login_lobsterai_callback(
                 let error = state.login().reject_login_callback(&task_state, error).await;
                 return callback_page::error_response(error.status_code, provider_ref, &error.message);
             }
-            let callback = match original_callback_url(&uri, &headers) {
+            let peer = crate::server::trusted_proxies::peer_from_extensions(&extensions);
+            let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(&extensions);
+            let callback = match original_callback_url(&uri, &headers, peer, native_tls) {
                 Ok(value) => value,
                 Err(error) => {
                     return callback_page::error_response(error.status_code, provider_ref, &error.message)

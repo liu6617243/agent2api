@@ -377,8 +377,13 @@ pub async fn mcp_vision(
 ///
 /// 与另外三个 MCP 端点同一套骨架：鉴权由 `mcp_post` 内部做（`/mcp` 前缀不在
 /// `require_api_key` 的判定范围里，见 http.rs 的注释）。
-pub async fn mcp_memory(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    mcp_post(&state, headers, body, McpServerKind::Memory).await
+pub async fn mcp_memory(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
+    mcp_post(&state, headers, &extensions, body, McpServerKind::Memory).await
 }
 
 pub async fn mcp_image_generation(
