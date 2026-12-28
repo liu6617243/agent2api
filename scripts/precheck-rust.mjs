@@ -273,25 +273,38 @@ function skipAttributes(mask, at, end) {
 }
 
 /// 解析 `{ ... }` 里的字段名集合。`pub` / `pub(crate)` 前缀都吃掉。
+/// 同时返回 `cached`（带 `#[cfg(...)]` 属性门控的字段名集合）：这些字段在
+/// 某个 platform/feature 配置下**合法缺席**，E0063 判定时不能把它们算作「必须
+/// 出现」（2026-12-28 上游给 `ShimSetup` 加 `#[cfg(windows)] exe_path` 之后，
+/// `#[cfg(not(windows))]` 的构造点被误报）。
+/// 判据：字段自己的**紧邻属性**含 `#[cfg(...)]`（`skipAttributes` 会连带跳掉
+/// `pub` 等多行属性，这里只看是否出现过 `#[cfg`）。字段上方 doc 注释不算门控。
 function fieldNames(mask, open, close) {
   const fields = new Set()
+  const cached = new Set()
   for (const part of splitTopLevel(mask, open + 1, close)) {
     const start = skipAttributes(mask, part.at, part.end)
+    const attrs = mask.slice(part.at, start)
     const chunk = mask.slice(start, part.end)
     const ident = /^(?:pub(?:\s*\([^)]*\))?\s+)?([A-Za-z_]\w*)\s*:/.exec(chunk)
-    if (ident) fields.add(ident[1])
+    if (ident) {
+      fields.add(ident[1])
+      if (/#\s*\[\s*cfg\b/.test(attrs)) cached.add(ident[1])
+    }
   }
-  return fields
+  return { fields, cached }
 }
 
 /// 登记一个类型。同名类型可能有多个定义：合并字段而不是覆盖。
-function merge(types, key, file, open, fields) {
+function merge(types, key, file, open, parsed) {
+  const { fields, cached } = parsed
   let item = types.get(key)
   if (!item) {
-    item = { fields: new Set(), opens: new Set(), files: new Set() }
+    item = { fields: new Set(), cached: new Set(), opens: new Set(), files: new Set() }
     types.set(key, item)
   }
   for (const field of fields) item.fields.add(field)
+  if (cached) for (const field of cached) item.cached.add(field)
   item.opens.add(open)
   item.files.add(file)
 }
@@ -430,10 +443,16 @@ function scanLiterals(files, types, enumBodies = new Map()) {
         // `/^\s*(\w+)\s*:/` 只认 `name: value` 形式是对的（简写写不出「未定义
         // 字段」这种错，编译器会自己报未解析的变量），但**漏写检查**必须把
         // 简写也算作「写了这个字段」，否则整仓 700 多处全是假错（2026-12-04）。
-        const ident = /^\s*([A-Za-z_]\w*)\s*(?::|$)/.exec(text)
+        // 字段前可能带属性（如 `#[cfg(windows)] exe_path: String::new(),`）——
+        // 与 `fieldNames` 那边对称：先 `skipAttributes` 剥掉属性再认字段名。
+        // 否则带 cfg 门控的字段会被漏计 → 误报 E0063（2026-12-28 上游给
+        // `McpHub`/`ShimSetup` 加 `#[cfg(windows)] exe_path` 后复现）。
+        const fieldStart = skipAttributes(mask, part.at, part.end)
+        const fieldText = mask.slice(fieldStart, part.end)
+        const ident = /^\s*([A-Za-z_]\w*)\s*(?::|$)/.exec(fieldText)
         if (!ident) continue
         seenFields.add(ident[1])
-        if (/^\s*[A-Za-z_]\w*\s*:/.test(text) && !decl.fields.has(ident[1])) {
+        if (/^\s*[A-Za-z_]\w*\s*:/.test(fieldText) && !decl.fields.has(ident[1])) {
           problems.push({
             type: key,
             field: ident[1],
@@ -445,8 +464,12 @@ function scanLiterals(files, types, enumBodies = new Map()) {
       }
       // 反向：定义里有、这里没写、且没有 `..` → E0063。
       // `decl.opens.has(open)` 已在上面挡掉定义点本身；这里再挡同名多定义。
+      // 带 `#[cfg(...)]` 门控的字段（如 `#[cfg(windows)] exe_path`）在某个
+      // 配置下合法缺席，不参与「必须出现」的判定（宁漏不误，Windows 编译由 CI 兜底）。
       if (!hasRest && decl.files.size === 1) {
-        const absent = [...decl.fields].filter(field => !seenFields.has(field))
+        const absent = [...decl.fields].filter(
+          field => !seenFields.has(field) && !(decl.cached && decl.cached.has(field))
+        )
         if (absent.length) {
           missing.push({
             type: key,
