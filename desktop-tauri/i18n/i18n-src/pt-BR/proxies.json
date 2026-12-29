@@ -427,7 +427,6 @@
   "名字与端口在 {provider} 里改；启用可在本页关闭": "Nome e porta são editados no {provider}; você pode desativar nesta página",
   "存放位置要填绝对路径，例如 D://proxy-kernel": "O local deve ser um caminho absoluto, ex.: D://proxy-kernel",
   "已有手动配置和 {provider} 端点引用不受影响。仍可添加 HTTP / SOCKS5 地址、同步 {provider} 端点并测试连通性；{provider} 由你自行安装和运行。": "Configurações manuais e referências de endpoint do {provider} existentes não são afetadas. Você ainda pode adicionar endereços HTTP / SOCKS5, sincronizar endpoints do {provider} e testar a conectividade. Instale e execute o {provider} por conta própria.",
-  "所属订阅已停用，本页启用不生效 —— 到「订阅管理」里启用它": "A assinatura dele está desativada, então ativar aqui não tem efeito — ative em \"Gerenciar assinaturas\"",
   "所属订阅已删除，可手动删除清理": "A assinatura dele foi excluída; você pode remover esta entrada para limpar",
   "手动代理与 {provider} 同步仍然保留": "Proxies manuais e a sincronização com {provider} continuam disponíveis",
   "未分配端口": "Sem porta atribuída",

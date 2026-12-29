@@ -427,7 +427,6 @@
   "名字与端口在 {provider} 里改；启用可在本页关闭": "Name and port are edited in {provider}; you can disable it on this page",
   "存放位置要填绝对路径，例如 D://proxy-kernel": "Location must be an absolute path, e.g. D://proxy-kernel",
   "已有手动配置和 {provider} 端点引用不受影响。仍可添加 HTTP / SOCKS5 地址、同步 {provider} 端点并测试连通性；{provider} 由你自行安装和运行。": "Existing manual configurations and {provider} endpoint references are not affected. You can still add HTTP / SOCKS5 addresses, sync {provider} endpoints and test connectivity. Install and run {provider} separately.",
-  "所属订阅已停用，本页启用不生效 —— 到「订阅管理」里启用它": "Its subscription is disabled, so enabling it here has no effect — enable it in \"Subscription manager\"",
   "所属订阅已删除，可手动删除清理": "Its subscription was deleted; you can remove this entry to clean up",
   "手动代理与 {provider} 同步仍然保留": "Manual proxies and {provider} sync are still available",
   "未分配端口": "No port assigned",

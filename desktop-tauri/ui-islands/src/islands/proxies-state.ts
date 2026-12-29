@@ -276,9 +276,14 @@ function isDisabledItem(item: ProxyPoolItem): boolean {
  *
  * 这种 off **本页改不动**（本地开关改不了来源侧），所以开关要禁用并说明
  * 去哪儿改 —— 否则用户点一下、开关又弹回原位，只会以为是界面坏了。
+ *
+ * 只对 Clash 条目成立：订阅节点没有节点级来源开关（订阅停用会整条从池里
+ * 摘掉），本页禁用写的是 `localDisabled`，不存在「来源侧关着」这一态。
+ * 2026-12-29：旧逻辑曾把订阅禁用写成 `enabled: false`，这里再按订阅命中
+ * 就会把开关锁死（点不回来）。
  */
 export function isMirrorOffItem(item: ProxyPoolItem): boolean {
-  return isReadonlyPoolItem(item) && item.enabled === false && item.localDisabled !== true
+  return isClashItem(item) && item.enabled === false && item.localDisabled !== true
 }
 
 /**
@@ -371,7 +376,9 @@ export function enableHint(item: ProxyPoolItem, provider: string): string | unde
   if (isOrphanSubscriptionItem(item)) return ORPHAN_SUBSCRIPTION_HINT
   if (item.localDisabled === true) return LOCAL_DISABLED_HINT
   if (isMirrorOffItem(item)) return mirrorOffHint(provider)
-  if (isSubscriptionItem(item)) return SUB_ENABLE_HINT
+  // 订阅节点 `enabled: false` = 旧逻辑写下的本页禁用（见 isMirrorOffItem），
+  // 提示按「本页禁用、点开即恢复」说；开着时说明禁用会关掉本地监听端口
+  if (isSubscriptionItem(item)) return item.enabled === false ? LOCAL_DISABLED_HINT : SUB_ENABLE_HINT
   if (isClashItem(item)) return clashEnableHint(provider)
   return undefined
 }

@@ -412,6 +412,14 @@ pub fn is_enabled(item: &Value) -> bool {
         && !matches!(item.get("localDisabled"), Some(Value::Bool(true)))
 }
 
+/// 来源侧启用位（给前端的 `sourceEnabled`）。
+///
+/// 订阅节点没有节点级来源开关（订阅被停用 / 删除时整条从池里摘掉），恒 true；
+/// Clash 条目才按客户端快照的镜像值（`enabled: false` = 客户端里停用）。
+fn source_enabled(item: &Value) -> bool {
+    is_subscription(item) || !matches!(item.get("enabled"), Some(Value::Bool(false)))
+}
+
 /// **subscription 分支不经过账号代理那条链**：节点地址是内核起的本地监听器
 /// （http://127.0.0.1:端口），端口存在条目自身里（内核的端口注册表在同步时
 /// 写进来的），直接构造 Resolved —— 不查内核状态（内核停了时条目照常显示，
@@ -564,7 +572,10 @@ fn describe_item_with(
         // 订阅条目会显示成「手动」，删除按钮还会亮起来。
         "source": text_of(item, "source"),
         "enabled": is_enabled(item),
-        "sourceEnabled": !matches!(item.get("enabled"), Some(Value::Bool(false))),
+        // 来源侧启用位：订阅节点没有节点级来源开关（订阅停用会整条从池里摘掉），
+        // 恒 true —— 旧逻辑把本页禁用写成 `enabled: false`，照实派生会让前端
+        // 当成「来源侧关着」把开关锁死（2026-12-29）。Clash 仍按客户端镜像值。
+        "sourceEnabled": source_enabled(item),
         "localDisabled": matches!(item.get("localDisabled"), Some(Value::Bool(true))),
         // 三种来源都能从本页移除：manual 真删；Clash / 订阅只删本地显示
         //（写墓碑，下次同步不再重建）。能不能删不再取决于来源。
@@ -674,6 +685,36 @@ pub struct EnabledChange {
     pub source: String,
 }
 
+/// 把一次启停写到条目上（纯函数，便于单测）。
+///
+/// · 镜像条目（clash / subscription）：写**本地开关** `localDisabled`，不改
+///   `enabled`（来源侧镜像值，见文件头）。subscription 以前落到 else 直接改写
+///   `enabled`，禁用后前端把 `enabled: false` 当成「来源侧关着」锁死开关
+///   （2026-12-29 修），这里同时清掉旧逻辑留下的 `enabled: false` 脏值；
+/// · manual：开关就是它自己的 `enabled`。
+fn apply_enabled_switch(item: &mut Value, enabled: bool) -> Result<(), String> {
+    let clash = is_clash(item);
+    let subscription = is_subscription(item);
+    let Some(object) = item.as_object_mut() else {
+        return Err("代理条目形状异常".to_string());
+    };
+    if clash || subscription {
+        if enabled {
+            object.remove("localDisabled");
+        } else {
+            object.insert("localDisabled".to_string(), Value::Bool(true));
+        }
+        if subscription {
+            // 订阅没有节点级来源开关：`enabled` 归一化为「来源侧启用」。
+            // 不清掉旧脏值的话 `is_enabled` 仍判禁用（启用点了也打不开）。
+            object.remove("enabled");
+        }
+    } else {
+        object.insert("enabled".to_string(), Value::Bool(enabled));
+    }
+    Ok(())
+}
+
 pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
     let _guard = mutation_lock();
     let mut items = read_items();
@@ -685,19 +726,10 @@ pub fn set_enabled(id: &str, enabled: bool) -> Result<EnabledChange, String> {
         let provider = crate::server::core::clash::clash_snapshot().provider_label();
         return Err(format!("这条在 {provider} 里是停用的，请到 {provider} 里打开它"));
     }
-    let Some(object) = items[index].as_object_mut() else {
-        return Err("代理条目形状异常".to_string());
-    };
-    if clash {
-        if enabled {
-            object.remove("localDisabled");
-        } else {
-            object.insert("localDisabled".to_string(), Value::Bool(true));
-        }
-    } else {
-        object.insert("enabled".to_string(), Value::Bool(enabled));
+    apply_enabled_switch(&mut items[index], enabled)?;
+    if let Some(object) = items[index].as_object_mut() {
+        object.insert("updatedAt".to_string(), Value::from(logging::now_ms()));
     }
-    object.insert("updatedAt".to_string(), Value::from(logging::now_ms()));
     write_items(&items)?;
     logging::log("[Proxies]", &format!("{}代理「{name}」", if enabled { "✅ 启用" } else { "⏸️ 禁用" }));
     Ok(EnabledChange { name, enabled, source })
@@ -1672,5 +1704,56 @@ mod tests {
         assert_eq!(migrated["listenerUid"], "🇹🇼 台湾08");
         assert_eq!(migrated["name"], "🇹🇼 台湾08");
         assert_eq!(migrated["port"], 18004);
+    }
+
+    /// 2026-12-29：订阅节点的本页禁用以前落到 else 直接改写 `enabled`
+    ///（来源侧镜像值），刷新后前端把 `enabled: false` 当成「来源侧关着」锁死
+    /// 开关，再也点不回来。现在订阅与 Clash 同走 `localDisabled`，且
+    /// `sourceEnabled` 对订阅恒 true。
+    #[test]
+    fn subscription_toggle_writes_local_disabled_and_clears_legacy_enabled_false() {
+        let mut sub = json!({
+            "id": "px_sub_h02",
+            "name": "Sub · H02",
+            "source": "subscription",
+            "providerId": "sub_1",
+            "node": "H02",
+            "enabled": false, // 旧逻辑留下的脏值
+            "port": null,
+        });
+        // 旧脏值仍让有效启用为关（is_enabled 看 enabled 与 localDisabled 两处），
+        // 但来源侧位恒 true —— 前端据此不再锁死开关
+        assert!(!is_enabled(&sub));
+        assert!(source_enabled(&sub));
+
+        // 禁用：写 localDisabled、清掉 enabled 脏值
+        apply_enabled_switch(&mut sub, false).unwrap();
+        assert_eq!(sub.get("localDisabled"), Some(&Value::Bool(true)));
+        assert!(sub.get("enabled").is_none());
+        assert!(!is_enabled(&sub));
+        assert!(source_enabled(&sub));
+
+        // 启用：清 localDisabled，有效启用恢复（旧数据点一下就能打开）
+        apply_enabled_switch(&mut sub, true).unwrap();
+        assert!(sub.get("localDisabled").is_none());
+        assert!(sub.get("enabled").is_none());
+        assert!(is_enabled(&sub));
+        assert!(source_enabled(&sub));
+
+        // 手工条目：开关就是它自己的 enabled，不写 localDisabled
+        let mut manual = manual_item("px_manual");
+        apply_enabled_switch(&mut manual, false).unwrap();
+        assert_eq!(manual["enabled"], false);
+        assert!(manual.get("localDisabled").is_none());
+        assert!(!is_enabled(&manual));
+
+        // Clash 条目：客户端停用（enabled:false）仍按来源侧镜像值
+        let mut clash = clash_item("px_clash_off", "node-off", false);
+        assert!(!source_enabled(&clash));
+        apply_enabled_switch(&mut clash, true).unwrap();
+        assert!(clash.get("localDisabled").is_none());
+        assert_eq!(clash["enabled"], false);
+        assert!(!is_enabled(&clash));
+        assert!(!source_enabled(&clash));
     }
 }

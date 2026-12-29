@@ -267,14 +267,14 @@ function ProxiesPage() {
       }
       case 'state': {
         const clashBroken = item.source === 'clash' && canRemoveItem(item)
-        /* 来源侧本身就关着的镜像条目（Clash 里那条监听器停用 / 订阅被停用）：
-           本地开关改不了它，禁用并指路 —— 否则点一下弹回原位，像界面坏了 */
-        const sourceOff = isReadonlyPoolItem(item) && item.sourceEnabled === false
+        /* 来源侧本身就关着的镜像条目（Clash 里那条监听器停用）：本地开关改不了它，
+           禁用并指路 —— 否则点一下弹回原位，像界面坏了。订阅节点没有节点级来源
+           开关（本页禁用写 localDisabled），不适用 —— 2026-12-29 前这里把订阅
+           旧数据的 enabled:false 当来源侧关着，开关被锁死、还错指去「订阅管理」 */
+        const sourceOff = isClashItem(item) && item.sourceEnabled === false
         return <Switch checked={item.enabled !== false} disabled={locked || sourceOff}
           title={sourceOff
-            ? item.source === 'subscription'
-              ? t('所属订阅已停用，本页启用不生效 —— 到「订阅管理」里启用它')
-              : t('这条在 {provider} 里是停用的，本页启用不生效 —— 到 {provider} 里打开它', { provider })
+            ? t('这条在 {provider} 里是停用的，本页启用不生效 —— 到 {provider} 里打开它', { provider })
             : clashBroken
               ? t('未检测到对应的 {provider} 端口；可关闭开关或直接删除清理', { provider })
               : enableHint(item, provider)}
