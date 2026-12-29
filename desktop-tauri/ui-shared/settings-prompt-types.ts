@@ -1,6 +1,6 @@
 import type { Translate } from './assistant-read-types'
 
-export type PromptMode = 'passthrough' | 'custom' | 'append'
+export type PromptMode = 'passthrough' | 'custom' | 'append' | 'fujiang'
 export type PromptField = 'provider' | 'client' | 'model' | 'upstream_model'
 export type PromptOperator = 'is' | 'is_not' | 'contains' | 'not_contains' | 'glob' | 'regex'
 export type PromptLogic = 'all' | 'any'
@@ -16,7 +16,7 @@ export type PromptCondition = {
 export type PromptContent = { mode: PromptMode; file: string; text: string }
 export type PromptContentView = PromptContent & {
   effectiveText: string
-  source: 'none' | 'builtin' | 'inline' | 'file'
+  source: 'none' | 'builtin' | 'inline' | 'file' | 'fujiang'
   lines: number
   fileError: string | null
 }
@@ -86,6 +86,7 @@ export function modeLabel(mode: PromptMode, t: Translate): string {
   switch (mode) {
     case 'custom': return t('替换')
     case 'append': return t('追加')
+    case 'fujiang': return t('清道夫')
     default: return t('透传')
   }
 }
@@ -94,13 +95,15 @@ export function modeHint(mode: PromptMode, t: Translate): string {
   switch (mode) {
     case 'custom': return t('移除客户端的系统提示词和开发者指令，改用这份提示词。')
     case 'append': return t('保留客户端提示词，再追加这份提示词。')
+    case 'fujiang': return t('用内置的清道夫规则替换客户端系统提示词，正文固定不可改。')
     default: return t('保留客户端提示词，不追加或替换。')
   }
 }
 
 export function sourceLabel(content: PromptContentView, t: Translate): string {
   if (content.mode === 'passthrough') return t('原样出站')
-  const label = content.source === 'inline' ? t('自定义正文') : content.source === 'file' ? t('文件') : t('内置默认')
+  const label = content.source === 'inline' ? t('自定义正文') : content.source === 'file' ? t('文件')
+    : content.source === 'fujiang' ? t('内置清道夫规则') : t('内置默认')
   return content.lines ? t('{source} · {lines} 行', { source: label, lines: content.lines }) : label
 }
 

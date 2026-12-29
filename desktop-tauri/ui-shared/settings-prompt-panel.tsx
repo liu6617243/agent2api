@@ -176,9 +176,9 @@ export function PromptSettingsPanel({ api, t, active = true }: { api: PromptApi;
             if (next) void commit({ ...draft, fallback: { ...draft.fallback, mode: next as PromptMode } })
           }}>
             <SelectTrigger aria-label={t('兜底动作')}><SelectValue>{modeLabel(draft.fallback.mode, t)}</SelectValue></SelectTrigger>
-            <SelectContent>{(['custom', 'append', 'passthrough'] as const).map(mode => <SelectItem key={mode} value={mode}>{modeLabel(mode, t)}</SelectItem>)}</SelectContent>
+            <SelectContent>{(['custom', 'append', 'fujiang', 'passthrough'] as const).map(mode => <SelectItem key={mode} value={mode}>{modeLabel(mode, t)}</SelectItem>)}</SelectContent>
           </Select>
-          <Button variant='outline' size='sm' disabled={busy} onClick={() => setEditing({ fallback: true })}>{t('编辑正文')}</Button>
+          <Button variant='outline' size='sm' disabled={busy || draft.fallback.mode === 'fujiang'} onClick={() => setEditing({ fallback: true })}>{t('编辑正文')}</Button>
           <span className='sp-muted'>{sourceLabel(draft.fallback, t)}</span>
         </div>
       </div>
