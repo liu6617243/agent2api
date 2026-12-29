@@ -2112,6 +2112,5 @@
   "选好模型后这条配置才会生效。": "",
   "透传 = 不动客户端 system；替换 = 删掉客户端的 system / developer，换成网关提示词；追加 = 保留客户端内容，在最前面多插一条。": "",
   "默认关闭，先配置好再开启；关闭后配置会保留。": "",
-  "默认关闭，配置与词表不参与云同步。开启后生图/改图与独立识图接口会被拒绝以防漏脱敏；原生思考块与签名块保持原样。": "Disabled by default; settings and term lists are excluded from cloud sync. While enabled, image generation/editing and standalone vision endpoints are rejected to prevent unmasked leaks. Native thinking and signature blocks are preserved.",
-  "用内置的清道夫规则替换客户端系统提示词，正文固定不可改。": "Replace the client’s system prompt with the built-in Scavenger rule; the text is fixed and not editable."
+  "默认关闭，配置与词表不参与云同步。开启后生图/改图与独立识图接口会被拒绝以防漏脱敏；原生思考块与签名块保持原样。": "Disabled by default; settings and term lists are excluded from cloud sync. While enabled, image generation/editing and standalone vision endpoints are rejected to prevent unmasked leaks. Native thinking and signature blocks are preserved."
 }

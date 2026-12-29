@@ -51,7 +51,7 @@ export function PromptRuleCreateDialog({ view, t, onSave, onClose }: {
           </div>
         </div>
         <PromptRuleFields rule={rule} view={view} disabled={busy} t={t} immediate onChange={setRule} />
-        {rule.mode !== 'passthrough' && rule.mode !== 'fujiang' ? <div className='sp-editor-section'>
+        {rule.mode !== 'passthrough' ? <div className='sp-editor-section'>
           <div className='sp-body-source'>
             <span className='sp-editor-label'>{t('提示词')}</span>
             <SegmentedControl value={source} disabled={busy} aria-label={t('提示词来源')} onValueChange={setSource}

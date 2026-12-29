@@ -97,13 +97,13 @@ export function PromptRuleFields({ rule, view, disabled, t, immediate = false, o
       <div className='sp-editor-head'>
         <span className='sp-editor-label'>{t('动作')}</span>
         <SegmentedControl value={rule.mode} disabled={disabled} aria-label={t('提示词动作')}
-          options={(['custom', 'append', 'fujiang', 'passthrough'] as const).map(mode => ({ value: mode, label: modeLabel(mode, t) }))}
+          options={(['custom', 'append', 'passthrough'] as const).map(mode => ({ value: mode, label: modeLabel(mode, t) }))}
           onValueChange={(mode: PromptMode) => patch({ mode })} />
         <span className='sp-mode-hint'>{modeHint(rule.mode, t)}</span>
       </div>
       {onEditBody ? <div className='sp-prompt-line'>
         <span className='sp-editor-label'>{t('提示词')}</span>
-        {rule.mode !== 'fujiang' ? <Button variant='outline' size='sm' disabled={disabled} onClick={onEditBody}>{t('编辑正文')}</Button> : null}
+        <Button variant='outline' size='sm' disabled={disabled} onClick={onEditBody}>{t('编辑正文')}</Button>
         <span className='sp-muted'>{sourceLabel(rule, t)}</span>
       </div> : null}
       {rule.fileError ? <p role='alert' className='sp-error'>{rule.fileError}</p> : null}
@@ -148,7 +148,7 @@ export function PromptRuleRow({ rule, index, total, open, view, disabled, t, onT
           {!rule.conditions.length ? t('未设置条件') : null}
         </span>
       </Button>
-      <Badge className='sp-rule-mode' shape='tag' variant={rule.mode === 'custom' ? 'brand' : rule.mode === 'append' ? 'info' : rule.mode === 'fujiang' ? 'success' : 'outline'}>{modeLabel(rule.mode, t)}</Badge>
+      <Badge className='sp-rule-mode' shape='tag' variant={rule.mode === 'custom' ? 'brand' : rule.mode === 'append' ? 'info' : 'outline'}>{modeLabel(rule.mode, t)}</Badge>
       <div className='sp-rule-tools'>
         <Button variant='ghost' size='icon-sm' disabled={disabled || index === 0} aria-label={t('上移规则')} onClick={() => onMove(-1)}><Arrow direction='up' /></Button>
         <Button variant='ghost' size='icon-sm' disabled={disabled || index === total - 1} aria-label={t('下移规则')} onClick={() => onMove(1)}><Arrow direction='down' /></Button>
