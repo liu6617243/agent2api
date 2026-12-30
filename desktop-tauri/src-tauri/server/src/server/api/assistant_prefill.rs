@@ -13,12 +13,14 @@
 //!
 //! ── 写盘位置 ────────────────────────────────────────────────
 //! `config` 的 `assistantPrefill` / `assistantPrefillText` 键（统一库 `kv` 表里的
-//! 配置行），默认关。转发层逐请求读快照，改完下一个请求立即生效，不重启进程。
+//! 配置行），**默认开启**（缺失按 true 读，见 `config::load`）。转发层逐请求读
+//! 快照，改完下一个请求立即生效，不重启进程。
 //!
-//! ── 没有设置页开关（本期）──────────────────────────────────
-//! 前端设置页还没有这两个控件（要动 `ui-islands` 的 state / i18n / 面板四处）。
-//! 在那之前用这个接口开关：`curl -X PUT http://127.0.0.1:3065/api/assistant-prefill
-//! -d '{"assistantPrefill":true}'`（挂 protected，要带面板鉴权头）。
+//! ── 前台没有卡片（用户 2026-12-30 定）──────────────────────
+//! 默认开之后它就是个「自动生效」的层，没必要在网关设置页单独占一张卡（与
+//! 判拒重试同一处置）。要关或换锚文本走这个接口：`curl -X PUT
+//! http://127.0.0.1:3065/api/assistant-prefill -d '{"assistantPrefill":false}'`
+//! （挂 protected，要带面板鉴权头）。
 
 use axum::body::Bytes;
 use axum::extract::State;

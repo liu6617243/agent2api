@@ -353,9 +353,12 @@ pub(super) async fn send_body<'a>(
     // 插在提示词层**之后**：先让 `rewrite` 把 system 换成网关那套，再往
     // `messages` 尾部追加一条 assistant 锚定消息（「已经开口」的半截回答）。
     // 四条闸门（首轮 / 非思考 / 无工具 / 最后是 user）在 `prefill::apply` 里，
-    // 本层只负责「开关开着就试一次」。默认关闭（`assistantPrefill=false`）。
+    // 本层只负责「开关开着就试一次」。**默认开启**（`assistantPrefill=true`，
+    // 要关用 `PUT /api/assistant-prefill`）。
+    // 压缩 / 标题路由（`compact_routed` / `title_routed`）不插：它们要的是
+    // 摘要与标题，预填会把「接着写」的形态套到摘要上（答复从锚文本之后开始）。
     let after_prefill = match ctx.prefill_text {
-        Some(anchor) => match super::prefill::apply(
+        Some(anchor) if !ctx.compact_routed && !ctx.title_routed => match super::prefill::apply(
             after_prompt.as_ref(),
             anchor,
             wire.as_ref().and_then(|target| target.reasoning.as_deref()),
@@ -374,7 +377,7 @@ pub(super) async fn send_body<'a>(
             }
             None => after_prompt,
         },
-        None => after_prompt,
+        _ => after_prompt,
     };
     // ── ①.6 判拒重试的档位文本（见 `upstream::refusal_retry` 模块头）──────
     // `refusal_rung` 由转发层的判拒重试循环写入（0 = 首发）。升档只往 system

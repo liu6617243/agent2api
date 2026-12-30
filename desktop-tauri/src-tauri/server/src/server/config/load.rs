@@ -203,13 +203,15 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
             .get(KEY_DEVELOPER_ROLE_COMPAT)
             .and_then(Value::as_bool)
             .unwrap_or(true),
-        // 只有字面 `true` 算开启：**默认关**。它改的是发出去的对话形态（在
-        // messages 尾部多一条客户端没写过的 assistant 消息），默认开会让每一次
-        // 首轮请求都带上 —— 与 `third_party_reasoning_collapse` 同一取向。
+        // 只有字面 `false` 算关闭：**默认开**。它改的是发出去的对话形态（在
+        // messages 尾部多一条客户端没写过的 assistant 消息），但四条闸门把它
+        // 限死在「首轮 + 无工具 + 非思考 + 末条 user」这一小撮请求上，且只改
+        // 发往上游的副本 —— 默认关的代价反而落在用户的第一次真实请求上（要
+        // 手动去开才生效）。要关就显式写 false（`PUT /api/assistant-prefill`）。
         assistant_prefill: raw
             .get(KEY_ASSISTANT_PREFILL)
             .and_then(Value::as_bool)
-            .unwrap_or(false),
+            .unwrap_or(true),
         // 锚文本：空白 / 非字符串一律当「没配」，由访问器回落到内置缺省
         assistant_prefill_text: raw
             .get(KEY_ASSISTANT_PREFILL_TEXT)
