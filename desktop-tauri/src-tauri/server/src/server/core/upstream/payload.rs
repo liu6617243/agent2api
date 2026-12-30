@@ -132,6 +132,20 @@ pub(super) struct ProviderContext<'a> {
     pub prompt: crate::server::core::prompt::PromptPlan<'a>,
     /// 助手自己的 system 不受网关提示词替换、追加或降级影响。
     pub preserve_system_prompt: bool,
+    /// 本次请求的**助手预填**锚文本（`None` = 关闭；`Some` = 已开启）。
+    ///
+    /// 开关与文本在请求开始时从配置快照取一次（`assistantPrefill` /
+    /// `assistantPrefillText`，见 `config::KEY_ASSISTANT_PREFILL`）；开关开着但
+    /// 没配文本时快照已经回落到 `upstream::prefill::DEFAULT_ANCHOR`。
+    /// 是否真的插进 `messages` 由 `prefill::apply` 的四条闸门决定（首轮 / 非思考 /
+    /// 无工具 / 最后一条是 user）—— 这里只携带「要插什么」。
+    pub prefill_text: Option<&'a str>,
+    /// 判拒重试的当前档位（0 = 首发，1..=`refusal_retry::MAX_RUNGS` = 第 N 档）。
+    ///
+    /// 由 `provider_loop::dispatch` 的判拒重试循环写（每升一档 +1），
+    /// [`send_body`] 只读：把第 N 档的「交付纪律」追加到 system 末尾
+    /// （见 `upstream::refusal_retry::apply_rung`）。
+    pub refusal_rung: usize,
     /// 本次请求命中的网关 Key 的**可用提供商**白名单（R9；`None` = 不限制，
     /// 见 `core::key_scope` 模块头）。
     ///
@@ -335,11 +349,54 @@ pub(super) async fn send_body<'a>(
         }
         None => role_base,
     };
+    // ── ①.5 助手预填层（assistant prefill，见 `upstream::prefill` 模块头）──
+    // 插在提示词层**之后**：先让 `rewrite` 把 system 换成网关那套，再往
+    // `messages` 尾部追加一条 assistant 锚定消息（「已经开口」的半截回答）。
+    // 四条闸门（首轮 / 非思考 / 无工具 / 最后是 user）在 `prefill::apply` 里，
+    // 本层只负责「开关开着就试一次」。默认关闭（`assistantPrefill=false`）。
+    let after_prefill = match ctx.prefill_text {
+        Some(anchor) => match super::prefill::apply(
+            after_prompt.as_ref(),
+            anchor,
+            wire.as_ref().and_then(|target| target.reasoning.as_deref()),
+        ) {
+            Some(next) => {
+                logging::verbose(
+                    "[Upstream]",
+                    &format!(
+                        "助手预填层：已追加 assistant 锚定消息（{} 字符）provider={provider_id} messages {} → {}",
+                        anchor.chars().count(),
+                        message_count(after_prompt.as_ref()),
+                        message_count(&next),
+                    ),
+                );
+                Cow::Owned(next)
+            }
+            None => after_prompt,
+        },
+        None => after_prompt,
+    };
+    // ── ①.6 判拒重试的档位文本（见 `upstream::refusal_retry` 模块头）──────
+    // `refusal_rung` 由转发层的判拒重试循环写入（0 = 首发）。升档只往 system
+    // 末尾追加「交付纪律」，不改请求、不改采样 —— 所以这一步只碰 system。
+    let after_rung = match ctx.refusal_rung {
+        0 => after_prefill,
+        rung => match super::refusal_retry::apply_rung(after_prefill.as_ref(), rung) {
+            Some(next) => {
+                logging::verbose(
+                    "[Upstream]",
+                    &format!("判拒重试档位：已追加第 {rung} 档交付纪律 provider={provider_id}"),
+                );
+                Cow::Owned(next)
+            }
+            None => after_prefill,
+        },
+    };
     // ── ② 关键词替换层（全局词表 + 插件专属规则，核心规则见 `core::sanitize`）──
     let sanitize_options = ctx.sanitize.options();
     let body = if ctx.sanitize.applies_to(provider_id) {
         match crate::server::core::sanitize::sanitize_body_with_options(
-            after_prompt.as_ref(),
+            after_rung.as_ref(),
             &ctx.sanitize.rules,
             sanitize_options,
         ) {
@@ -349,10 +406,10 @@ pub(super) async fn send_body<'a>(
                 }
                 Cow::Owned(scrubbed)
             }
-            None => after_prompt,
+            None => after_rung,
         }
     } else {
-        after_prompt
+        after_rung
     };
     let body = if let Some(plugin_rules) = ctx.sanitize.plugin_rules_for(provider_id) {
         match crate::server::core::sanitize::sanitize_body_with_options(

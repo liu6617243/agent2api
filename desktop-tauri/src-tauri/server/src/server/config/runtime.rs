@@ -91,6 +91,14 @@ pub struct RuntimeConfig {
     /// （改完开关下一个请求就生效，不重启进程），解析一次存下来最省事。
     /// 语义与默认值见 `KEY_DEVELOPER_ROLE_COMPAT`。
     pub(super) developer_role_compat: bool,
+    /// 助手预填开关（设置页「网关 → 助手预填」，语义与默认值见
+    /// `KEY_ASSISTANT_PREFILL`）。
+    ///
+    /// 与 `developer_role_compat` 同一理由：转发层**每次发送前**都要判一次
+    /// （改完开关下一个请求就生效，不重启进程），解析一次存下来最省事。
+    pub(super) assistant_prefill: bool,
+    /// 助手预填的锚文本（`None` = 用内置缺省，见 `KEY_ASSISTANT_PREFILL_TEXT`）。
+    pub(super) assistant_prefill_text: Option<String>,
     /// 第三方模型回答完自动折叠过程开关（设置页「网关 → 第三方模型回答完自动折叠过程」）。
     ///
     /// 与 `developer_role_compat` 同一理由：协议重建层在每次下发 Responses 事件前
@@ -246,6 +254,33 @@ impl RuntimeConfig {
     /// 开发者角色兼容是否开启（转发层每次发送前判一次，见字段说明）
     pub fn developer_role_compat(&self) -> bool {
         self.developer_role_compat
+    }
+
+    /// 助手预填开关（转发层每次发送前判一次，见字段说明）
+    pub fn assistant_prefill_enabled(&self) -> bool {
+        self.assistant_prefill
+    }
+
+    /// 用户配的锚文本原值（`None` = 没配；设置页回显用，不代表开关开着）
+    pub fn assistant_prefill_text_raw(&self) -> Option<&str> {
+        self.assistant_prefill_text.as_deref()
+    }
+
+    /// 本次请求该用的**助手预填锚文本**：`None` = 关闭。
+    ///
+    /// 开关开着但没配文本时回落到内置缺省（`upstream::prefill::DEFAULT_ANCHOR`）
+    /// —— 用户只要拨一个开关就能用，想按题型换锚再写文本。
+    /// 返回值的借用来自 `&self`（请求开始时的配置快照），转发层逐请求读一次。
+    pub fn assistant_prefill_text(&self) -> Option<&str> {
+        if !self.assistant_prefill {
+            return None;
+        }
+        Some(
+            self.assistant_prefill_text
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or(crate::server::core::upstream::prefill::DEFAULT_ANCHOR),
+        )
     }
 
     /// 第三方模型回答完自动折叠过程是否开启（协议重建层每次下发前判一次，见字段说明）

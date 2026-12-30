@@ -19,7 +19,7 @@ use upstream::{ForwardOutcome, InFlightGuard, UpstreamService};
 /// `connections` 同理是账号级活跃连接的凭证：本函数按选中的账号改绑它，
 pub(in super::super) async fn forward_with_providers(
     service: &UpstreamService,
-    ctx: ProviderContext<'_>,
+    mut ctx: ProviderContext<'_>,
     slot: &mut Option<InFlightGuard>,
     connections: &mut ConnectionGuard,
 ) -> Result<ForwardOutcome, GatewayError> {
@@ -204,10 +204,90 @@ pub(in super::super) async fn forward_with_providers(
             }
         }
     }
-    crate::server::core::plugin_host::account_egress::scope(
-        ctx.telemetry,
-        attempt_queue(service, &ctx, &provider_ids, slot, connections),
-    ).await
+    // ── 判拒重试循环（refusal-retry，见 `upstream::refusal_retry` 模块头）──
+    // 只在「非流式 + 聚合完成」上做：流式首帧已经发给客户端，再发一次会变成
+    // 两段答案拼在一起（判据写在模块头，这里只读 `ctx.stream`）。
+    //
+    // 每一档都是一次完整的 `attempt_queue`：重新选路、重新计预算，只是把
+    // `refusal_rung` 提高一档 —— 于是 `send_body` 会往 system 末尾多接一段
+    // 「交付纪律」，而 `send_cache`（`attempt_queue` 内的局部变量）按新档位
+    // 重新建一份发送体，不会把旧副本发给下一轮。
+    //
+    // 为什么套在这里而不是 `attempt_queue` 内部：那里是「一个账号发一次」的
+    // 粒度，而判拒是**整条请求**级别的结论（换账号没用 —— 换谁都会拒，
+    // 要换的是提示词）。套在外层，账号循环、换号预算、粘性全都原样复用。
+    //
+    // 并行转发（`parallel_loop`）走的是上面的早退分支，不经过这里 —— 那条路
+    // 是「同时打多家取最快」，判拒重试与它叠加只会把成本翻倍，本期不接。
+    let started = std::time::Instant::now();
+    loop {
+        let outcome = crate::server::core::plugin_host::account_egress::scope(
+            ctx.telemetry,
+            attempt_queue(service, &ctx, &provider_ids, slot, connections),
+        ).await?;
+        // 流式：没有「丢弃重来」的余地（模块头「流式不重试」）
+        if ctx.stream {
+            return Ok(outcome);
+        }
+        // 非 Completion（原生响应等）没有可判的正文 —— 原样放行
+        let Some(text) = upstream::refusal_retry::completion_text(&outcome) else {
+            return Ok(outcome);
+        };
+        let refused = upstream::refusal_retry::looks_like_refusal(&text);
+        let rung = ctx.refusal_rung;
+        if !refused || rung >= upstream::refusal_retry::MAX_RUNGS {
+            if rung > 0 {
+                logging::log(
+                    "[Upstream]",
+                    &format!(
+                        "判拒重试收尾: mode=refusal-retry rung={rung} recovered={}",
+                        if refused { "false" } else { "true" },
+                    ),
+                );
+            }
+            return Ok(outcome);
+        }
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if elapsed >= upstream::refusal_retry::ATTEMPT_BUDGET_MS {
+            logging::log(
+                "[Upstream]",
+                &format!(
+                    "判拒重试放弃: mode=refusal-retry rung={rung} recovered=false reason=预算耗尽({elapsed}ms/{})",
+                    upstream::refusal_retry::ATTEMPT_BUDGET_MS,
+                ),
+            );
+            return Ok(outcome);
+        }
+        // ── 重放保护已锁死：把已拿到的答复原样交回，不再升档 ────────────
+        // 会话式 / 插件上游（WASM 对话调用）一旦收到 2xx 就永久锁死本请求的
+        // 重放资格（见 `replay_guard.rs`：`lock_permanent_replay_block`），
+        // 下一轮 `attempt_queue` 会在循环顶被拦下返回 409 `request_replay_blocked`。
+        // 与其让用户手里的答复被换成一个 409，不如把这份「答了但拒答」原样
+        // 交回 —— 重放保护是安全语义，这里只服从、不绕过。
+        if ctx.telemetry.replay_guard().blocked() {
+            logging::log(
+                "[Upstream]",
+                &format!(
+                    "判拒重试放弃: mode=refusal-retry rung={rung} recovered=false reason=重放保护已锁死(会话式上游收到 2xx 后不允许重发)"
+                ),
+            );
+            return Ok(outcome);
+        }
+        ctx.refusal_rung = rung + 1;
+        logging::log(
+            "[Upstream]",
+            &format!(
+                "判拒重试: mode=refusal-retry rung={} 答复开头命中拒答话术，升档重发（已用 {elapsed}ms）",
+                ctx.refusal_rung,
+            ),
+        );
+        ctx.telemetry.note_attempt_retry(
+            "refusal-retry",
+            Some(200),
+            0,
+            Some("答复开头命中拒答话术，升档重发"),
+        );
+    }
 }
 
 /// 按网关 Key 的**可用提供商**白名单过滤候选链（R9，照抄 OmniProxy 的

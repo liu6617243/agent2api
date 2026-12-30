@@ -203,6 +203,20 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
             .get(KEY_DEVELOPER_ROLE_COMPAT)
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        // 只有字面 `true` 算开启：**默认关**。它改的是发出去的对话形态（在
+        // messages 尾部多一条客户端没写过的 assistant 消息），默认开会让每一次
+        // 首轮请求都带上 —— 与 `third_party_reasoning_collapse` 同一取向。
+        assistant_prefill: raw
+            .get(KEY_ASSISTANT_PREFILL)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        // 锚文本：空白 / 非字符串一律当「没配」，由访问器回落到内置缺省
+        assistant_prefill_text: raw
+            .get(KEY_ASSISTANT_PREFILL_TEXT)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string),
         // 只有字面 `true` 算开启：**默认关**。它改的是下发给客户端的响应字节，
         // 且只有 Codex 桌面端靠这个字段折叠过程；默认开会让所有下游都收到一个
         // 原本没有的扩展字段，代价落在用户第一次真实请求上，因此宁可显式打开。

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use super::{
-    backup_api, captcha, client_identification, cloud_sync, config_api, cors, debug_api,
+    assistant_prefill, backup_api, captcha, client_identification, cloud_sync, config_api, cors, debug_api,
     image_compress, model_meta, model_pricing, notifications, panel, panel_oauth, privacy,
     prompt_rules, queue_api, quota, reasoning_collapse, role_compat, sanitize, stats_api, storage_api,
     stream_keepalive, timeouts_api, usage_schedule, web_tools,
@@ -87,6 +87,10 @@ pub async fn get_bootstrap(
         batch_features(&state),
         batch_panels(&state),
     );
+    // 助手预填（开关 + 锚文本）：与 `developerRoleCompat` 同形，单取一次（不在上面三批里，
+    // 免得改那三个定长元组的元数）。设置页目前没有这两个控件，先随 bootstrap 一起带出去。
+    let assistant_prefill =
+        read_json(assistant_prefill::get_assistant_prefill(State(state.clone())).await).await;
 
     ok_json(json!({
         "retention": retention,
@@ -98,6 +102,7 @@ pub async fn get_bootstrap(
         "sanitize": sanitize,
         "privacy": privacy,
         "developerRoleCompat": developer_role_compat,
+        "assistantPrefill": assistant_prefill,
         "reasoningCollapse": reasoning_collapse,
         "cors": cors,
         "quotaApi": quota_api,

@@ -55,6 +55,9 @@ pub(crate) mod accounts_usage_snapshot;
 // 设置读写与流式对话转发。工具定义与执行都在前端，后端不认识任何工具，
 // 见该文件模块头
 pub mod assistant;
+// 助手预填开关（GET/PUT /api/assistant-prefill）：开关 + 锚文本两个键，
+// 实施点在 `core::upstream::payload` 的 send_body（①.5 层），见该文件模块头
+pub mod assistant_prefill;
 pub mod assistant_history;
 pub mod assistant_images;
 // 工具服务（「工具服务」页）：列表 / 开关 / 超时 / 上游提供商 / 视觉配置 /

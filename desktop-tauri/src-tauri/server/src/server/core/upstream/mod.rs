@@ -59,7 +59,9 @@ mod multipart;
 mod native_tools;
 pub(crate) mod http_dns;
 mod network_fallback;
+pub mod prefill;
 pub mod refusal;
+pub mod refusal_retry;
 pub mod request;
 pub mod stream_timing;
 pub mod native;
@@ -678,6 +680,9 @@ impl UpstreamService {
             )
         };
         let developer_role_compat = config.developer_role_compat();
+        // 助手预填的锚文本（`None` = 关闭）：借用配置快照，随 context 一路借到
+        // `send_body` 的 ①.5 层（那里才真正往 messages 尾部追加 assistant 消息）。
+        let prefill_text = config.assistant_prefill_text();
         let prompt_request = request.telemetry.prompt_request().unwrap_or_else(|| {
             let snapshot = crate::server::config::client_identification::current();
             let defaults = crate::server::core::client::ClientSettings::default();
@@ -731,6 +736,10 @@ impl UpstreamService {
             image_compress,
             prompt,
             preserve_system_prompt,
+            prefill_text,
+            // 判拒重试的档位从 0（首发）起步，由 `provider_loop::dispatch` 的
+            // 判拒重试循环在重发时提高一档
+            refusal_rung: 0,
             key_scope: key_scope.as_ref(),
             pinned_account: pinned_account.as_deref(),
             // bool 是 Copy，直接读：不存在上面那两条的借用问题

@@ -54,6 +54,45 @@ pub fn set_developer_role_compat(enabled: bool) -> bool {
     })
 }
 
+// ─── 助手预填（assistantPrefill / assistantPrefillText）────────
+
+/// 写入助手预填开关（语义与默认值见 `KEY_ASSISTANT_PREFILL`）。
+///
+/// 与 `set_developer_role_compat` 同一模式：内存快照与 raw 底稿一起改 ——
+/// 前者让下一个请求立刻用新值（转发层逐请求读快照），后者保证写盘时不吃掉
+/// 配置里的其它字段。
+pub fn set_assistant_prefill(enabled: bool) -> bool {
+    update(|config| {
+        config
+            .raw
+            .insert(KEY_ASSISTANT_PREFILL.to_string(), Value::Bool(enabled));
+        config.assistant_prefill = enabled;
+    })
+}
+
+/// 写入助手预填锚文本（`None` / 空白 = 清掉自定义、回落内置缺省）。
+///
+/// 清空走 `raw.remove` 而不是写空串：`load` 侧对空串与非字符串同样当「没配」，
+/// 但库里留一个空串会让「到底配没配」多出第三种状态，不如删掉干净。
+pub fn set_assistant_prefill_text(text: Option<String>) -> bool {
+    let normalized = text
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    update(|config| {
+        match &normalized {
+            Some(text) => {
+                config
+                    .raw
+                    .insert(KEY_ASSISTANT_PREFILL_TEXT.to_string(), Value::String(text.clone()));
+            }
+            None => {
+                config.raw.remove(KEY_ASSISTANT_PREFILL_TEXT);
+            }
+        }
+        config.assistant_prefill_text = normalized.clone();
+    })
+}
+
 // ─── 第三方模型回答完自动折叠过程（thirdPartyReasoningCollapse）────
 
 /// 写入第三方模型回答完自动折叠过程开关。

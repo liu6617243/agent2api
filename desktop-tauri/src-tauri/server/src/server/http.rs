@@ -1133,6 +1133,16 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             "/api/developer-role-compat",
             get(api::role_compat::get_role_compat).put(api::role_compat::put_role_compat),
         )
+        // ── 助手预填（assistant prefill）开关 ──
+        // 与 /api/developer-role-compat 同形（GET 读 / PUT 写），挂 protected：
+        // 它决定出站请求的 messages 尾部要不要多一条 assistant 锚定消息
+        // （改的是发给上游的请求体）。实施点见 `core::upstream::payload` 的
+        // send_body ①.5 层，闸门见 `core::upstream::prefill` 模块头。
+        .route(
+            "/api/assistant-prefill",
+            get(api::assistant_prefill::get_assistant_prefill)
+                .put(api::assistant_prefill::put_assistant_prefill),
+        )
         // ── 第三方模型回答完自动折叠过程开关 ──
         // 与 /api/developer-role-compat 同形的单开关端点（GET 读 / PUT 写），
         // 挂 protected：它决定下发给客户端的 Responses 事件里要不要补阶段标记

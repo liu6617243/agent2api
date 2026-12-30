@@ -180,6 +180,7 @@ pub async fn get_system_info(
             "cors": snapshot.cors_enabled(),
             "quotaApi": snapshot.quota_api_enabled(),
             "developerRoleCompat": snapshot.developer_role_compat(),
+            "assistantPrefill": snapshot.assistant_prefill_enabled(),
             "thirdPartyReasoningCollapse": snapshot.third_party_reasoning_collapse(),
             "keepaliveStrip": config::strip_newline_keepalive(),
             "autoContinue": config::auto_continue(),

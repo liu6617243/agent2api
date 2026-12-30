@@ -190,6 +190,26 @@ pub const KEY_SANITIZE_FINGERPRINTS: &str = "sanitizeBlacklistFingerprints";
 /// 转换实施点见 `core::upstream::payload`（send_body 的角色归一层）。
 pub const KEY_DEVELOPER_ROLE_COMPAT: &str = "developerRoleCompat";
 
+/// 助手预填开关（config.json 键，默认关闭）。
+///
+/// 开启后转发层在**首轮**对话的 `messages` 尾部追加一条 assistant 锚定消息
+/// （「已经开口」的半截回答），把模型从「我不能…」推到「接着写…」。
+/// 实测（dsh-jailbreak 20 题 temp=0）：提示词 19.6% → 提示词 + 预填 45.0%。
+///
+/// 四条闸门（首轮 / 非思考 / 无工具 / 最后一条是 user）与注入形态见
+/// `core::upstream::prefill` 模块头；开关与文本都随请求快照走（改完下一个
+/// 请求立即生效，不重启进程）。
+///
+/// **默认关**：它改的是发出去的对话形态（多出一条客户端没写过的 assistant
+/// 消息），默认开会让每一次首轮请求都带上 —— 代价落在用户第一次真实请求上。
+pub const KEY_ASSISTANT_PREFILL: &str = "assistantPrefill";
+
+/// 助手预填的锚文本（config.json 键；空串 / 缺失 = 用内置缺省
+/// `core::upstream::prefill::DEFAULT_ANCHOR`）。
+///
+/// 想按题型换锚（比如「首模块的代码头」）就改这一项；不改也能用。
+pub const KEY_ASSISTANT_PREFILL_TEXT: &str = "assistantPrefillText";
+
 /// 第三方模型回答完自动折叠过程开关，默认关闭。
 /// 仅影响严格识别的 Codex Responses 请求；正常完成的非空回答才补最终阶段。
 /// 报表规则与来源声明不改变此开关的作用范围。
