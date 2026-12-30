@@ -16,14 +16,22 @@ export const BUILTIN_PROVIDER_ICONS: Readonly<Record<string, string>> = {
   zcode: 'assets/providers/zcode.png',
   'zcode-intl': 'assets/providers/zcode.png',
   codearts: 'assets/providers/codearts.png',
+  'codearts-cn': 'assets/providers/codearts.png',
   trae: 'assets/providers/trae.png',
   // MiniMax（本 fork 新增的国内站 provider）：官方品牌图标（粉→橙渐变圆角块 +
   // 白色声波），与「预置 API」段 Minimax Coding 模板卡（preset-providers.js 的
   // `icon: 'minimax.png'`）是同一枚文件。上游 v3.5.0-beta.1 的
   // BUILTIN_PROVIDER_ICONS 里没有这三条（上游还没接 minimax），重放时别丢。
+  // ⚠️ 上游 v3.7.9 也开始接 minimax（自带 minimax / minimax-code /
+  // minimax-code-global / minimax-cn 四条）。两边同名键值一致，
+  // 重放时**只保留本段这三条 + 上游的 minimax-cn**，别再补一遍 `minimax:`——
+  // 同名键重复会直接编译不过（TS1117）。
   minimax: 'assets/providers/minimax.png',
   'minimax-code': 'assets/providers/minimax-code.svg',
   'minimax-code-global': 'assets/providers/minimax-code.svg',
+  'trae-cn': 'assets/providers/trae.png',
+  'trae-global': 'assets/providers/trae.png',
+  'trae-intl': 'assets/providers/trae.png',
   loomy: 'assets/providers/loomy.png',
   kuku: 'assets/providers/kuku.png',
   monkeycode: 'assets/providers/monkeycode.png',
@@ -60,6 +68,36 @@ export const BUILTIN_PROVIDER_ICONS: Readonly<Record<string, string>> = {
   'chatgpt-subscription': 'assets/providers/openai.png',
   'copilot-subscription': 'assets/providers/copilot.svg',
   'gemini-subscription': 'assets/providers/gemini-cli.svg',
+  'opencode-go': 'assets/providers/opencode-go.png',
+  'opencode-zen': 'assets/providers/opencode-zen.png',
+  openrouter: 'assets/providers/openrouter.png',
+  deepseek: 'assets/providers/deepseek.png',
+  openai: 'assets/providers/openai.png',
+  anthropic: 'assets/providers/anthropic.png',
+  gemini: 'assets/providers/gemini-color.svg',
+  glm: 'assets/providers/glm.png',
+  'glm-cn': 'assets/providers/glm-cn.png',
+  'minimax-cn': 'assets/providers/minimax-cn.png',
+  kimi: 'assets/providers/kimi.svg',
+  'kimi-code': 'assets/providers/kimi.svg',
+  siliconflow: 'assets/providers/siliconflow.png',
+  'siliconflow-cn': 'assets/providers/siliconflow.png',
+  'vertex-ai': 'assets/providers/vertex-ai.svg',
+  'cloudflare-ai': 'assets/providers/cloudflare.svg',
+  'cloudflare-gateway': 'assets/providers/cloudflare.svg',
+  'volcengine-ark': 'assets/providers/volcengine-ark.png',
+  'volcengine-ark-payg': 'assets/providers/volcengine-ark.png',
+  'dashscope-cn': 'assets/providers/alicode.png',
+  'step-plan-cn': 'assets/providers/stepfun-color.svg',
+  'step-plan': 'assets/providers/stepfun-color.svg',
+  'vercel-ai': 'assets/providers/vercel.svg',
+  'modelscope-api': 'assets/providers/modelscope.png',
+  'xfyun-spark': 'assets/providers/xfyun-spark.svg',
+  'huawei-maas': 'assets/providers/huawei-maas.svg',
+  'gitee-ai': 'assets/providers/gitee-ai.svg',
+  'infini-ai': 'assets/providers/infini-ai.svg',
+  '302ai': 'assets/providers/302ai.svg',
+  zenmux: 'assets/providers/zenmux.svg',
 }
 
 // 只使用网关已校验的缓存文件，不让插件元数据变成浏览器的任意外链请求。
@@ -92,4 +130,59 @@ export function providerIconSource(icons: unknown, provider: string, resolvePath
   if (!provider || !icons || typeof icons !== 'object' || Array.isArray(icons)) return ''
   const value = (icons as Record<string, unknown>)[provider]
   return resolvePluginIconSrc(value, resolvePath) || ''
+}
+
+export type ScriptIconProviderRef = string | { id: string }
+
+function lookupBuiltinProviderIcon(rawId: string): string | undefined {
+  const normalized = rawId.trim().toLowerCase()
+  if (!normalized) return undefined
+  const direct = BUILTIN_PROVIDER_ICONS[normalized]
+  if (direct) return direct
+
+  const candidates = new Set<string>()
+  const add = (value: string) => {
+    const trimmed = value.trim()
+    if (trimmed && trimmed !== normalized) candidates.add(trimmed)
+  }
+
+  let base = normalized.replace(/-plugin(?:-[0-9a-f]{12})?$/, '')
+  if (base.startsWith('magpie-custom-')) base = base.slice('magpie-custom-'.length)
+  else if (base.startsWith('magpie-')) base = base.slice('magpie-'.length)
+  add(base)
+
+  const withoutAi = base.replace(/-ai$/, '')
+  add(withoutAi)
+
+  for (const variant of [normalized, base, withoutAi]) {
+    add(variant.replace(/-(cn|global|intl)$/, ''))
+  }
+
+  for (const candidate of candidates) {
+    const hit = BUILTIN_PROVIDER_ICONS[candidate]
+    if (hit) return hit
+  }
+  return undefined
+}
+
+/**
+ * 解析脚本插件（社区插件）图标地址：
+ * 1. 优先使用网关已下载缓存的官方图标（走 resolvePath 拼接网关地址）；
+ * 2. 若图标下载失败或缺失，则按插件提供的渠道 id 依次回退到前端内置渠道图标。
+ */
+export function resolveScriptPluginIconSrc(
+  value: unknown,
+  providers: ReadonlyArray<ScriptIconProviderRef> | null | undefined,
+  resolvePath: (path: string) => string,
+): string | undefined {
+  const cached = cachedPluginIconPath(value)
+  if (cached) return resolvePath(cached)
+  if (!providers?.length) return undefined
+  for (const item of providers) {
+    const id = typeof item === 'string' ? item : item?.id
+    if (typeof id !== 'string' || !id.trim()) continue
+    const fallback = lookupBuiltinProviderIcon(id)
+    if (fallback) return fallback
+  }
+  return undefined
 }
