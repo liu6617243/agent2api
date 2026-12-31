@@ -24,6 +24,14 @@ pub(crate) use schedule::note_account_activity;
 
 use query::UsageFailure;
 
+/// 「401 是网关 HTML 页、不是业务 401」的机器码。
+///
+/// 与插件 `workbuddy/billing/call.rs` 的 `GATEWAY_MARKUP_401_CODE` **逐字相同**
+/// （跨进程契约，两处都得改才算改）。插件在 401 响应体是网关 HTML 页时标这个码：
+/// 那种 401 不说明凭证失效，绝不能拿**一次性** refresh 去试 —— WorkBuddy 的
+/// refresh 单链轮换，试一次就把手里那份打成上一代（`12153 … Stale token`）。
+pub(crate) const GATEWAY_MARKUP_401_CODE: &str = "gateway_markup_401";
+
 pub(crate) fn current_query_deadline() -> Option<tokio::time::Instant> {
     QUERY_DEADLINE.try_with(|deadline| *deadline).ok().flatten()
 }
@@ -297,8 +305,15 @@ async fn query_usage_with_adapter(
                 );
                 return Err(UsageFailure::Request(error.message, error.code, error.status_code));
             }
-            // 不支持刷新的家直接返回原错误（CatPaw：重试必然失败，见上）
-            if error.status_code != 401 || !adapter.supports_refresh() || store.needs_relogin(id) || !*refresh_available {
+            // 不支持刷新的家直接返回原错误（CatPaw：重试必然失败，见上）。
+            // `gateway_markup_401`：401 是网关 HTML 页（非业务错误），不是凭证失效 ——
+            // 跳过续期，免得把一次性 refresh 打成上一代（见常量注释）。
+            if error.status_code != 401
+                || error.code.as_deref() == Some(GATEWAY_MARKUP_401_CODE)
+                || !adapter.supports_refresh()
+                || store.needs_relogin(id)
+                || !*refresh_available
+            {
                 return Err(UsageFailure::Request(error.message, error.code, error.status_code));
             }
             *refresh_available = false;
@@ -1080,6 +1095,36 @@ mod tests {
         assert!(res.is_err());
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!store.needs_relogin("wb-refresh-transient"));
+    }
+
+    /// 401 是网关 HTML 页（插件标 `gateway_markup_401`）时不能续期：
+    /// 那种 401 不是凭证失效，而 WorkBuddy 的 refresh 一次性 —— 拿它去试
+    /// 就把手里那份打成上一代（`12153 … Stale token`），正常续期也过不去。
+    #[tokio::test]
+    async fn query_usage_skips_refresh_for_gateway_markup_401() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("temp db");
+        seed_healthy_workbuddy(&db, "wb-gateway-401");
+        let store = AccountStore::with_db(Some(db));
+
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let adapter = MockUsageAdapter {
+            query_err: GatewayError::with_status(
+                401,
+                "上游返回 401 网关页面（非业务错误，未触发凭证刷新）：<html>401 Authorization Required</html>",
+            )
+            .with_code(GATEWAY_MARKUP_401_CODE),
+            refresh_err: GatewayError::with_status(500, "should not be called"),
+            refresh_calls: std::sync::Arc::clone(&calls),
+        };
+        let mut refresh_available = true;
+        let res = query_usage_with_adapter(&store, &adapter, "workbuddy", "wb-gateway-401", &mut refresh_available).await;
+        assert!(res.is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "网关页 401 不得触发续期");
+        assert!(!store.needs_relogin("wb-gateway-401"), "不能顺手把账号标成需重新登录");
+        assert!(refresh_available, "没发起续期就不该消耗本轮的刷新机会");
+        // 与插件 `billing/call.rs::GATEWAY_MARKUP_401_CODE` 逐字相同（跨进程契约）
+        assert_eq!(GATEWAY_MARKUP_401_CODE, "gateway_markup_401");
     }
 }
 
