@@ -392,8 +392,17 @@ impl Provider for WorkBuddyProvider {
     ///
     /// 文案逐字对齐改造前 `rotate::request_with_waf_retry` 的那三行
     /// `format!("上游返回 {status}: {message}{hint}")`。
+    /// `thinkingTags`：上游把思考直接写在 `delta.content` 里（`<thinking>…</thinking>`
+    /// / ` thinking…` / `<reasoning>` / `<thought>`），由网关的 SSE 状态机拆进
+    /// `delta.reasoning_content`。与 `repairNativeTools` 同属「下发字节改写」策略，
+    /// 开关默认关时逐字节不动。依据：上游 Agent2Providers 71128ce0（#1208）。
     fn chat_policy(&self, _body: &Value) -> Value {
-        serde_json::json!({ "repairNativeTools": true, "stableConversation": true, "network": contract::network_policy(self.region) })
+        serde_json::json!({
+            "repairNativeTools": true,
+            "thinkingTags": true,
+            "stableConversation": true,
+            "network": contract::network_policy(self.region),
+        })
     }
 
     fn classify(&self, status: u16, body: &Value) -> proto::ErrorClass {

@@ -99,11 +99,45 @@ fn next_day_reset() -> i64 {
         .saturating_sub(8 * 3_600_000)
 }
 
+/// 401 的响应体是不是「网关层 HTML 页」而不是业务 JSON。
+///
+/// ── 为什么必须分开判 ─────────────────────────────────────────────
+/// `TokenExpired` 会触发网关**强制刷新**，而 WorkBuddy 的 refresh token 是
+/// 单链轮换（用一次就换新一代、旧的立刻变「上一代」）。一次没有业务语义的
+/// 401 换来一发强制刷新，就把手里那份 refresh 打成上一代 —— 上游回
+/// `400 invalid_grant: Stale token`，之后正常续期也过不去。
+///
+/// 2026-12-31 19:55 那串就是这条链：19:54:59 登录成功 → 19:55:50 chat 200 →
+/// 19:55:52 并发的另一条 401 返回的是 openresty 的 `<html>401 Authorization
+/// Required</html>` → 判 `TokenExpired` → 19:55:54 `[Upstream] 凭证续期失败`
+/// → 20:13 `12153 … Stale token`。上游自己也在 52 秒后回过 `notBeforePolicy`。
+///
+/// 网关把非 JSON 响应体塞进 `message`（`core/upstream/request.rs` 的
+/// `UpstreamErrorDetail::to_value`：解析不出 JSON 时 payload 为空、message 是
+/// 原文前 500 字），所以这里只能按「开头是不是尖括号」认。
+fn gateway_markup(body: &Value) -> bool {
+    message(body).trim_start().starts_with('<')
+}
+
 pub(super) fn classify(status: u16, body: &Value) -> proto::ErrorClass {
     let code = code(body);
     let raw = message(body);
     let message = format!("上游返回 {status}: {raw}");
-    if status == 401 || code == Some(12153) {
+    // 12153 = 刷新端点自己回的「refresh token 不可用」，与 HTTP 状态无关，永远算凭证过期。
+    if code == Some(12153) {
+        return proto::ErrorClass::TokenExpired { message };
+    }
+    if status == 401 {
+        if gateway_markup(body) {
+            // 不判 TokenExpired：既不触发强制刷新（保住一次性 refresh），
+            // 也不换账号（Fatal 不罚账号）。文案说明原因，免得用户以为「过期了该重登」。
+            let preview: String = raw.trim().chars().take(200).collect();
+            return proto::ErrorClass::Fatal {
+                status: 401,
+                message: format!("上游返回 401 网关页面（非业务错误，未触发凭证刷新）：{preview}"),
+                upstream_code: code,
+            };
+        }
         return proto::ErrorClass::TokenExpired { message };
     }
     if restricted(body)
@@ -236,4 +270,81 @@ pub(super) fn retry(
         };
     }
     agent2api_provider_sdk::RetryDecision::Default
+}
+
+#[cfg(test)]
+mod tests {
+    //! 401 的口径：**只有业务 JSON / 12153 才算凭证过期**；网关层 HTML 401 不刷凭证。
+    //! 依据见 `gateway_markup` 的注释（2026-12-31 19:55 那次 refresh 被烧成 Stale token）。
+    use super::{classify, code};
+    use agent2api_provider_protocol as proto;
+    use serde_json::json;
+
+    /// openresty 真实吐回来的那页（报文头部截断到 200 字以内）。
+    const HTML_401: &str = "<html>\r\n<head><title>401 Authorization Required</title></head>\r\n<body>\r\n<center><h1>401 Authorization Required</h1></center>\r\n<hr><center>openresty</center>\r\n</body>\r\n</html>";
+
+    #[test]
+    fn gateway_html_401_is_fatal_and_never_forces_a_refresh() {
+        // 网关 `UpstreamErrorDetail::to_value` 的真实形态：非 JSON → payload 空、message 原文。
+        let body = json!({ "message": HTML_401 });
+        assert_eq!(code(&body), None);
+        let class = classify(401, &body);
+        let rotates = class.rotates_account();
+        match &class {
+            proto::ErrorClass::Fatal { status, message, upstream_code } => {
+                assert_eq!(*status, 401);
+                assert_eq!(*upstream_code, None);
+                assert!(message.contains("未触发凭证刷新"), "message={message}");
+                assert!(message.contains("401 Authorization Required"), "message={message}");
+            }
+            other => panic!("HTML 401 必须判 Fatal，实际 {:?}", other),
+        }
+        assert!(!rotates, "Fatal 不该轮换账号");
+    }
+
+    #[test]
+    fn white_space_before_the_markup_is_still_recognized() {
+        let body = json!({ "message": format!("\r\n  {HTML_401}") });
+        assert!(matches!(
+            classify(401, &body),
+            proto::ErrorClass::Fatal { status: 401, .. }
+        ));
+    }
+
+    #[test]
+    fn json_401_still_expires_the_token() {
+        let body = json!({ "message": "token expired" });
+        assert!(matches!(
+            classify(401, &body),
+            proto::ErrorClass::TokenExpired { .. }
+        ));
+        // 业务 JSON 带 code 也一样（非 12153）
+        let body = json!({ "code": 12001, "message": "unauthorized" });
+        assert!(matches!(
+            classify(401, &body),
+            proto::ErrorClass::TokenExpired { .. }
+        ));
+    }
+
+    #[test]
+    fn business_12153_is_token_expiry_even_with_an_html_body() {
+        // 刷新端点自己的业务码：状态码不是 401 也算凭证失效（与旧的 `status == 401 || code == 12153` 同口径）
+        let body = json!({ "code": 12153, "message": "refresh token failed: invalid_grant: Stale token" });
+        assert!(matches!(
+            classify(400, &body),
+            proto::ErrorClass::TokenExpired { .. }
+        ));
+    }
+
+    #[test]
+    fn html_bodies_on_other_statuses_keep_their_previous_verdict() {
+        // 403 / 502 / 500 的 HTML 页本来就不走 401 分支，保持 Fatal（不轮换、不刷新）
+        for status in [403u16, 500, 502] {
+            let class = classify(status, &json!({ "message": HTML_401 }));
+            match class {
+                proto::ErrorClass::Fatal { status: got, .. } => assert_eq!(got, status),
+                other => panic!("status={status} 应为 Fatal，实际 {:?}", other),
+            }
+        }
+    }
 }
