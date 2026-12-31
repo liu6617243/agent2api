@@ -1,8 +1,8 @@
-//! 跨 SSE 分片的思考标签拆解（`<thinking>` / ` thinking` / `<reasoning>` / `<thought>`）。
+//! 跨 SSE 分片的思考标签拆解（`<thinking>` / `<think>` / `<reasoning>` / `<thought>`）。
 //!
 //! ── 为什么需要它 ────────────────────────────────────────────
 //! WorkBuddy（含国际版）等上游会把思考直接写在 `delta.content` 的正文里，
-//! 用 `<thinking>…</thinking>` / ` thinking…` / `<reasoning>…</reasoning>` /
+//! 用 `<thinking>…</thinking>` / `<think>…</think>` / `<reasoning>…</reasoning>` /
 //! `<thought>…</thought>` 包起来，而不是像 OpenAI 那样另开 `reasoning_content`。
 //! 直接透传的话客户端会把这些标签连同思考原文一起当正文渲染 —— 思考块里出现
 //! 几千字「让我先看看…」的自我对白，工具调用场景下更会污染模型上下文。
@@ -13,7 +13,7 @@
 //! [`super::sse::ReasoningCoalescer`] 负责（它已有现成的思考累积与合帧下发）。
 //!
 //! ── 为什么要跟踪代码围栏 / 行内反引号 ────────────────────────
-//! 模型写代码时会在正文里**引用**这些标签（讲解 XML、贴一段带 ` thinking`
+//! 模型写代码时会在正文里**引用**这些标签（讲解 XML、贴一段带 `<think>`
 //! 的日志）。行内被反引号包住、或处在 ```` ``` ```` / `~~~` 围栏内的文本是
 //! **字面量**，不是思考标签 —— 把它们也拆走，用户看到的代码就缺了一截。
 //! 判据与上游一致：[`CodeState::is_quoted`] 为真时命中的标签按正文原样输出。
@@ -32,7 +32,7 @@
 /// 处理（`close = None`），不能当正文透传。
 const TAGS: [(&str, &str); 4] = [
     ("<thinking>", "</thinking>"),
-    (" thinking", "</think>"),
+    ("<think>", "</think>"),
     ("<reasoning>", "</reasoning>"),
     ("<thought>", "</thought>"),
 ];
@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn newline_right_after_the_close_tag_is_trimmed() {
         let mut parser = Parser::default();
-        let mut all = parser.push(" thinking想点东西</thinking>\n正文");
+        let mut all = parser.push("<think>想点东西</think>\n正文");
         all.extend(parser.finish());
         let (content, reasoning) = joined(&all);
         assert_eq!(content, "正文");
