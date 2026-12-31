@@ -639,6 +639,7 @@ pub(super) async fn attempt_queue(
         let response_protocol = sent.response_protocol;
         let antigravity_session = sent.antigravity_session;
         let native_tools = sent.native_tools;
+        let thinking_tags = sent.thinking_tags;
         let started_at = sent.started_at;
 
         // 请求成功：该账号对该模型的限额标记（如有）已失效，清除。
@@ -681,6 +682,7 @@ pub(super) async fn attempt_queue(
             subscription_native: subscription_native.is_some(),
             antigravity_session: &antigravity_session,
             native_tools,
+            thinking_tags,
             cooldown_keys: &cooldown_keys,
             sticky,
             tried_ids: &mut tried_ids,

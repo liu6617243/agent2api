@@ -25,6 +25,9 @@ pub(super) struct DeliverArgs<'a, 'b> {
     pub(super) subscription_native: bool,
     pub(super) antigravity_session: &'a str,
     pub(super) native_tools: Vec<String>,
+    /// 正文思考标签拆解开关（插件 `chat_policy.thinkingTags`，见 `upstream::sse` 模块头）。
+    /// 与 `native_tools` 同路：随本次成功结果从发送层交来，装在 `FramePolicy` 上。
+    pub(super) thinking_tags: bool,
     pub(super) cooldown_keys: &'a rotate::CooldownKeys<'a>,
     pub(super) sticky: upstream::error_policy_finish::StickyContext<'a>,
     pub(super) tried_ids: &'a mut Vec<String>,
@@ -53,6 +56,7 @@ pub(super) async fn deliver_response(
     let subscription_native = args.subscription_native;
     let antigravity_session = args.antigravity_session;
     let native_tools = args.native_tools;
+    let thinking_tags = args.thinking_tags;
     let cooldown_keys = args.cooldown_keys;
     let sticky = args.sticky;
     let tried_ids = args.tried_ids;
@@ -195,7 +199,7 @@ pub(super) async fn deliver_response(
 
     let outcome = deliver_gate(
         ctx, adapter_handle, gate, model, wire_model, response_protocol, subscription_native,
-        antigravity_session, native_tools, slot, connections,
+        antigravity_session, native_tools, thinking_tags, slot, connections,
     ).await?;
     Ok(Some(outcome))
 }
@@ -211,12 +215,14 @@ async fn deliver_gate(
     subscription_native: bool,
     antigravity_session: &str,
     native_tools: Vec<String>,
+    thinking_tags: bool,
     slot: &mut Option<InFlightGuard>,
     connections: &mut ConnectionGuard,
 ) -> Result<ForwardOutcome, GatewayError> {
     let adapter = adapter_handle.as_ref();
     let mut response_policy = frame_policy_of(adapter, &model, &wire_model, ctx.routing.group.is_some());
     response_policy.native_tools = native_tools;
+    response_policy.thinking_tags = thinking_tags;
     // ── 上游响应协议（适配器在构造请求时一并给出）──────────────────
     // 绝大多数上游说 chat SSE（`ForwardStream` / 聚合器的默认输入）；
     // 三条例外各有一台翻译状态机（见 `upstream::translate` 的模块头）：

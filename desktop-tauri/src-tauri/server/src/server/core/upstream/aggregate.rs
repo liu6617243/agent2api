@@ -156,6 +156,7 @@ async fn aggregate_frame_stream_inner(
         native_tools: super::native_tools::Repair::new(&policy.native_tools),
         rewrite: policy.rewrite,
         strip_newline_chunks: policy.strip_newline_chunks,
+        thinking: policy.thinking_tags.then(super::thinking_tags::Parser::default),
         on_delta,
         ..Default::default()
     };
@@ -210,6 +211,9 @@ async fn aggregate_frame_stream_inner(
         acc.consume_line(&tail, &telemetry)?;
     }
 
+    // 思考标签状态机压着的尾巴先入账（与流式路径 `drain_tail` 同一顺序：
+    // 残留正文/思考在前，整段正文解析出来的工具调用在后）。
+    acc.flush_thinking();
     if let Some(frame) = acc.native_tools.flush(&json!({ "id": acc.id, "model": acc.model, "created": acc.created })) {
         acc.consume_chunk(&frame, &telemetry)?;
     }
@@ -237,6 +241,10 @@ struct CompletionAccumulator {
     /// 判据与理由见 `sse::is_newline_keepalive`）。false = 与接入前逐字一致。
     strip_newline_chunks: bool,
     native_tools: super::native_tools::Repair,
+    /// 正文思考标签状态机（`Some` = 插件声明了 `thinkingTags`，见 `thinking_tags`
+    /// 模块头）。与流式路径同口径：思考片进 `reasoning`、正文片进 `content` ——
+    /// 非流式请求若跳过这一步，思考标签会整段留在最终 `content` 里。
+    thinking: Option<super::thinking_tags::Parser>,
     on_delta: Option<tokio::sync::mpsc::UnboundedSender<StreamDeltaEvent>>,
 }
 
@@ -248,6 +256,7 @@ impl CompletionAccumulator {
         };
         let data = data.trim();
         if data == "[DONE]" {
+            self.flush_thinking();
             if let Some(frame) = self.native_tools.flush(&json!({ "id": self.id, "model": self.model, "created": self.created })) {
                 self.consume_chunk(&frame, telemetry)?;
             }
@@ -257,6 +266,7 @@ impl CompletionAccumulator {
         // Node: `try { handleChunk(JSON.parse(line)) } catch { /* 非 JSON 行忽略 */ }`
         // —— 非 JSON 行静默忽略，但 handleChunk 抛出的 WorkBuddyUpstreamError 要透出
         let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            self.flush_thinking();
             if let Some(frame) = self.native_tools.flush(&json!({ "id": self.id, "model": self.model, "created": self.created })) {
                 self.consume_chunk(&frame, telemetry)?;
             }
@@ -266,6 +276,45 @@ impl CompletionAccumulator {
             self.consume_chunk(&chunk, telemetry)?;
         }
         Ok(())
+    }
+
+    /// 正文片过一遍思考标签状态机：启用时按拆解结果返回片段（**可能为空** ——
+    /// 标签前缀被分片切开时状态机要留着等下一片），未启用时原样返回一片。
+    fn split_content(&mut self, text: &str) -> Vec<super::thinking_tags::Piece> {
+        let Some(parser) = self.thinking.as_mut() else {
+            return vec![super::thinking_tags::Piece { text: text.to_string(), reasoning: false }];
+        };
+        parser.push(text)
+    }
+
+    /// 收尾：把状态机压着的尾巴按归属并入 `content` / `reasoning`（并补发一次
+    /// 增量事件）。`[DONE]`、非 JSON 行、上游 EOF 三处共用这一份 —— 与流式路径
+    /// `ReasoningCoalescer::drain_tail` 同一理由：收尾口径只能有一份，漏一处的
+    /// 表现都是「最后几个字凭空不见」。
+    fn flush_thinking(&mut self) {
+        let Some(parser) = self.thinking.as_mut() else {
+            return;
+        };
+        let pieces = parser.finish();
+        if pieces.is_empty() {
+            return;
+        }
+        let mut delta_content = String::new();
+        let mut delta_reasoning = String::new();
+        for piece in pieces {
+            if piece.reasoning {
+                self.reasoning.push_str(&piece.text);
+                delta_reasoning.push_str(&piece.text);
+            } else {
+                self.content.push_str(&piece.text);
+                delta_content.push_str(&piece.text);
+            }
+        }
+        if let Some(tx) = &self.on_delta {
+            if !delta_content.is_empty() || !delta_reasoning.is_empty() {
+                let _ = tx.send(StreamDeltaEvent { content: delta_content, reasoning: delta_reasoning });
+            }
+        }
     }
 
     fn consume_chunk(&mut self, chunk: &Value, telemetry: &RequestTelemetry) -> Result<(), GatewayError> {
@@ -324,8 +373,19 @@ impl CompletionAccumulator {
             // 「同一个请求要不要流式」才不会出现两种正文。
             let keepalive = self.strip_newline_chunks && is_newline_keepalive(chunk);
             if !keepalive && !content.is_empty() {
-                self.content.push_str(content);
-                delta_content.push_str(content);
+                // 思考标签拆解（见 `thinking_tags` 模块头）：拆出来的思考并进
+                // `reasoning`、正文并进 `content`。顺序与流式路径一致 —— 正文里
+                // 拆出的思考先入账，下面 `reasoning_content` / `reasoning` 字段的
+                // 增量再入账。
+                for piece in self.split_content(content) {
+                    if piece.reasoning {
+                        self.reasoning.push_str(&piece.text);
+                        delta_reasoning.push_str(&piece.text);
+                    } else {
+                        self.content.push_str(&piece.text);
+                        delta_content.push_str(&piece.text);
+                    }
+                }
             }
         }
         // 思考增量挂在哪个字段上，上游并不统一：`reasoning_content`（多数
@@ -732,5 +792,53 @@ mod tests {
             with_delta.body.pointer("/choices/0/message/reasoning_content"),
             plain.body.pointer("/choices/0/message/reasoning_content")
         );
+    }
+
+    /// 非流式也拆思考标签（`thinkingTags`）：正文里的 `<thinking>` 要落到
+    /// `message.reasoning_content`，`message.content` 只留可见文字 —— 与流式路径
+    /// 同口径（同一个请求要不要流式，正文不能长得不一样）。
+    #[test]
+    fn non_stream_folding_splits_thinking_tags_into_reasoning() {
+        let mut acc = CompletionAccumulator {
+            thinking: Some(super::super::thinking_tags::Parser::default()),
+            ..Default::default()
+        };
+        let telemetry = RequestTelemetry::new();
+        for content in ["<thinking>先算算", "再算算</thinking>答案<thi"] {
+            let chunk = json!({
+                "id": "c1",
+                "model": "m",
+                "created": 1,
+                "choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}],
+                "usage": Value::Null,
+            });
+            acc.consume_chunk(&chunk, &telemetry).expect("测试里的帧不该被判成上游错误");
+        }
+        // 收尾：压着的半个标签（`<thi`）要当正文吐出，不许丢字
+        acc.flush_thinking();
+        let body = acc.into_completion().body;
+        let message = &body["choices"][0]["message"];
+        assert_eq!(message["content"], "答案<thi");
+        assert_eq!(message["reasoning_content"], "先算算再算算");
+    }
+
+    /// 没声明 `thinkingTags`（默认）时聚合结果与接入前一致：标签原样留在正文里，
+    /// 不写 `reasoning_content`（老行为不能被新开关改掉）。
+    #[test]
+    fn non_stream_folding_keeps_thinking_tags_as_content_when_the_policy_is_off() {
+        let mut acc = CompletionAccumulator::default();
+        let telemetry = RequestTelemetry::new();
+        let chunk = json!({
+            "id": "c1",
+            "model": "m",
+            "created": 1,
+            "choices": [{"index": 0, "delta": {"content": "<thinking>原样保留</thinking>正文"}, "finish_reason": "stop"}],
+            "usage": Value::Null,
+        });
+        acc.consume_chunk(&chunk, &telemetry).expect("测试里的帧不该被判成上游错误");
+        let body = acc.into_completion().body;
+        let message = &body["choices"][0]["message"];
+        assert_eq!(message["content"], "<thinking>原样保留</thinking>正文");
+        assert!(message.get("reasoning_content").is_none(), "关着时不许凭空多出 reasoning_content");
     }
 }

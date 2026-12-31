@@ -61,6 +61,19 @@
 //! 关着时帧的字节与接入前逐字一致；开与不开由**适配器**回答
 //! （`ProviderAdapter::sse_strip_newline_chunks`）。判据刻意做成「宁可不丢」，
 //! 见 [`is_newline_keepalive`]。
+//!
+//! ── 思考标签拆解（`<thinking>` 等写在 delta.content 里）──────────
+//! WorkBuddy / WorkBuddy 国际版会把思考直接写进 `delta.content`（四对标签，见
+//! `thinking_tags` 的模块头），而客户端只认 `reasoning_content`。不开这项时那些
+//! 标签连同思考原文一起被当成正文下发。开启后本状态机把正文过一遍
+//! [`super::thinking_tags::Parser`]：思考片并进 `acc`（**复用现成的思考累积与
+//! 合帧下发，不新增任何帧形态**），正文片写回 `delta.content`；整片都变成思考的
+//! 帧按「纯思考帧」整帧吞掉（与上游 `reasoning_content` 增量同一条分支）。
+//! 与其它策略同口径：**默认关闭**，关着时下发字节与接入前逐字一致；由适配器在
+//! `chat_policy` 里声明（`thinkingTags`），装配点在 [`FramePolicy`]。
+//! ⚠️ 判定「这帧已被改写」必须跟着 `chunk` 走：[`ReasoningCoalescer::rewritten_frame`]
+//! 在没有任何改写项时会退回**原行字节**（`line`），而正文已经写进 `chunk` 了 ——
+//! 不告诉它「这帧脏了」，思考原文就会原样发出去（见 `split_thinking` 的第一个返回值）。
 
 use std::sync::Arc;
 
@@ -102,13 +115,16 @@ pub struct FramePolicy {
     /// 丢弃「整片只有换行」的 content 分片（见模块头与 [`is_newline_keepalive`]）
     pub strip_newline_chunks: bool,
     pub native_tools: Vec<String>,
+    /// 拆解正文里的思考标签（`<thinking>` 等，见模块头与 `thinking_tags`）。
+    /// false = 帧的字节与接入前逐字一致。
+    pub thinking_tags: bool,
 }
 
 impl FramePolicy {
     /// 只带 model 回写、其余按默认（自定义家的转发路径用它：那家的保活形态
     /// 没有实测过，不去动它的字节）
     pub fn with_rewrite(rewrite: Option<ModelRewrite>) -> Self {
-        Self { rewrite, strip_newline_chunks: false, native_tools: Vec::new() }
+        Self { rewrite, ..Self::default() }
     }
 
     /// 由**能力位 × 全局开关**装配（转发链上唯一的生产入口，见
@@ -125,7 +141,7 @@ impl FramePolicy {
     /// 单独成片的那个换行 —— 少一个换行的外观损失换掉整屏断句，值不值由用户判，
     /// 所以判权留在面板 / 环境变量上，而不是编译期替他决定。
     pub fn assembled(rewrite: Option<ModelRewrite>, declared: bool, switch_on: bool) -> Self {
-        Self { rewrite, strip_newline_chunks: declared && switch_on, native_tools: Vec::new() }
+        Self { rewrite, strip_newline_chunks: declared && switch_on, ..Self::default() }
     }
 }
 
@@ -246,6 +262,9 @@ pub struct ReasoningCoalescer {
     /// 是否已收到并下发过 `data: [DONE]` 终结帧
     done_seen: bool,
     native_tools: super::native_tools::Repair,
+    /// 正文里的思考标签状态机（`Some` = 开了 `thinking_tags`；见模块头）。
+    /// 拆出来的思考并进 `acc`，因此这里只需要「正文怎么切」这一件事的状态。
+    thinking: Option<super::thinking_tags::Parser>,
 }
 
 impl Default for ReasoningCoalescer {
@@ -267,6 +286,7 @@ impl ReasoningCoalescer {
             strip_newline_chunks: false,
             done_seen: false,
             native_tools: Default::default(),
+            thinking: None,
         }
     }
 
@@ -281,6 +301,7 @@ impl ReasoningCoalescer {
         self.native_tools = super::native_tools::Repair::new(&policy.native_tools);
         self.rewrite = policy.rewrite;
         self.strip_newline_chunks = policy.strip_newline_chunks;
+        self.thinking = policy.thinking_tags.then(super::thinking_tags::Parser::default);
         self
     }
 
@@ -354,15 +375,109 @@ impl ReasoningCoalescer {
     /// 这条路径实际不会走到），也不要制造一次客户端侧解析失败。
     pub fn finish(&mut self) -> Vec<Frame> {
         let mut out: Vec<Frame> = Vec::new();
+        self.drain_tail(&mut out);
+        out
+    }
+
+    /// 收尾：思考标签状态机的残留 → 累积的思考帧 → 原生工具调用修复的残留。
+    ///
+    /// [`Self::finish`]（流断/结束）与 `[DONE]` 分支**共用这一份**：两处各写一遍
+    /// 就是 `carries_terminal_signal` 那段注释里记的「同一份判据散成两处、只补了
+    /// 一处」的翻版 —— 漏一处的表现是「流收尾时最后一段思考或正文凭空不见」。
+    /// 顺序是有意的：残留思考先并进 `acc` 一起合帧，残留正文在那帧**之后**单独
+    /// 成帧（思考先于正文，与流内顺序一致）；工具调用修复的残留帧放最后
+    /// （它是「整段正文解析出来的调用」，只能在正文结束之后）。
+    fn drain_tail(&mut self, out: &mut Vec<Frame>) {
+        let leftover = self.take_thinking_leftover();
         if !self.acc.is_empty() {
             out.push(self.coalesced_frame());
             self.acc.clear();
+        }
+        if let Some(frame) = leftover {
+            out.push(frame);
         }
         if let Some(frame) = self.native_tools.flush(&serde_json::json!({
             "id": self.meta.id, "model": self.meta.model, "created": self.meta.created,
             "object": "chat.completion.chunk",
         })) { out.push(sse_frame(&frame)); }
-        out
+    }
+
+    /// 把思考标签状态机压着的尾巴吐出来：思考片并进 `acc`，可见正文单独成一帧返回
+    /// （没有残留正文就返回 `None`）。未启用该策略时恒 `None`；状态机自己保证
+    /// `finish()` 只生效一次，所以 `[DONE]` 与流结束先后各调一次是安全的。
+    fn take_thinking_leftover(&mut self) -> Option<Frame> {
+        let pieces = self.thinking.as_mut()?.finish();
+        let mut visible = String::new();
+        let mut reasoning = String::new();
+        for piece in pieces {
+            if piece.reasoning {
+                reasoning.push_str(&piece.text);
+            } else {
+                visible.push_str(&piece.text);
+            }
+        }
+        if !reasoning.is_empty() {
+            if self.acc.is_empty() {
+                self.reasoning_batch_id = self.reasoning_batch_id.wrapping_add(1);
+            }
+            self.acc.push_str(&reasoning);
+        }
+        if visible.is_empty() {
+            return None;
+        }
+        Some(self.text_frame("content", &visible))
+    }
+
+    /// 把 `chunk` 的 `delta.content` 过一遍思考标签状态机：思考片进 `acc`，正文片
+    /// 写回 `delta.content`。
+    ///
+    /// 返回 `(改写了, 整片都是思考)`：
+    ///   - **改写了** —— `chunk` 被原地改过了，调用方必须把这一帧按 `chunk` 重新
+    ///     序列化下发，不能退回原行字节（见模块头那条 ⚠️）；
+    ///   - **整片都是思考** —— 这帧已经没有可见正文，调用方走「纯思考帧」的累计/
+    ///     吞帧分支（否则会每片都吐一帧 `content:""`，还会顺手把攒着的思考提前
+    ///     冲掉，思考块被切成几十段、正文顺序也乱）。
+    ///
+    /// 没有 content / content 为空 / 未启用策略时返回 `(false, false)` 且不动 `chunk`。
+    /// 正文片与原文**逐字相同**（这段里没有标签、也没压着半个标签）时同样不改写，
+    /// 让后面的 `rewritten_frame` 继续走「原行字节透传」那条路。
+    fn split_thinking(&mut self, chunk: &mut Value) -> (bool, bool) {
+        let Some(parser) = self.thinking.as_mut() else {
+            return (false, false);
+        };
+        let Some(text) = chunk.pointer("/choices/0/delta/content").and_then(Value::as_str) else {
+            return (false, false);
+        };
+        if text.is_empty() {
+            return (false, false);
+        }
+        let text = text.to_string();
+        let pieces = parser.push(&text);
+        let mut visible = String::new();
+        let mut reasoning = String::new();
+        for piece in pieces {
+            if piece.reasoning {
+                reasoning.push_str(&piece.text);
+            } else {
+                visible.push_str(&piece.text);
+            }
+        }
+        if !reasoning.is_empty() {
+            if self.acc.is_empty() {
+                self.reasoning_batch_id = self.reasoning_batch_id.wrapping_add(1);
+            }
+            self.acc.push_str(&reasoning);
+        }
+        let rewrote = visible != text;
+        if rewrote {
+            if let Some(delta) = chunk
+                .pointer_mut("/choices/0/delta")
+                .and_then(Value::as_object_mut)
+            {
+                delta.insert("content".to_string(), Value::String(visible.clone()));
+            }
+        }
+        (rewrote, visible.is_empty())
     }
 
     /// 处理一行（已去掉行尾的 `\r`）
@@ -382,18 +497,11 @@ impl ReasoningCoalescer {
         let data = line[5..].trim();
         if data == "[DONE]" {
             self.done_seen = true;
-            if !self.acc.is_empty() {
-                out.push(self.coalesced_frame());
-                self.acc.clear();
-            }
-            if let Some(frame) = self.native_tools.flush(&serde_json::json!({
-                "id": self.meta.id, "model": self.meta.model, "created": self.meta.created,
-                "object": "chat.completion.chunk",
-            })) { out.push(sse_frame(&frame)); }
+            self.drain_tail(out);
             out.push(Bytes::from_static(b"data: [DONE]\n\n"));
             return;
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+        let Ok(mut chunk) = serde_json::from_str::<Value>(data) else {
             if let Some(frame) = self.native_tools.flush(&serde_json::json!({
                 "id": self.meta.id, "model": self.meta.model, "created": self.meta.created,
                 "object": "chat.completion.chunk",
@@ -434,6 +542,12 @@ impl ReasoningCoalescer {
         if self.strip_newline_chunks && is_newline_keepalive(&chunk) {
             return;
         }
+        // ── 正文里的思考标签拆解（见模块头）────────────────────────
+        // 位置在保活丢弃之后、`delta` 提取之前：拆出来的思考与上游
+        // `reasoning_content` 走同一条 `acc` 累积/合帧路径 —— 位置越靠前，
+        // 后面的 `other_delta` / `reasoning` 判据读到的就是**改写后**的
+        // `chunk`（正文被整段吃掉时 `content` 已是空串，判据自然不再当它有正文）。
+        let (content_rewrote, thoughts_only) = self.split_thinking(&mut chunk);
         let delta = chunk
             .get("choices")
             .and_then(|choices| choices.get(0))
@@ -468,7 +582,11 @@ impl ReasoningCoalescer {
         // 于是这一帧被整帧吞掉、连 `[DONE]` 处的冲刷都补不回来。
         // 客户端因此永远等不到 stop reason（Qoder 直接判 incomplete_stream
         // 且因「已吐过 tool_call 参数」拒绝重试）：见 `carries_terminal_signal`。
-        if reasoning.is_some() && !other_delta && !carries_terminal_signal(&chunk) {
+        //
+        // `thoughts_only`（正文整片被拆成思考，见 `split_thinking`）并进同一条
+        // 分支：那些思考已经进了 `acc`、这帧的 `content` 已是空串 —— 不当纯思考
+        // 帧处理就会每片吐一帧空正文，还会顺势把 `acc` 反复提前冲掉。
+        if (reasoning.is_some() || thoughts_only) && !other_delta && !carries_terminal_signal(&chunk) {
             if let Some(text) = reasoning {
                 if !text.is_empty() {
                     if self.acc.is_empty() {
@@ -489,12 +607,12 @@ impl ReasoningCoalescer {
             self.acc.clear();
         }
         if !self.native_tools.enabled() {
-            out.push(self.rewritten_frame(line, &chunk));
+            out.push(self.rewritten_frame(line, &chunk, content_rewrote));
             return;
         }
         for chunk in self.native_tools.transform(&chunk) {
             let serialized = serde_json::to_string(&chunk).ok().map(|text| format!("data: {text}"));
-            out.push(self.rewritten_frame(serialized.as_deref().unwrap_or(line), &chunk));
+            out.push(self.rewritten_frame(serialized.as_deref().unwrap_or(line), &chunk, content_rewrote));
         }
     }
 
@@ -508,10 +626,14 @@ impl ReasoningCoalescer {
     ///   也把 `""` 等价于 `null`。
     /// 其余字段一律原样透传；两项都不需要改写时返回**原行的字节**，零开销逐字节不变。
     ///
+    /// `dirty` = 调用方**已经改过** `chunk`（目前唯一来源是 `split_thinking` 把
+    /// 正文片写回 `delta.content`）。此时即使三项改写都不需要，也必须按 `chunk`
+    /// 重新序列化 —— 退回 `line`（上游原行）等于把思考原文又发了一遍。
+    ///
     /// 序列化用 `serde_json::to_string`（紧凑、无空格），与源实现
     /// `JSON.stringify(parsed)` 同形；失败时退回原行（宁可少一次改写，
     /// 也不要下发一条拼坏的帧）。
-    fn rewritten_frame(&self, line: &str, chunk: &Value) -> Frame {
+    fn rewritten_frame(&self, line: &str, chunk: &Value, dirty: bool) -> Frame {
         let Some(object) = chunk.as_object() else {
             return plain_frame(line);
         };
@@ -545,7 +667,7 @@ impl ReasoningCoalescer {
                         })
                 })
             });
-        if !need_model_rewrite && !need_finish_reason_fix && !need_delta_cleanup {
+        if !dirty && !need_model_rewrite && !need_finish_reason_fix && !need_delta_cleanup {
             return plain_frame(line);
         }
         let mut next = chunk.clone();
@@ -602,6 +724,16 @@ impl ReasoningCoalescer {
     /// 客户端/测试做字节比对时不会出现假阳性差异。
     /// 各值用 `serde_json::to_string` 逐个转义，拼出的仍是合法 JSON。
     fn coalesced_frame(&self) -> Frame {
+        self.text_frame("reasoning_content", &self.acc)
+    }
+
+    /// 只带一个文本字段的增量帧：`{"delta":{"<field>":"<text>"}}`（`field` 只由本模块
+    /// 内部的字面量传入 —— `reasoning_content` 或 `content`，不做转义/校验）。
+    ///
+    /// `content` 那一支是思考标签拆解在**收尾**时用的（`take_thinking_leftover`：
+    /// 状态机压着的那截正文得在 `[DONE]` 之前补一帧，否则丢字）。与 `coalesced_frame`
+    /// 共用一份拼装，元数据兜底与 `model` 回写规则同源。
+    fn text_frame(&self, field: &str, text: &str) -> Frame {
         let id = match &self.meta.id {
             Some(value) if is_truthy(value) => value.clone(),
             _ => Value::String(format!("wb-coalesce-{}", logging::now_ms())),
@@ -625,11 +757,11 @@ impl ReasoningCoalescer {
         // 逐个值做 JSON 编码（字符串会带引号并转义，数字/布尔/null 原样）
         let encode = |value: &Value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
         let text = format!(
-            r#"{{"id":{},"object":"chat.completion.chunk","created":{},"model":{},"choices":[{{"index":0,"delta":{{"reasoning_content":{}}},"finish_reason":null}}]}}"#,
+            r#"{{"id":{},"object":"chat.completion.chunk","created":{},"model":{},"choices":[{{"index":0,"delta":{{"{field}":{}}},"finish_reason":null}}]}}"#,
             encode(&id),
             encode(&created),
             encode(&model),
-            encode(&Value::String(self.acc.clone())),
+            encode(&Value::String(text.to_string())),
         );
         Bytes::from(format!("data: {text}\n\n"))
     }
@@ -1137,5 +1269,120 @@ mod tests {
 
         let post = feed(&mut coalescer, ": keepalive\n\n: ping\r\n\r\n");
         assert!(post.is_empty(), "[DONE] 之后的纯 SSE 注释心跳不应再转发给客户端: {post:?}");
+    }
+
+    // ── 思考标签拆解（WorkBuddy / 国际版把思考写在 delta.content 里）──────
+
+    /// 声明了 `thinkingTags` 的合并器（其余策略默认）
+    fn thinking_coalescer() -> ReasoningCoalescer {
+        ReasoningCoalescer::new().with_policy(FramePolicy {
+            thinking_tags: true,
+            ..Default::default()
+        })
+    }
+
+    /// 正文里的思考标签：思考进 `reasoning_content`（走现成的合帧），
+    /// 正文只剩标签外的可见文字，标签本身不下发给客户端。
+    #[test]
+    fn thinking_tags_are_split_into_reasoning_content() {
+        let mut coalescer = thinking_coalescer();
+        let mut out = feed(
+            &mut coalescer,
+            &frame(json!({"content": "先想<thinking>我该算算</thinking>再答"})),
+        );
+        out.push_str(&feed(&mut coalescer, "data: [DONE]\n\n"));
+        assert!(out.contains("\"reasoning_content\":\"我该算算\""), "思考要进 reasoning_content: {out}");
+        assert!(!out.contains("<thinking>") && !out.contains("</thinking>"), "标签不许下发: {out}");
+        assert!(out.contains("\"content\":\"先想再答\""), "可见正文照常下发: {out}");
+    }
+
+    /// 没声明 `thinkingTags`（旧插件 / 其它家）时下发字节**逐字符不变** ——
+    /// 与保活换行、model 回写、DSML 修复同一条纪律：默认关就一个字节都不动。
+    #[test]
+    fn thinking_tags_stay_byte_identical_when_the_policy_is_off() {
+        let chunk = frame(json!({"content": "先想<thinking>我该算算</thinking>再答"}));
+        let mut off = ReasoningCoalescer::new();
+        let out = feed(&mut off, &chunk);
+        assert_eq!(out, chunk, "没声明 thinkingTags 时帧必须逐字节不变");
+    }
+
+    /// 标签被网络分片切开：半截标签**不许当正文下发**，也不许丢
+    /// （第一片把能判定的正文发出去、`<thi` 留在状态机里，第二片接上才拆）。
+    #[test]
+    fn a_thinking_tag_cut_across_frames_is_neither_leaked_nor_dropped() {
+        let mut coalescer = thinking_coalescer();
+        let first = feed(&mut coalescer, &frame(json!({"content": "开头<thi"})));
+        assert!(first.contains("\"content\":\"开头\""), "能判定的正文照常下发: {first}");
+        assert!(!first.contains("<thi"), "半截开标签不许下发: {first}");
+
+        let second = feed(&mut coalescer, &frame(json!({"content": "nking>边想</thinking>边答"})));
+        assert!(second.contains("\"reasoning_content\":\"边想\""), "接上之后要拆出思考: {second}");
+        assert!(second.contains("\"content\":\"边答\""), "标签后的正文要下发: {second}");
+        assert!(!second.contains("nking>"), "拼回去的半截标签不许漏进下发: {second}");
+    }
+
+    /// 代码围栏 / 行内反引号里的标签是**字面量**：必须原样留在正文，不许拆。
+    /// 拆错的后果是用户看到的代码少一截（比「该拆没拆」严重，判据偏保守）。
+    #[test]
+    fn thinking_tags_inside_code_stay_literal_content() {
+        let mut coalescer = thinking_coalescer();
+        let fenced = frame(json!({
+            "content": "示例：\n```\n<thinking>不是思考</thinking>\n```\n完"
+        }));
+        assert_eq!(
+            feed(&mut coalescer, &fenced),
+            fenced,
+            "整段都是字面量正文：没拆出任何思考，帧必须逐字节不变"
+        );
+        let inline = frame(json!({"content": "上游用 `<thinking>` 包住思考。"}));
+        assert_eq!(feed(&mut coalescer, &inline), inline, "行内反引号里同样是字面量");
+    }
+
+    /// 整片正文都被拆成思考时：不吐 `content:""` 的空帧（按纯思考帧攒着合批），
+    /// 关闭标签落在末尾的帧只要带终止信号就照常下发（且正文已摘掉标签）。
+    #[test]
+    fn a_frame_that_is_all_thinking_is_absorbed_but_a_terminal_signal_still_passes() {
+        let mut coalescer = thinking_coalescer();
+        assert!(
+            feed(&mut coalescer, &frame(json!({"content": "<thinking>一整片都是思考"}))).is_empty(),
+            "整片都是思考时不该吐空正文帧"
+        );
+        let stop = raw(json!({
+            "id": "cmb-1",
+            "object": "chat.completion.chunk",
+            "created": 1_700_000_000,
+            "model": "deepseek-v4.1-flash",
+            "choices": [{
+                "index": 0,
+                "delta": {"content": "</thinking>答案"},
+                "finish_reason": "stop",
+            }],
+            "usage": Value::Null,
+        }));
+        let out = feed(&mut coalescer, &stop);
+        assert!(out.contains("\"finish_reason\":\"stop\""), "带终止信号的帧不许被吞: {out}");
+        assert!(out.contains("\"content\":\"答案\""), "标签前的思考已入账，正文只留答案: {out}");
+        assert!(!out.contains("</thinking>"), "标签不许下发: {out}");
+    }
+
+    /// `[DONE]` 收尾：状态机压着的半截标签当正文补帧（不许丢字），
+    /// 一直没等到 `</thinking>` 的思考按 reasoning 补帧；两者都排在 `[DONE]` 之前。
+    #[test]
+    fn done_flushes_the_pending_thinking_tail() {
+        let mut partial = thinking_coalescer();
+        let first = feed(&mut partial, &frame(json!({"content": "答<thi"})));
+        assert!(first.contains("\"content\":\"答\""), "能判定的正文照常下发: {first}");
+        let done = feed(&mut partial, "data: [DONE]\n\n");
+        assert!(done.contains("\"content\":\"<thi\""), "压着的半个标签必须补出来: {done}");
+        assert!(done.trim_end().ends_with("data: [DONE]"), "补帧要在 [DONE] 之前: {done}");
+
+        let mut open = thinking_coalescer();
+        assert!(
+            feed(&mut open, &frame(json!({"content": "<thinking>只有思考"}))).is_empty(),
+            "没闭合的思考先攒着"
+        );
+        let done = feed(&mut open, "data: [DONE]\n\n");
+        assert!(done.contains("\"reasoning_content\":\"只有思考\""), "没闭合的思考要在收尾补出来: {done}");
+        assert!(done.trim_end().ends_with("data: [DONE]"), "[DONE] 必须最后发出: {done}");
     }
 }

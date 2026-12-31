@@ -57,6 +57,7 @@ mod images;
 pub mod image_compress;
 mod multipart;
 mod native_tools;
+mod thinking_tags;
 pub(crate) mod http_dns;
 mod network_fallback;
 pub mod prefill;

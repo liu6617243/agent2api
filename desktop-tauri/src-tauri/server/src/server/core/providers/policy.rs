@@ -6,6 +6,11 @@ use serde::Deserialize;
 #[serde(default, rename_all = "camelCase")]
 pub struct ChatPolicy {
     pub repair_native_tools: bool,
+    /// 上游把思考写在 `delta.content` 里（`<thinking>` 等四对标签）→ 由下发口
+    /// 的 SSE 状态机拆进 `reasoning_content`（见 `upstream::thinking_tags` 与
+    /// `upstream::sse` 的模块头）。与 `repair_native_tools` 同属「下发字节改写」
+    /// 策略：插件声明、网关执行，关着时逐字节不变。
+    pub thinking_tags: bool,
     pub stable_conversation: bool,
     pub respect_model_cooldown: bool,
     pub network: Option<NetworkPolicy>,

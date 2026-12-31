@@ -239,6 +239,7 @@ pub(super) async fn execute_single_target_for_parallel(
     let started_at = logging::now_ms();
     let mut refreshed = false;
     let mut native_tools;
+    let mut thinking_tags;
 
     let (response, wire_model, response_protocol, antigravity_session) = loop {
         if branch_cancel.is_cancelled() {
@@ -399,6 +400,7 @@ pub(super) async fn execute_single_target_for_parallel(
         } else {
             Vec::new()
         };
+        thinking_tags = plan.policy.thinking_tags;
         let reasoning = plan.reasoning.clone().unwrap_or_else(|| {
             super::payload::outbound_reasoning_of(provider_id, &plan.body)
                 .or_else(|| send.wire_reasoning.clone())
@@ -670,6 +672,7 @@ pub(super) async fn execute_single_target_for_parallel(
 
     let mut response_policy = frame_policy_of(adapter, &model, &wire_model, ctx.routing.group.is_some());
     response_policy.native_tools = native_tools;
+    response_policy.thinking_tags = thinking_tags;
 
     let adapter_supports_refresh = adapter.supports_refresh();
     let outcome = match gate {

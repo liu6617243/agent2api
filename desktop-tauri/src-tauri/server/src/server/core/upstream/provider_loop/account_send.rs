@@ -21,6 +21,9 @@ pub(super) struct AccountSendSuccess {
     pub(super) response_protocol: UpstreamResponse,
     pub(super) antigravity_session: String,
     pub(super) native_tools: Vec<String>,
+    /// 插件 `chat_policy.thinkingTags`：正文里的思考标签要不要拆（见 `upstream::sse` 模块头）。
+    /// 与 `native_tools` 同一条路：**这一次请求**的策略随成功结果一起交回编排层，不缓存。
+    pub(super) thinking_tags: bool,
     pub(super) started_at: i64,
 }
 
@@ -117,6 +120,7 @@ pub(super) async fn send_for_account<'a, 'b>(
     // Antigravity 请求信封里的会话键（签名缓存兜底档的写入键，issue #291；
     // 其余家是空串 —— 提取见循环内唯一那条成功 break）
     let mut native_tools;
+    let mut thinking_tags;
     loop {
         if ctx.telemetry.replay_guard().blocked() {
             let error = last_error.take().unwrap_or_else(upstream::replay_guard::blocked_error);
@@ -376,6 +380,7 @@ pub(super) async fn send_for_account<'a, 'b>(
         native_tools = if plan.policy.repair_native_tools {
             upstream::native_tools::declared_tools(&plan.body)
         } else { Vec::new() };
+        thinking_tags = plan.policy.thinking_tags;
         if ctx.images.is_none() {
             let reasoning = plan.reasoning.clone().unwrap_or_else(|| {
                 upstream::payload::outbound_reasoning_of(provider_id, &plan.body)
@@ -533,7 +538,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                 } else {
                     String::new()
                 };
-                return Ok(Some(AccountSendSuccess { response, wire_model, response_protocol: plan.response, antigravity_session, native_tools, started_at }));
+                return Ok(Some(AccountSendSuccess { response, wire_model, response_protocol: plan.response, antigravity_session, native_tools, thinking_tags, started_at }));
             }
             Err(failure) => {
                 if ctx.telemetry.replay_guard().blocked() {
