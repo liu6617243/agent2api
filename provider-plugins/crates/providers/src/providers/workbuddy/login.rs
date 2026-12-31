@@ -131,8 +131,13 @@ pub(super) async fn login_start(region: Region, payload: &Value) -> Result<proto
         url: auth_url,
         instructions: "在打开的页面里完成登录，完成后本页会自动继续".to_string(),
         poll_interval_ms: POLL_INTERVAL_MS,
-        // 授权页在上游域名终结、回调永远不回到本机 —— 由网关轮询收尾
-        external_browser: true,
+        // 授权页在上游域名终结、回调永远不回到本机 —— 由网关轮询收尾。
+        // ⚠️ 这句话描述的是「回调形态」，**不是**「该用哪个窗口打开」：
+        // `external_browser` 是桌面壳的打开方式**硬要求**（壳里当 `only_external`
+        // 用，会覆盖用户选的「内置窗口」并强行拉起系统浏览器，见壳 `login/providers.rs`）。
+        // 轮询式收尾对两种窗口一视同仁，而 `allowed_hosts()` 已为内嵌窗口给全域名，
+        // 所以必须置 false —— 否则用户在内置窗口选项下也会被弹去系统浏览器。
+        external_browser: false,
         allowed_hosts: allowed_hosts(),
     })
 }
