@@ -318,6 +318,9 @@ pub(super) async fn request(
             status,
             ok: (200..300).contains(&status),
             payload: Some(payload),
+            // 网页接口走流式受限解析，body 已直接读成 `payload`，不保留原文；
+            // 该路径不看 401 的响应形状（401 在上一行的 `attempt == 0` 已重取过 cookie）。
+            text: String::new(),
             edge_403: false,
         });
     }

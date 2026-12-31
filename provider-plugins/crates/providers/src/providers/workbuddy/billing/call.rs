@@ -27,6 +27,12 @@ use super::headers::{build_headers, whitelist_headers};
 /// 计费接口的请求超时（与网关 `billing::REQUEST_TIMEOUT_MS` 同档）。
 const REQUEST_TIMEOUT_MS: u64 = 20_000;
 
+/// 「401 是网关 HTML 页、不是业务 401」的机器码。
+///
+/// 网关 `usage_query.rs` 的 `GATEWAY_MARKUP_401_CODE` 与它**逐字相同**：
+/// 宿主见到这个码就跳过余额查询的自动续期（见本文件 401 分支的说明）。
+pub(super) const GATEWAY_MARKUP_401_CODE: &str = "gateway_markup_401";
+
 /// 一次计费调用的成果（与网关 `BillingCall` 逐字段对应）。
 pub(super) struct BillingCall {
     /// 上游业务码（`None` = 响应里没有这个字段）。
@@ -167,6 +173,24 @@ pub(super) async fn call(
         .cloned();
 
     if response.status == 401 {
+        // ── 网关 HTML 页的 401 不是业务 401（与 `errors.rs::classify` 同口径）──
+        // openresty 这类网关会在请求还没到业务鉴权前直接回一段
+        // `<html>401 Authorization Required…`：它不说明凭证失效。可宿主
+        // `usage_query` 只认 `status_code == 401`，照样会拿**一次性** refresh
+        // 去试 —— WorkBuddy 的 refresh 是单链轮换，试一次就把手里那份打成
+        // 上一代（上游回 `12153 … Stale token`），之后正常续期也过不去。
+        // 所以这里按形状认出来，标 `gateway_markup_401`，宿主按码跳过刷新
+        // （原始错误仍交回界面；与聊天侧 Fatal 的处置一致）。
+        if is_gateway_markup_401(&response.text) {
+            let preview: String = response.text.trim().chars().take(200).collect();
+            return Err(GatewayError::with_status(
+                401,
+                format!(
+                    "上游返回 401 网关页面（非业务错误，未触发凭证刷新）：{preview}（请求地址 {url}）"
+                ),
+            )
+            .with_code(GATEWAY_MARKUP_401_CODE));
+        }
         // ── 为什么文案里带完整 URL（issue #381）────────────────────
         // 401 有两种成因，处置完全相反：
         //   ① 凭证真的失效 → 重新登录；
@@ -270,6 +294,14 @@ pub(super) async fn call(
     })
 }
 
+/// 401 的响应体是不是「网关层 HTML 页」（`<` 开头）。
+///
+/// 判据与 `errors.rs::gateway_markup` 共用 `gateway_markup_text`：两处口径若
+/// 分叉，就会出现「聊天判 Fatal 不刷新、余额查询却照样去刷新」的假修好。
+fn is_gateway_markup_401(text: &str) -> bool {
+    super::super::errors::gateway_markup_text(text)
+}
+
 /// 这次非 2xx 响应是否表示「今天已经领过了」（签到重复领取）。
 ///
 /// 判据刻意收得很紧 —— 不能宽到「只要没报错就算已签到」，否则网络错误、
@@ -334,5 +366,21 @@ mod tests {
         for detail in ["参数错误", "请求内容不是有效 JSON", "活动已结束", ""] {
             assert!(!is_duplicate_claim(400, detail), "detail={detail:?} 不该被放行");
         }
+    }
+
+    #[test]
+    fn gateway_markup_401_is_recognized_and_business_json_is_not() {
+        use super::{is_gateway_markup_401, GATEWAY_MARKUP_401_CODE};
+        // openresty 401 页（真实形状）→ 命中：不得触发凭证续期
+        assert!(is_gateway_markup_401(
+            "  <html>\r\n<head><title>401 Authorization Required</title></head>"
+        ));
+        // 业务 JSON 401（凭证过期 / 12153）→ 不命中：仍走正常续期
+        assert!(!is_gateway_markup_401(r#"{"code":401,"msg":"token expired"}"#));
+        assert!(!is_gateway_markup_401(r#"{"code":12153,"msg":"refresh token failed"}"#));
+        // 空体 401 不按网关页处理（不可证形状时保守走业务路径）
+        assert!(!is_gateway_markup_401(""));
+        // 与网关 `usage_query.rs::GATEWAY_MARKUP_401_CODE` 逐字相同
+        assert_eq!(GATEWAY_MARKUP_401_CODE, "gateway_markup_401");
     }
 }

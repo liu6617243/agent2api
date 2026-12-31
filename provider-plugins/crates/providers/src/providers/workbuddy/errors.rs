@@ -116,7 +116,16 @@ fn next_day_reset() -> i64 {
 /// `UpstreamErrorDetail::to_value`：解析不出 JSON 时 payload 为空、message 是
 /// 原文前 500 字），所以这里只能按「开头是不是尖括号」认。
 fn gateway_markup(body: &Value) -> bool {
-    message(body).trim_start().starts_with('<')
+    gateway_markup_text(message(body))
+}
+
+/// [`gateway_markup`] 的原文版本：给只拿得到响应体原文、没有 `Value` 的调用方
+/// （`billing/call.rs` 的 401 分支）。
+///
+/// 两处必须共用这一份判据 —— 分叉就会出现「聊天判 Fatal 不刷新、余额查询却
+/// 照样拿一次性 refresh 去试」的半修状态。
+pub(super) fn gateway_markup_text(text: &str) -> bool {
+    text.trim_start().starts_with('<')
 }
 
 pub(super) fn classify(status: u16, body: &Value) -> proto::ErrorClass {

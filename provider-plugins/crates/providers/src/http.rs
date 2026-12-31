@@ -282,6 +282,13 @@ pub struct ApiResponse {
     pub ok: bool,
     /// 解析出的 JSON（空体 / 非 JSON 一律 `None`）。
     pub payload: Option<Value>,
+    /// 响应体原文（已读完）。
+    ///
+    /// `payload` 只是它的 JSON 解析结果 —— 非 JSON（例如 401 的 openresty
+    /// 网关 HTML 页）时 `payload` 是 `None`，原文信息全丢。要按响应形状区分
+    /// 「业务错误」与「网关页」的调用方（`workbuddy/billing/call.rs` 的 401
+    /// 分支）必须看这里。
+    pub text: String,
     /// 响应带 `x-tt-system-error` 且状态码 403 —— 火山引擎 WAF 拦截。
     ///
     /// 小浣熊余额接口在某些网络环境下会被边缘 WAF 直接 403（issue #84）。
@@ -342,7 +349,7 @@ pub async fn send_raw(
     } else {
         serde_json::from_str::<Value>(&text).ok()
     };
-    Ok(ApiResponse { status, ok, payload, edge_403 })
+    Ok(ApiResponse { status, ok, payload, text, edge_403 })
 }
 
 /// 空体 / 非 JSON 一律给 `Value::Null`（与网关 `send_raw` 同口径）。
