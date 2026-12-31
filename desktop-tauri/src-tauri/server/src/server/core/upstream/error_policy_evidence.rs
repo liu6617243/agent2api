@@ -95,7 +95,8 @@ pub(super) fn kind(
         // `refresh_then_switch`，会去打 `auth/token/refresh`。WorkBuddy 的 refresh token 是
         // 单链轮换（用一次就换新一代、旧的立刻变「上一代」），这一刷就把手里那份打成上一代
         // → 之后的正常续期也回 12153 `Stale token`（2026-12-31 19:55 与 22:05 两次都是这条链）。
-        // `Auth` 只留给「插件没给语义的 401」与上面显式 `TokenExpired` 的 401。
+        // 无分类的 401 已在三个兜底处（默认 `classify_conversation_error` / wasm 适配器 /
+        // 本文件的 `gateway_class`）归一成 `TokenExpired`；显式 `TokenExpired` 走上面 L63。
         if matches!(class, UpstreamErrorClass::Fatal { .. }) { return ErrorKind::Unknown; }
         return ErrorKind::Auth;
     }
@@ -369,6 +370,10 @@ pub(in crate::server::core::upstream) fn gateway_class(error: &GatewayError) -> 
         if error.is_quota_limit() {
             UpstreamErrorClass::QuotaLimited { status: error.status_code as u16, message: error.message.clone(),
                 upstream_code: error.upstream_code, reset_at: reset(&detail(error), crate::server::logging::now_ms()) }
+        } else if error.status_code == 401 {
+            // 无分类的 401 仍按凭证过期（与默认 `classify_conversation_error` 同口径）——
+            // `kind()` 现在只对**显式 Fatal** 的 401 不再倒推 Auth。
+            UpstreamErrorClass::TokenExpired { message: error.message.clone() }
         } else { UpstreamErrorClass::Fatal { status: error.status_code as u16, message: error.message.clone(), upstream_code: error.upstream_code } }
     })
 }

@@ -825,6 +825,14 @@ pub trait ProviderAdapter: Send + Sync {
     /// 注意编排层只取这里 QuotaLimited 的**记账**语义（标记冷却后仍按队列
     /// 顺延）—— 不会对同一条错误再套用无状态路径的重试/刷新动作。
     fn classify_conversation_error(&self, error: &GatewayError) -> UpstreamErrorClass {
+        // 401 没有显式分类时按「凭证过期」处理（各家 `classify_error` 也是这么映的）。
+        // 必须保留这条：`error_policy_evidence::kind()` 已不再把**显式 Fatal** 的 401
+        // 倒推成 Auth（见 workbuddy 的 openresty 网关页 401 —— 那一刷会把一次性
+        // refresh token 烧成上一代）；这里若还把「无分类的 401」留成 Fatal，原本
+        // 该刷新的普通 401 也会被一并挡掉（CI `plugin_forward` 的普通 401 用例）。
+        if error.status_code == 401 {
+            return UpstreamErrorClass::TokenExpired { message: error.message.clone() };
+        }
         UpstreamErrorClass::Fatal {
             status: u16::try_from(error.status_code).unwrap_or(500),
             message: error.message.clone(),

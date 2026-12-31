@@ -1068,6 +1068,10 @@ if let Some(class) = &error.conversation_class {
                 message: error.message.clone(),
                 upstream_code: error.upstream_code,
             }
+        } else if error.status_code == 401 {
+            // 与默认 `classify_conversation_error` 同口径：无分类的 401 仍按凭证过期，
+            // 不能因为 `kind()` 不再把显式 Fatal 的 401 判 Auth 而丢掉刷新路径。
+            UpstreamErrorClass::TokenExpired { message: error.message.clone() }
         } else {
             UpstreamErrorClass::Fatal {
                 status: u16::try_from(error.status_code).unwrap_or(500),
