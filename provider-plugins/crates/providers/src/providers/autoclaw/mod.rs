@@ -542,12 +542,28 @@ impl Provider for AutoClawProvider {
     /// 管理动作：两条同步登录链 + OAuth 两跳 + 回调地址注入。
     ///
     /// ```text
-    ///   login.sms-send     {phone}                        → {deviceId}
-    ///   login.sms-verify   {phone, code, deviceId, name?} → NormalizedAccount
+    ///   login.sms-send      {phone}                        → {deviceId}          （旧：AutoClaw 专用端点）
+    ///   login.sms-verify    {phone, code, deviceId, name?} → NormalizedAccount   （旧）
+    ///   login.sms.send      {phone, methodIndex, …}        → {status:"sent", ticket:{deviceId},
+    ///                                                         retryAfterSeconds, expiresAfterSeconds}
+    ///   login.sms.verify    {phone, code, ticket:{deviceId}} → NormalizedAccount
     ///   login.oauth-config                                → {enabled, region, prefix, sceneId, supplier}
     ///   login.oauth-start  {vendor, captchaVerifyParam}   → {state, authUrl, warning?}
     ///   login.oauth-callback {state, url}                 → {accepted:true}（远程面板粘贴）
     /// ```
+    ///
+    /// ── 短信为什么要两套动作名（一个横线、一个点）───────────────
+    /// 网关里有两个调用方，契约不同，**服务的是同一件事**：
+    /// · 横线：`api/session.rs::login_sms_send`（旧 AutoClaw 专用端点，路由现在
+    ///   收口成 `retired_provider_login`，只剩老网关 / 直连调用方会打），
+    ///   中间态 `deviceId` 直接回给前端再带回来。
+    /// · 点：通用短信引擎（`core/login/sms.rs`，动作名照 WASM `login.sms.v1`
+    ///   能力表写成点分）。它**不认识 deviceId**：发码必须回
+    ///   `{status:"sent", ticket, retryAfterSeconds, expiresAfterSeconds}`，
+    ///   `ticket` 原样保存、登录时原样送回。所以这里把 deviceId 塞进 ticket 带回。
+    ///
+    /// 少了一套的症状（2026-12-31 实测）：界面上点「获取验证码」直接红字
+    /// 「AutoClaw 不认识管理动作「login.sms.send」（可用：login.sms-send / …）」。
     ///
     /// ── 短信为什么是两次同步调用而不套 `login.start` ─────────────
     /// 国内版唯一的入口就是「发码 → 填码 → 换 token」，没有窗口、没有轮询。
@@ -574,6 +590,35 @@ impl Provider for AutoClawProvider {
                     let phone = payload.get("phone").and_then(Value::as_str).unwrap_or("");
                     let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
                     let device_id = payload.get("deviceId").and_then(Value::as_str);
+                    let name = payload.get("name").and_then(Value::as_str);
+                    let account = login::login_with_code(region, phone, code, device_id, name)
+                        .await
+                        .map_err(GatewayError::into_message)?;
+                    serde_json::to_value(account)
+                        .map_err(|error| format!("登录结果无法序列化: {error}"))
+                }
+                // 通用短信引擎（点分动作名）：契约见上方模块头 —— deviceId 进 ticket。
+                "login.sms.send" => {
+                    let phone = payload.get("phone").and_then(Value::as_str).unwrap_or("");
+                    let sent = login::send_code(region, phone)
+                        .await
+                        .map_err(GatewayError::into_message)?;
+                    Ok(serde_json::json!({
+                        "status": "sent",
+                        "ticket": { "deviceId": sent.get("deviceId").cloned().unwrap_or(Value::Null) },
+                        "retryAfterSeconds": SMS_RESEND_AFTER_SECONDS,
+                        "expiresAfterSeconds": SMS_EXPIRES_AFTER_SECONDS,
+                    }))
+                }
+                "login.sms.verify" => {
+                    let phone = payload.get("phone").and_then(Value::as_str).unwrap_or("");
+                    let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
+                    // ticket 是引擎原样回传的中间态；顶层 deviceId 留给直连调用方。
+                    let device_id = payload
+                        .get("ticket")
+                        .and_then(|ticket| ticket.get("deviceId"))
+                        .and_then(Value::as_str)
+                        .or_else(|| payload.get("deviceId").and_then(Value::as_str));
                     let name = payload.get("name").and_then(Value::as_str);
                     let account = login::login_with_code(region, phone, code, device_id, name)
                         .await
@@ -618,7 +663,8 @@ impl Provider for AutoClawProvider {
                     .map_err(GatewayError::into_message),
                 other => Err(format!(
                     "AutoClaw 不认识管理动作「{other}」（可用：login.sms-send / login.sms-verify / \
-                     login.oauth-config / login.oauth-start / login.oauth-callback / redeem）"
+                     login.sms.send / login.sms.verify / login.oauth-config / login.oauth-start / \
+                     login.oauth-callback / redeem）"
                 )),
             }
         })
@@ -1131,6 +1177,14 @@ fn checkin_report_of(claim: &Value) -> proto::CheckinReport {
     }
 }
 
+/// 短信登录的两个时间参数。
+///
+/// **必须与 `login_methods_json` 里声明的值同一个源**：声明给前端（倒计时）与
+/// 通用引擎（`retryAfterSeconds` / `expiresAfterSeconds` 的校验区间和冷却）是
+/// 同一组数，各写一份就会「倒计时 60 秒但网关按 30 秒放行」这种对不上的怪象。
+const SMS_RESEND_AFTER_SECONDS: u64 = 60;
+const SMS_EXPIRES_AFTER_SECONDS: u64 = 300;
+
 /// 本家的动态登录方式清单（网关 `auth.methods` 的 camelCase 契约）。
 ///
 /// **按地区生成**：国内版只有手机号验证码（官方唯一登录方式），国际版是
@@ -1148,7 +1202,8 @@ fn login_methods_json(region: Region) -> Value {
                 "countryCodes": [{ "value": "86", "label": "中国 +86" }],
                 "phoneMinLength": 11, "phoneMaxLength": 11,
                 "codeMinLength": 4, "codeMaxLength": 8,
-                "resendAfterSeconds": 60, "expiresAfterSeconds": 300,
+                "resendAfterSeconds": SMS_RESEND_AFTER_SECONDS,
+                "expiresAfterSeconds": SMS_EXPIRES_AFTER_SECONDS,
             },
         })],
         Region::Intl => vec![serde_json::json!({
