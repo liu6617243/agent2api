@@ -89,7 +89,16 @@ pub(super) fn kind(
         | "request_too_large" | "prompt_too_long" | "input_too_long") { return ErrorKind::BadRequest; }
     if status == 429 || matches!(class, UpstreamErrorClass::QuotaLimited { .. }) { return ErrorKind::RateLimit; }
     if matches!(status, 408 | 500 | 502 | 503 | 504) { return ErrorKind::Transient; }
-    if status == 401 { return ErrorKind::Auth; }
+    if status == 401 {
+        // 插件已把 401 判成 `Fatal` 时（例如 workbuddy 的 `gateway_markup`：openresty 网关页
+        // 401，不是业务 JSON），不能再按状态码倒推成 `Auth` —— `Auth` 的全局规则是
+        // `refresh_then_switch`，会去打 `auth/token/refresh`。WorkBuddy 的 refresh token 是
+        // 单链轮换（用一次就换新一代、旧的立刻变「上一代」），这一刷就把手里那份打成上一代
+        // → 之后的正常续期也回 12153 `Stale token`（2026-12-31 19:55 与 22:05 两次都是这条链）。
+        // `Auth` 只留给「插件没给语义的 401」与上面显式 `TokenExpired` 的 401。
+        if matches!(class, UpstreamErrorClass::Fatal { .. }) { return ErrorKind::Unknown; }
+        return ErrorKind::Auth;
+    }
     ErrorKind::Unknown
 }
 
@@ -935,5 +944,58 @@ mod tests {
         assert!(body_decision.hard_stop);
         assert!(!body_decision.switches());
         assert!(!body_decision.deprioritizes());
+    }
+
+    #[test]
+    fn fatal_401_from_plugin_is_not_auth_and_never_refreshes() {
+        // 2026-12-31 22:05：workbuddy-intl 的聊天请求撞上 openresty 网关页 401，插件已按
+        // `gateway_markup` 判 Fatal（文案里写着「未触发凭证刷新」），但网关这里仍按
+        // `status == 401` 倒推成 Auth → refresh_then_switch → 去调 refresh → 12153 Stale token。
+        let snapshot = ErrorPolicySnapshot::default();
+        let class = UpstreamErrorClass::Fatal {
+            status: 401,
+            message: "上游返回 401 网关页面（非业务错误，未触发凭证刷新）：<html>401 Authorization Required</html>".into(),
+            upstream_code: None,
+        };
+        let body = json!({ "message": "<html>401 Authorization Required</html>" });
+        let decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "workbuddy-intl",
+            "deepseek-v4.1-flash",
+            &class,
+            401,
+            &body,
+            false,
+            false,
+        );
+        assert_eq!(decision.kind, ErrorKind::Unknown);
+        assert!(!decision.refreshes(), "Fatal 401 不得触发凭证刷新");
+        assert_ne!(
+            decision.action,
+            crate::server::config::error_policy::ErrorAction::RefreshThenSwitch
+        );
+    }
+
+    #[test]
+    fn token_expired_401_still_refreshes() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let class = UpstreamErrorClass::TokenExpired {
+            message: "上游返回 401: token expired".into(),
+        };
+        let body = json!({ "message": "token expired" });
+        let decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "workbuddy",
+            "deepseek-v4.1-flash",
+            &class,
+            401,
+            &body,
+            false,
+            false,
+        );
+        assert_eq!(decision.kind, ErrorKind::Auth);
+        assert!(decision.refreshes());
     }
 }
