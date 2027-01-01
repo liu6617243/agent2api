@@ -7,6 +7,7 @@ use crate::server::errors::GatewayError;
 
 use super::super::disconnect_guard::DisconnectGuard;
 use super::super::pipeline::{self, Dialect, RecordContext, RecordingStream, TurnSource};
+use super::super::queued_sse::{self, LateSseResult};
 
 /// 协议 → 留存方言。
 ///
@@ -150,6 +151,90 @@ pub(in crate::server::api) fn respond(
     };
     result.headers_mut().extend(response.headers);
     result
+}
+
+/// 延迟 SSE 路径（响应头已发出 `200 text/event-stream`）下的原生响应收尾。
+pub(in crate::server::api) fn respond_late(
+    response: NativeResponse,
+    context: RecordContext,
+    turn_source: &TurnSource,
+    guard: &mut DisconnectGuard,
+) -> LateSseResult {
+    let status = StatusCode::from_u16(response.status).unwrap_or(StatusCode::OK);
+    let mut context = RecordContext {
+        status: i64::from(status.as_u16()),
+        ..context
+    };
+    match response.body {
+        NativeBody::Stream(source) => {
+            let terminals = match response.protocol {
+                WireProtocol::Anthropic => pipeline::terminal::ANTHROPIC,
+                WireProtocol::Responses => pipeline::terminal::RESPONSES,
+                WireProtocol::Chat => pipeline::terminal::CHAT,
+                WireProtocol::Gemini => pipeline::terminal::GEMINI,
+            };
+            // 延迟路径与快路径同一口径：也要边下发边攒 delta（判据见 `respond`）
+            let turn = turn_source.capture(dialect_of(response.protocol));
+            let stream =
+                RecordingStream::with_terminals(source, context, terminals).with_turn(turn);
+            guard.handoff();
+            LateSseResult::Stream(Box::new(stream))
+        }
+        NativeBody::Json(body) => {
+            context.raw_response = pipeline::capture_raw_json(&body);
+            if !status.is_success() {
+                let message = queued_sse::json_error_message(&body, status);
+                context.is_stream = false;
+                pipeline::record_entry(&context, Some(message.clone()));
+                guard.complete();
+                return LateSseResult::ErrorFrames(queued_sse::error_frames(
+                    response.protocol,
+                    &message,
+                ));
+            }
+            if body.is_object() {
+                pipeline::record_entry(&context, None);
+                guard.complete();
+                let frames = match response.protocol {
+                    WireProtocol::Responses => {
+                        crate::server::core::protocol::responses::completion_events(&body)
+                    }
+                    WireProtocol::Anthropic => queued_sse::anthropic_completion_events(&body),
+                    WireProtocol::Chat => queued_sse::chat_completion_events(&body),
+                    WireProtocol::Gemini => {
+                        vec![crate::server::core::protocol::chat_frame(&body)]
+                    }
+                };
+                // 延迟路径同样留存（记账已结束；口径同 `respond` 的 Json 分支）
+                let used_tools = match response.protocol {
+                    WireProtocol::Anthropic => pipeline::anthropic_used_tools(&body),
+                    WireProtocol::Responses => pipeline::responses_used_tools(&body),
+                    WireProtocol::Chat => pipeline::chat_used_tools(&body),
+                    WireProtocol::Gemini => false,
+                };
+                if used_tools {
+                    pipeline::retain_tool_turn(turn_source);
+                } else {
+                    let answer = match response.protocol {
+                        WireProtocol::Anthropic => pipeline::answer_text_anthropic(&body),
+                        WireProtocol::Responses => pipeline::answer_text_responses(&body),
+                        WireProtocol::Chat => pipeline::answer_text_chat(&body),
+                        WireProtocol::Gemini => String::new(),
+                    };
+                    pipeline::retain_answer(turn_source, &answer, false);
+                }
+                return LateSseResult::Frames(frames);
+            }
+            const INVALID_JSON_MSG: &str = "上游返回了非预期 JSON 响应体";
+            context.is_stream = false;
+            pipeline::record_entry(&context, Some(INVALID_JSON_MSG.to_string()));
+            guard.complete();
+            LateSseResult::ErrorFrames(queued_sse::error_frames(
+                response.protocol,
+                INVALID_JSON_MSG,
+            ))
+        }
+    }
 }
 
 pub(in crate::server::api) fn error_response(
